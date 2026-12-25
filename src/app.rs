@@ -1,14 +1,15 @@
 //! Application state, navigation and the window shell.
 use crate::art;
-use crate::data::*;
+use crate::data::{Event, *};
 use crate::icons as i;
 use crate::kit::*;
 use crate::theme::*;
 use eframe::egui::{self, *};
+
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum View { Friends, Dm(usize), Chan(usize, usize), Discover, Store(Option<usize>), Plus, Mod(usize), Blank,
+pub enum View { Friends, Dm(usize), Chan(usize, usize), Store(Option<usize>), Plus, Mod(usize), Blank,
     /// A friend without a conversation yet. Navigating here opens one.
     Person(usize) }
 
@@ -17,7 +18,7 @@ pub enum Side { None, Members, Pins, Search, Thread(usize), Chat }
 
 #[derive(Clone, PartialEq)]
 pub enum Modal_ {
-    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Lumens(usize), Confirm(String, String, Act), ShareScreen, NewEvent, NewCard(usize), NewDm, Leave(usize),
+    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Lumens(usize), Confirm(String, String, Act), ShareScreen, NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize),
 }
 #[derive(Clone, PartialEq)]
 pub struct Att0 { pub scene: u8, pub caption: String, pub video: bool }
@@ -27,7 +28,8 @@ pub enum Act { DeleteMsg(View, usize), Kick(usize, usize), Ban(usize, usize), De
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page { App, Welcome, Settings, Community(usize) }
 
-pub struct Stroke_ { pub color: Color32, pub w: f32, pub pts: Vec<Pos2>, pub who: usize }
+pub struct Stroke_ { pub color: Color32, pub w: f32, pub pts: Vec<Pos2>, pub who: usize, /// Straight corners, for boxes and arrows.
+    pub hard: bool }
 pub struct Ping { pub at: Pos2, pub born: f32, pub who: usize }
 pub struct Floater { pub name: &'static str, pub x: f32, pub born: f32 }
 
@@ -44,6 +46,9 @@ pub struct Call {
     pub ink: usize,
     pub thick: f32,
     pub strokes: Vec<Stroke_>,
+    pub undone: Vec<Stroke_>,
+    /// A stroke is being drawn right now.
+    pub live: bool,
     pub pings: Vec<Ping>,
     pub floaters: Vec<Floater>,
     pub noise: bool,
@@ -98,7 +103,16 @@ pub struct App {
     pub started: bool,
     pub next_pop: u64,
     pub scroll_down: bool,
+    pub rail_w: f32,
+    /// Set while drawing the floating chat so its widget ids differ from the main view's.
+    pub salt: u8,
+    pub float: Float,
+    pub ev: Option<Event>,
 }
+
+/// The floating messages window, which can shrink to a draggable bubble.
+#[derive(Default)]
+pub struct Float { pub open: bool, pub bubble: bool, pub dm: Option<usize>, pub at: Option<Pos2> }
 
 pub const ME: usize = 0;
 
@@ -116,7 +130,7 @@ impl App {
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), plus: true, my_lumens: 1, shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, scroll_down: true, d,
+            playing: (true, 0.0), plus: true, my_lumens: 1, shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, scroll_down: true, rail_w: 74.0, salt: 0, float: Float::default(), ev: None, d,
         };
         a.last_chan.insert(0, porch);
         a
@@ -135,7 +149,6 @@ impl App {
         if old == v { return; }
         self.scroll_down = true;
         self.side = match (self.side, v) {
-            (_, View::Chan(c, ch)) if self.d.comms[c].chan(ch).is_some_and(|c| c.kind == ChanKind::Voice) => Side::Chat,
             (Side::None, _) => Side::None,
             _ => Side::Members,
         };
@@ -181,7 +194,6 @@ impl App {
             View::Friends => (i::USERS, "Friends".into()),
             View::Dm(k) => (i::CHAT_CIRCLE, self.dm_title(k)),
             View::Chan(c, ch) => self.d.comms[c].chan(ch).map(|x| (x.icon, x.name.clone())).unwrap_or((i::HASH, "Removed channel".into())),
-            View::Discover => (i::COMPASS, "Discover".into()),
             View::Store(None) => (i::STOREFRONT, "App shelf".into()),
             View::Store(Some(k)) => (STORE[k].icon, STORE[k].name.into()),
             View::Plus => (i::LAMP, "Porchlight Plus".into()),
@@ -249,7 +261,9 @@ impl App {
                     self.sidebar(ui);
                     let v = self.view();
                     CentralPanel::no_frame().frame(Frame::new().fill(p.main)).show(ui, |ui| self.body(ui, v, false));
+                    self.rail_handle(ui);
                 }
+                self.float_chat(&ctx);
             }
         }
         self.pop_windows(&ctx);
@@ -287,7 +301,6 @@ impl App {
     pub fn body(&mut self, ui: &mut Ui, v: View, popped: bool) -> bool {
         match v {
             View::Friends => { self.friends(ui); false }
-            View::Discover => { self.discover(ui); false }
             View::Store(k) => { self.store(ui, k); false }
             View::Plus => { self.plus_page(ui); false }
             View::Mod(c) => { self.watch(ui, c); false }
@@ -312,10 +325,11 @@ impl App {
                 }
             });
             // right side
-            let right_w = 306.0_f32.min(full.width() * 0.34);
+            let right_w = 346.0_f32.min(full.width() * 0.34);
             at(ui, UiBuilder::new().max_rect(Rect::from_min_max(pos2(full.right() - right_w, full.top()), pos2(full.right() - 10.0, full.bottom()))).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 self.inbox_button(ui);
+                self.messages_button(ui);
                 if icon_btn(ui, i::STOREFRONT, "App shelf").clicked() { self.open_tab(View::Store(None)) }
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 30.0), Sense::click());
                 let resp = named(resp, Role::Button, "Search or jump to").on_hover_cursor(CursorIcon::PointingHand);
@@ -393,7 +407,7 @@ impl App {
             at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(ax, area.top() + 2.0), Vec2::splat(30.0))), |ui| {
                 if icon_btn_ex(ui, i::PLUS, 29.0, "New tab", false, None).clicked() { self.open_tab(View::Blank) }
             });
-            if let Some(k) = select && k < self.tabs.len() && self.cur != k { self.cur = k; self.scroll_down = true; let v = self.view(); self.seen(v); if let View::Chan(c, ch) = v && self.d.comms[c].chan(ch).is_some_and(|c| c.kind == ChanKind::Voice) { self.side = Side::Chat } else if self.side == Side::Chat { self.side = Side::Members } }
+            if let Some(k) = select && k < self.tabs.len() && self.cur != k { self.cur = k; self.scroll_down = true; let v = self.view(); self.seen(v); if self.side == Side::Chat { self.side = Side::Members } }
             if let Some((a, b)) = swap { self.tabs.swap(a, b); self.cur = b; ui.ctx().set_dragged_id(Id::unique(("tab", b))) }
             if let Some(k) = close { self.close_tab(k) }
             if let Some(v) = pop { self.pop_out(v) }
@@ -410,32 +424,41 @@ impl App {
 
     fn rail(&mut self, ui: &mut Ui) {
         let p = pal();
-        Panel::left("rail").exact_size(74.0).frame(Frame::new().fill(p.rail)).show_separator_line(false).show(ui, |ui| {
+        let rw = self.rail_w;
+        let named_rail = rw > 120.0;
+        Panel::left("rail").exact_size(rw).frame(Frame::new().fill(p.rail)).show_separator_line(false).show(ui, |ui| {
             ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.add_space(8.0);
                 let v = self.view();
-                let home = matches!(v, View::Friends | View::Dm(_) | View::Discover | View::Store(_) | View::Plus);
+                let home = matches!(v, View::Friends | View::Dm(_) | View::Store(_) | View::Plus);
                 let tile = |ui: &mut Ui, on: bool, name: &str| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(74.0, 52.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(vec2(rw, 52.0), Sense::click());
                     let resp = named(resp, Role::Button, name).on_hover_cursor(CursorIcon::PointingHand);
                     let k = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.12);
                     let w = 44.0 + 2.0 * k;
-                    let t = Rect::from_center_size(r.center(), vec2(w, w * 1.12));
+                    let t = Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(w, w * 1.12));
+                    if named_rail && k > 0.0 { ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 12.0, alpha(p.hover, k)); }
                     if on {
                         for g in 0..4 { ui.painter().rect_filled(t.expand(3.0 + g as f32 * 2.0), art::arch(w + 8.0 + g as f32 * 4.0), alpha(p.accent, 0.10)); }
                         ui.painter().rect_stroke(t.expand(2.5), art::arch(w + 5.0), Stroke::new(2.0, p.accent), StrokeKind::Outside);
                     }
                     (t, resp, k)
                 };
+                let caption = |ui: &Ui, t: Rect, a: &str, b: &str, on: bool| if named_rail {
+                    let (x, w) = (t.left() + 58.0, rw - 82.0);
+                    text_l(ui.painter(), pos2(x, t.center().y - if b.is_empty() { 0.0 } else { 9.0 }), a, font(14.5, W::S), if on { p.text } else { p.sub }, w);
+                    if !b.is_empty() { text_l(ui.painter(), pos2(x, t.center().y + 10.0), b, font(12.5, W::R), p.faint, w); }
+                };
                 let dm_unread: u32 = self.d.dms.iter().map(|d| d.unread).sum();
                 let (t, r, _) = tile(ui, home, "Home");
                 art::paint_mark(ui.painter(), t, home || r.hovered());
                 if dm_unread > 0 { count_badge(ui.painter(), t.right_bottom() - vec2(3.0, 5.0), dm_unread, p.rail) }
+                caption(ui, t, "Home", "", home);
                 if r.clicked() { self.go(View::Friends) }
                 r.on_hover_text("Home and messages");
                 let (r, _) = ui.allocate_exact_size(vec2(74.0, 3.0), Sense::hover());
-                ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(28.0, 2.0)), 1.0, p.line);
+                ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(28.0, 2.0)), 1.0, p.line);
                 for c in 0..self.d.comms.len() {
                     let on = Self::comm_of(v) == Some(c);
                     let name = self.d.comms[c].name.clone();
@@ -453,25 +476,34 @@ impl App {
                         q.circle_filled(q0, 7.0, p.leaf);
                         q.text(q0, Align2::CENTER_CENTER, i::SPEAKER_HIGH, ico_fill(9.0), ink_on(p.leaf));
                     }
+                    caption(ui, t, &name, &format!("{} here now", self.d.comms[c].online), on);
                     if r.clicked() { self.go_comm(c) }
                     r.context_menu(|ui| self.comm_menu(ui, c));
-                    r.on_hover_ui(|ui| {
+                    if !named_rail { r.on_hover_ui(|ui| {
                         let cm = &self.d.comms[c];
                         label(ui, &cm.name, 14.0, W::B, p.text);
                         label(ui, format!("{} here now", cm.online), 12.5, W::R, p.sub);
-                    });
+                    }); }
                 }
-                for (icon, tip, k) in [(i::PLUS, "Create or import a community", 0), (i::COMPASS, "Discover communities", 1)] {
-                    let (t, r, h) = tile(ui, false, tip);
-                    let on = k == 1 && v == View::Discover;
-                    ui.painter().rect_filled(t, art::arch(t.width()), mix(p.side, p.active, h));
-                    ui.painter().text(t.center() + vec2(0.0, 2.0), Align2::CENTER_CENTER, icon, ico(21.0), if on || r.hovered() { p.accent_text() } else { p.sub });
-                    if r.clicked() { if k == 0 { *self.i("create") = 0; self.modal = Modal_::Create } else { self.go(View::Discover) } }
-                    r.on_hover_text(tip);
-                }
+                let (t, r, h) = tile(ui, false, "Create or import a community");
+                ui.painter().rect_filled(t, art::arch(t.width()), mix(p.side, p.active, h));
+                ui.painter().text(t.center() + vec2(0.0, 2.0), Align2::CENTER_CENTER, i::PLUS, ico(21.0), if r.hovered() { p.accent_text() } else { p.sub });
+                caption(ui, t, "New community", "", r.hovered());
+                if r.clicked() { *self.i("create") = 0; self.modal = Modal_::Create }
+                r.on_hover_text("Create or import a community");
                 ui.add_space(12.0);
             });
         });
+    }
+
+    /// Drag the edge of the community rail to show names. Double-click to toggle.
+    fn rail_handle(&mut self, ui: &mut Ui) {
+        let full = ui.ctx().content_rect();
+        let r = Rect::from_min_max(pos2(self.rail_w - 4.0, full.top() + 46.0), pos2(self.rail_w + 4.0, full.bottom()));
+        let h = named(ui.interact(r, Id::unique("rail_edge"), Sense::click_and_drag()), Role::Splitter, "Resize the community list").on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+        if h.hovered() || h.dragged() { ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(3.0, r.height())), 1.5, pal().accent); }
+        if h.dragged() && let Some(q) = h.interact_pointer_pos() { self.rail_w = if q.x < 128.0 { 74.0 } else { q.x.min(290.0) } }
+        if h.double_clicked() { self.rail_w = if self.rail_w > 120.0 { 74.0 } else { 220.0 } }
     }
 
     pub fn comm_menu(&mut self, ui: &mut Ui, c: usize) {
@@ -500,12 +532,34 @@ impl App {
         });
     }
 
+    pub fn dm_row(&mut self, ui: &mut Ui, k: usize, on: bool, base: Color32) -> Response {
+        let p = pal();
+        let title = self.dm_title(k);
+        let (r, resp) = row(ui, 52.0, on, &title);
+        let bg = if on { p.active } else if resp.hovered() { p.hover } else { base };
+        let dm = &self.d.dms[k];
+        if dm.with.len() > 1 {
+            avatar(ui.painter(), pos2(r.left() + 20.0, r.center().y - 5.0), 11.0, self.user(dm.with[0]), None);
+            ui.painter().circle_filled(pos2(r.left() + 31.0, r.center().y + 5.0), 13.0, bg);
+            avatar(ui.painter(), pos2(r.left() + 31.0, r.center().y + 5.0), 11.0, self.user(dm.with[1]), None);
+        } else { avatar(ui.painter(), pos2(r.left() + 26.0, r.center().y), 17.0, self.user(dm.with[0]), Some(bg)) }
+        let last = dm.msgs.last();
+        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a loop".into(), Some(Att::Image(..)) => "Sent a picture".into(), _ => "Sent a file".into() } }).unwrap_or_default();
+        let x = r.left() + 52.0;
+        let w = r.width() - 52.0 - if dm.unread > 0 { 34.0 } else { 12.0 };
+        let strong = on || dm.unread > 0;
+        text_l(ui.painter(), pos2(x, r.center().y - 9.0), &title, font(14.5, if strong { W::S } else { W::M }), if strong { p.text } else { p.sub }, w);
+        text_l(ui.painter(), pos2(x, r.center().y + 10.0), &sub, font(12.5, W::R), p.faint, w);
+        if dm.unread > 0 { count_badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), dm.unread, bg) }
+        resp
+    }
+
     fn home_list(&mut self, ui: &mut Ui) {
         let p = pal();
         let v = self.view();
         Frame::new().inner_margin(Margin { left: 10, right: 10, top: 12, bottom: 0 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            for (icon, name, to) in [(i::USERS, "Friends", View::Friends), (i::COMPASS, "Discover", View::Discover), (i::STOREFRONT, "App shelf", View::Store(None)), (i::LAMP, "Porchlight Plus", View::Plus)] {
+            for (icon, name, to) in [(i::USERS, "Friends", View::Friends), (i::STOREFRONT, "App shelf", View::Store(None)), (i::LAMP, "Porchlight Plus", View::Plus)] {
                 let on = v == to || (matches!(v, View::Store(_)) && matches!(to, View::Store(_)));
                 let (r, resp) = row(ui, 38.0, on, name);
                 ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, icon, if on { ico_fill(19.0) } else { ico(19.0) }, if on { p.accent_text() } else { p.sub });
@@ -522,24 +576,7 @@ impl App {
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for k in 0..self.d.dms.len() {
-                    let on = v == View::Dm(k);
-                    let title = self.dm_title(k);
-                    let (r, resp) = row(ui, 52.0, on, &title);
-                    let bg = if on { p.active } else if resp.hovered() { p.hover } else { p.side };
-                    let dm = &self.d.dms[k];
-                    if dm.with.len() > 1 {
-                        avatar(ui.painter(), pos2(r.left() + 20.0, r.center().y - 5.0), 11.0, self.user(dm.with[0]), None);
-                        ui.painter().circle_filled(pos2(r.left() + 31.0, r.center().y + 5.0), 13.0, bg);
-                        avatar(ui.painter(), pos2(r.left() + 31.0, r.center().y + 5.0), 11.0, self.user(dm.with[1]), None);
-                    } else { avatar(ui.painter(), pos2(r.left() + 26.0, r.center().y), 17.0, self.user(dm.with[0]), Some(bg)) }
-                    let last = dm.msgs.last();
-                    let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a loop".into(), Some(Att::Image(..)) => "Sent a picture".into(), _ => "Sent a file".into() } }).unwrap_or_default();
-                    let x = r.left() + 52.0;
-                    let w = r.width() - 52.0 - if dm.unread > 0 { 34.0 } else { 12.0 };
-                    let strong = on || dm.unread > 0;
-                    text_l(ui.painter(), pos2(x, r.center().y - 9.0), &title, font(14.5, if strong { W::S } else { W::M }), if strong { p.text } else { p.sub }, w);
-                    text_l(ui.painter(), pos2(x, r.center().y + 10.0), &sub, font(12.5, W::R), p.faint, w);
-                    if dm.unread > 0 { count_badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), dm.unread, bg) }
+                    let resp = self.dm_row(ui, k, v == View::Dm(k), p.side);
                     if resp.clicked() { self.go(View::Dm(k)) }
                     if resp.middle_clicked() { self.open_tab(View::Dm(k)) }
                     resp.context_menu(|ui| {
@@ -742,9 +779,10 @@ impl App {
                 if menu_item(ui, i::CHAT_CIRCLE, "Message", "", false).clicked() { self.dm_with(u) }
                 if menu_item(ui, i::PHONE, "Call", "", false).clicked() { self.dm_with(u); let v = self.view(); self.join(ui.ctx(), v) }
                 menu_sep(ui);
+                ui.set_max_width(MENU_W);
                 label(ui, "Volume for you", 12.5, W::S, pal().sub);
                 let v = self.volumes.entry(u).or_insert(1.0);
-                ui.horizontal(|ui| { slider(ui, v, 0.0..=2.0, 150.0, "Volume"); label(ui, format!("{:.0}%", *v * 100.0), 12.5, W::M, pal().sub) });
+                ui.horizontal(|ui| { slider(ui, v, 0.0..=2.0, 140.0, "Volume"); label(ui, format!("{:.0}%", *v * 100.0), 12.5, W::M, pal().sub) });
                 if let Some(c) = c {
                     menu_sep(ui);
                     if menu_item(ui, i::BOOT, "Remove from community", "", true).clicked() { let n = self.user(u).name.clone(); self.modal = Modal_::Confirm(format!("Remove {n}?"), "They can come back with a new invite.".into(), Act::Kick(c, u)) }

@@ -59,7 +59,6 @@ impl App {
                     if named(resp, Role::RadioButton, "Color").on_hover_cursor(CursorIcon::PointingHand).clicked() { cm.color = hex(h) }
                 });
                 ui.add_space(16.0);
-                opt(ui, "List in Discover", "Anyone can find and join", |ui| self.flag(ui, "listed", 1, "List in Discover"));
                 opt(ui, "Hand over ownership", "Give the keys to another keeper", |ui| if btn_s(ui, Kind::Soft, None, "Choose someone").clicked() { *self.i("cset") = 3 });
                 opt(ui, "Leave", "", |ui| if btn_s(ui, Kind::Danger, None, "Leave community").clicked() { self.modal = Modal_::Leave(c) });
             }

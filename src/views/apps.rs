@@ -1,7 +1,7 @@
 //! Apps that live inside channels: Boards, Muster, Pages, Keepside and Jukebox.
 use crate::app::*;
 use crate::art;
-use crate::data::*;
+use crate::data::{Event, *};
 use crate::icons as i;
 use crate::kit::*;
 use crate::theme::*;
@@ -133,7 +133,7 @@ impl App {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 label(ui, "January 4 to 10", 22.0, W::D, p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, Some(i::PLUS), "New event").clicked() { self.modal = Modal_::NewEvent });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, Some(i::PLUS), "New event").clicked() { self.ev = None; self.modal = Modal_::NewEvent });
             });
             ui.add_space(6.0);
             let w = (ui.available_width() - 6.0 * 8.0) / 7.0;
@@ -162,61 +162,154 @@ impl App {
             });
             if let Some(k) = pick { *self.i("event") = k }
             ui.add_space(14.0);
-            let Some(e) = self.d.events.get(sel) else { return };
-            let (title, note, when, slots, signed) = (e.title.clone(), e.note.clone(), format!("{}, January {} at {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][e.day], DAYS[e.day].1, e.time), e.slots, e.signed.clone());
-            let total: u32 = slots.iter().map(|s| s.2).sum();
-            let mine = signed.iter().find(|s| s.0 == ME).map(|s| s.1);
+            let Some(e) = self.d.events.get(sel).cloned() else { empty(ui, i::CALENDAR_CHECK, "Nothing planned", "Create an event and choose the roles you need."); return };
+            let when = format!("{}, January {} at {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][e.day], DAYS[e.day].1, e.time);
+            let total: u32 = e.slots.iter().map(|s| s.max).sum();
+            let filled: u32 = (0..e.slots.len()).map(|k| (e.signed.iter().filter(|x| x.1 == k).count() as u32).min(e.slots[k].max)).sum();
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::hover());
-            art::paint_scene(ui.painter(), r, [1, 3, 2][sel % 3], 14);
+            art::paint_scene(ui.painter(), r, e.banner, 14);
             ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(120));
-            text_l(ui.painter(), r.min + vec2(20.0, 38.0), &title, font(27.0, W::D), Color32::WHITE, r.width() - 240.0);
-            text_l(ui.painter(), r.min + vec2(20.0, 66.0), &when, font(14.5, W::M), Color32::from_gray(235), r.width() - 240.0);
-            text_l(ui.painter(), r.min + vec2(20.0, 90.0), &note, font(14.0, W::R), Color32::from_gray(215), r.width() - 200.0);
-            ui.painter().text(pos2(r.right() - 20.0, r.top() + 40.0), Align2::RIGHT_CENTER, format!("{} of {total}", signed.len()), font(27.0, W::D), Color32::WHITE);
+            text_l(ui.painter(), r.min + vec2(20.0, 38.0), &e.title, font(27.0, W::D), Color32::WHITE, r.width() - 380.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 66.0), &when, font(14.5, W::M), Color32::from_gray(235), r.width() - 380.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 90.0), &e.note, font(14.0, W::R), Color32::from_gray(215), r.width() - 380.0);
+            ui.painter().text(pos2(r.right() - 20.0, r.top() + 40.0), Align2::RIGHT_CENTER, format!("{filled} of {total}"), font(27.0, W::D), Color32::WHITE);
             ui.painter().text(pos2(r.right() - 20.0, r.top() + 66.0), Align2::RIGHT_CENTER, "places filled", font(13.5, W::M), Color32::from_gray(225));
+            at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 330.0, r.top() + 40.0), vec2(190.0, 38.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
+                if btn(ui, Kind::Soft, Some(i::SLIDERS_HORIZONTAL), "Customize").clicked() { self.ev = Some(e.clone()); self.modal = Modal_::EditEvent(sel) }
+            });
             ui.add_space(10.0);
-            let n = if ui.available_width() > 720.0 { 4 } else { 2 };
+            let n = ((ui.available_width() / 225.0).floor() as usize).clamp(1, 4).min(e.slots.len().max(1));
             let cw = (ui.available_width() - (n as f32 - 1.0) * 12.0) / n as f32;
-            let mut act = None;
-            for chunk in (0..4).collect::<Vec<_>>().chunks(n) {
+            let iw = cw - 26.0;
+            // (role, 0 = join, 1 = leave, 2 = one place more, 3 = one place fewer)
+            let mut act: Option<(usize, u8)> = None;
+            for chunk in (0..e.slots.len()).collect::<Vec<_>>().chunks(n) {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     for &s in chunk {
-                        let (name, icon, max) = slots[s];
-                        let who: Vec<usize> = signed.iter().filter(|x| x.1 == s).map(|x| x.0).collect();
-                        let full = who.len() as u32 >= max;
+                        let sl = &e.slots[s];
+                        let who: Vec<usize> = e.signed.iter().filter(|x| x.1 == s).map(|x| x.0).collect();
+                        let max = sl.max as usize;
+                        let full = who.len() >= max;
                         Frame::new().fill(p.side).corner_radius(14).inner_margin(Margin::same(13)).show(ui, |ui| {
-                            ui.set_width(cw - 26.0);
+                            ui.set_width(iw);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
-                                ui.horizontal(|ui| { ui.label(icf(icon, 20.0, p.accent_text())); label(ui, name, 15.5, W::B, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| label(ui, format!("{}/{max}", who.len()), 13.5, W::S, if full { p.leaf } else { p.sub })) });
-                                for k in 0..max as usize {
-                                    let (r, _) = ui.allocate_exact_size(vec2(cw - 26.0, 32.0), Sense::hover());
-                                    if let Some(u) = who.get(k) {
-                                        ui.painter().rect_filled(r, 9.0, p.raised);
-                                        art::paint_avatar(ui.painter(), r.left_center() + vec2(18.0, 0.0), 11.0, self.user(*u).seed, 0, false);
-                                        text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), if *u == ME { "You" } else { &self.user(*u).name }, font(13.5, W::M), p.text, r.width() - 44.0);
-                                    } else {
-                                        let q = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()].map(|x| x + (r.center() - x).normalized() * 1.5);
-                                        ui.painter().extend(Shape::dashed_line(&q, Stroke::new(1.0, p.faint), 4.0, 4.0));
-                                        text_l(ui.painter(), r.left_center() + vec2(12.0, 0.0), "Open place", font(13.0, W::R), p.faint, r.width() - 20.0);
-                                    }
+                                let (r, _) = ui.allocate_exact_size(vec2(iw, 28.0), Sense::hover());
+                                ui.painter().text(r.left_center() + vec2(11.0, 0.0), Align2::CENTER_CENTER, sl.icon, ico_fill(20.0), p.accent_text());
+                                text_l(ui.painter(), r.left_center() + vec2(30.0, 0.0), &sl.name, font(15.5, W::B), p.text, iw - 136.0);
+                                at(ui, UiBuilder::new().id_salt(("cnt", s)).max_rect(r).layout(Layout::right_to_left(Align::Center)), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if icon_btn_ex(ui, i::PLUS, 26.0, "One place more", false, None).clicked() { act = Some((s, 2)) }
+                                    label(ui, format!("{}/{max}", who.len().min(max)), 13.5, W::S, if full { p.leaf } else { p.sub });
+                                    if icon_btn_ex(ui, i::MINUS, 26.0, "One place fewer", false, if max <= 1 { Some(p.line) } else { None }).clicked() && max > 1 { act = Some((s, 3)) }
+                                });
+                                let person = |ui: &mut Ui, u: usize, faded: bool| {
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 32.0), Sense::hover());
+                                    ui.painter().rect_filled(r, 9.0, if faded { p.main } else { p.raised });
+                                    art::paint_avatar(ui.painter(), r.left_center() + vec2(18.0, 0.0), 11.0, self.user(u).seed, 0, false);
+                                    text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), if u == ME { "You" } else { &self.user(u).name }, font(13.5, W::M), if faded { p.sub } else { p.text }, r.width() - 44.0);
+                                };
+                                for u in who.iter().take(max) { person(ui, *u, false) }
+                                let open = max.saturating_sub(who.len());
+                                for _ in 0..open.min(4) {
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 32.0), Sense::hover());
+                                    let q = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()].map(|x| x + (r.center() - x).normalized() * 1.5);
+                                    ui.painter().extend(Shape::dashed_line(&q, Stroke::new(1.0, p.faint), 4.0, 4.0));
+                                    text_l(ui.painter(), r.left_center() + vec2(12.0, 0.0), "Open place", font(13.0, W::R), p.faint, r.width() - 20.0);
                                 }
-                                let on = mine == Some(s);
-                                if btn_ex(ui, if on { Kind::Danger } else { Kind::Soft }, None, if on { "Give up my place" } else if full { "Full" } else { "Take a place" }, cw - 26.0, 34.0, on || !full).clicked() { act = Some((s, on)) }
+                                if open > 4 { label(ui, format!("and {} more open", open - 4), 13.0, W::R, p.sub); }
+                                if who.len() > max { label(ui, "Reserve", 12.5, W::S, p.sub); for u in &who[max..] { person(ui, *u, true) } }
+                                let on = who.contains(&ME);
+                                let (kind, text) = if on { (Kind::Danger, "Give up my place") } else if !full { (Kind::Soft, "Take a place") } else if e.reserve { (Kind::Soft, "Join the reserve") } else { (Kind::Soft, "Full") };
+                                if btn_ex(ui, kind, None, text, iw, 34.0, on || !full || e.reserve).clicked() { act = Some((s, on as u8)) }
                             });
                         });
                     }
                 });
                 ui.add_space(6.0);
             }
-            if let Some((s, on)) = act {
-                let e = &mut self.d.events[sel];
-                e.signed.retain(|x| x.0 != ME);
-                if !on { e.signed.push((ME, s)) }
-                self.say(ui.ctx(), if on { "Your place is open again" } else { "You're signed up" });
+            if let Some((s, a)) = act {
+                let ev = &mut self.d.events[sel];
+                match a {
+                    0 => { if !ev.multi { ev.signed.retain(|x| x.0 != ME) } ev.signed.push((ME, s)); self.say(ui.ctx(), "You're signed up") }
+                    1 => { ev.signed.retain(|x| *x != (ME, s)); self.say(ui.ctx(), "Your place is open again") }
+                    2 => ev.slots[s].max = (ev.slots[s].max + 1).min(99),
+                    _ => ev.slots[s].max -= 1,
+                }
             }
         }));
+    }
+
+    pub fn event_editor(&mut self, ctx: &Context, edit: Option<usize>) -> bool {
+        let p = pal();
+        let mut e = self.ev.take().unwrap_or_else(|| Event { title: String::new(), day: 5, time: String::new(), slots: vec![slot("Going", i::HAND_WAVING, 8)], signed: vec![], note: String::new(), banner: 1, reserve: true, multi: false });
+        let w = 560.0;
+        let mut done = false;
+        let close = modal(ctx, "event", w, if edit.is_some() { "Customize event" } else { "New event" }, "", |ui| {
+            ScrollArea::vertical().id_salt("ev_s").max_height((ctx.content_rect().height() - 230.0).max(220.0)).show(ui, |ui| {
+                ui.set_width(w - 10.0);
+                let w = w - 10.0;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| { label(ui, "What", 13.5, W::S, p.sub); field(ui, "ev_t", &mut e.title, "Name it", None, w - 168.0) });
+                    ui.vertical(|ui| { label(ui, "When", 13.5, W::S, p.sub); field(ui, "ev_w", &mut e.time, "7:00 PM", Some(i::CLOCK), 160.0) });
+                });
+                seg(ui, "ev_d", &mut e.day, &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+                label(ui, "Anything people should know", 13.5, W::S, p.sub);
+                area_field(ui, "ev_n", &mut e.note, "Bring a lamp", 2, w);
+                ui.add_space(8.0);
+                let total: u32 = e.slots.iter().map(|s| s.max).sum();
+                ui.horizontal(|ui| { label(ui, "Who you need", 17.0, W::B, p.text); label(ui, format!("{total} places"), 14.0, W::M, p.sub) });
+                ui.horizontal_wrapped(|ui| {
+                    label(ui, "Start from", 13.5, W::R, p.sub);
+                    let sets: [(&str, Vec<Slot>); 4] = [("Headcount", vec![slot("Going", i::HAND_WAVING, 8)]), ("Raid", vec![slot("Shield", i::SHIELD, 2), slot("Mender", i::FIRST_AID, 2), slot("Blade", i::SWORD, 4), slot("Scout", i::COMPASS, 2)]), ("Two teams", vec![slot("Team one", i::FLAG, 5), slot("Team two", i::TROPHY, 5), slot("Referee", i::EYE, 1)]), ("Helpers", vec![slot("Set up", i::HAMMER, 3), slot("Food", i::COFFEE, 2), slot("Tidy up", i::BROOM, 3)])];
+                    for (n, set) in sets { if btn_s(ui, Kind::Soft, None, n).clicked() { e.slots = set; let k = e.slots.len(); e.signed.retain(|x| x.1 < k) } }
+                });
+                ui.add_space(4.0);
+                let mut del = None;
+                let many = e.slots.len() > 1;
+                for (k, s) in e.slots.iter_mut().enumerate() {
+                    Frame::new().fill(p.raised).corner_radius(11).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| ui.horizontal(|ui| {
+                        ui.set_width(w - 16.0);
+                        let b = icon_btn_ex(ui, s.icon, 34.0, "Change icon", false, Some(p.accent_text()));
+                        Popup::menu(&b).id(Id::unique(("ev_i", k))).show(|ui| for l in [[i::SHIELD, i::SWORD, i::FIRST_AID, i::COMPASS, i::FLAG, i::CROWN], [i::HAND_WAVING, i::MICROPHONE, i::MUSIC_NOTE, i::CAMERA, i::PALETTE, i::GAME_CONTROLLER], [i::HAMMER, i::WRENCH, i::COFFEE, i::BROOM, i::BOOK_OPEN, i::TROPHY]] { ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 2.0; for x in l { if icon_btn_ex(ui, x, 34.0, "", s.icon == x, None).clicked() { s.icon = x; ui.close() } } }); });
+                        field(ui, ("ev_r", k), &mut s.name, "Role name", None, w - 262.0);
+                        if icon_btn_ex(ui, i::MINUS, 32.0, "Fewer", false, None).clicked() && s.max > 1 { s.max -= 1 }
+                        ui.add(DragValue::new(&mut s.max).range(1..=99).speed(0.1)).on_hover_text("Type a number or drag");
+                        if icon_btn_ex(ui, i::PLUS, 32.0, "More", false, None).clicked() && s.max < 99 { s.max += 1 }
+                        if many && icon_btn_ex(ui, i::TRASH, 32.0, "Remove role", false, None).clicked() { del = Some(k) }
+                    }));
+                }
+                if let Some(k) = del { e.slots.remove(k); e.signed.retain(|x| x.1 != k); for x in &mut e.signed { if x.1 > k { x.1 -= 1 } } }
+                if e.slots.len() < 12 && btn_s(ui, Kind::Ghost, Some(i::PLUS), "Add a role").clicked() { e.slots.push(slot("", i::FLAG, 2)); let k = e.slots.len() - 1; ui.memory_mut(|m| m.request_focus(Id::unique(("ev_r", k)))) }
+                ui.add_space(8.0);
+                crate::views::settings::opt(ui, "Keep a reserve list", "People can queue once a role is full", |ui| { toggle(ui, &mut e.reserve, "Keep a reserve list"); });
+                crate::views::settings::opt(ui, "Allow more than one role each", "", |ui| { toggle(ui, &mut e.multi, "Allow more than one role each"); });
+                label(ui, "Picture", 13.5, W::S, p.sub);
+                ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(7.0, 7.0); for k in 0..art::SCENES.len() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(((w - 30.0) / 5.0).floor(), 42.0), Sense::click());
+                    art::paint_scene(ui.painter(), r, k as u8, 9);
+                    if e.banner as usize == k { ui.painter().rect_stroke(r, 9.0, Stroke::new(3.0, p.accent), StrokeKind::Inside); }
+                    if named(resp, Role::RadioButton, art::SCENES[k]).on_hover_cursor(CursorIcon::PointingHand).clicked() { e.banner = k as u8 }
+                } });
+            });
+            ui.add_space(8.0);
+            let ok = !e.title.trim().is_empty();
+            ui.horizontal(|ui| {
+                if let Some(k) = edit && btn(ui, Kind::Danger, Some(i::TRASH), "Delete").clicked() { self.d.events.remove(k); *self.i("event") = 0; self.say(ui.ctx(), "Event deleted"); done = true }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, if edit.is_some() { "Save" } else { "Create event" }, 100.0, 38.0, ok).clicked() {
+                    let mut x = e.clone();
+                    if x.time.trim().is_empty() { x.time = "7:00 PM".into() }
+                    for s in &mut x.slots { if s.name.trim().is_empty() { s.name = "Anyone".into() } }
+                    match edit { Some(k) => self.d.events[k] = x, None => { self.d.events.push(x); let k = self.d.events.len() - 1; *self.i("event") = k } }
+                    self.say(ui.ctx(), if edit.is_some() { "Event saved" } else { "Event created" });
+                    done = true;
+                });
+            });
+            done
+        });
+        if !close { self.ev = Some(e) }
+        close
     }
 
     // ---------------------------------------------------------------- Pages

@@ -1,4 +1,4 @@
-//! Friends, discovery, the app shelf, the Plus page and the empty tab.
+//! Friends, the app shelf, the Plus page and the empty tab.
 use crate::app::*;
 use crate::art;
 use crate::data::*;
@@ -159,62 +159,6 @@ impl App {
                     ui.add_space(8.0);
                 }
             });
-        });
-    }
-
-    pub fn discover(&mut self, ui: &mut Ui) {
-        let p = pal();
-        page(ui, 1080.0, |ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 210.0), Sense::hover());
-            art::paint_scene(ui.painter(), r, 2, 20);
-            ui.painter().rect_filled(r, 20.0, Color32::from_black_alpha(70));
-            ui.painter().text(r.min + vec2(30.0, 70.0), Align2::LEFT_CENTER, "Find your people", font(38.0, W::D), Color32::WHITE);
-            ui.painter().text(r.min + vec2(30.0, 106.0), Align2::LEFT_CENTER, "Open communities, listed by the people who run them.", font(16.0, W::R), Color32::from_gray(235));
-            at(ui, UiBuilder::new().max_rect(Rect::from_min_size(r.min + vec2(30.0, 136.0), vec2(420.0_f32.min(r.width() - 60.0), 40.0))), |ui| { let w = ui.available_width(); field(ui, "disc", self.s("disc"), "Boats, bread, bass guitar", Some(i::MAGNIFYING_GLASS), w) });
-            ui.add_space(12.0);
-            let mut cat = *self.i("disc");
-            chips(ui, "disc", &mut cat, &COMM_CATS);
-            *self.i("disc") = cat;
-            ui.add_space(10.0);
-            let q = self.s("disc").to_lowercase();
-            let list: Vec<&Listing> = LISTINGS.iter().filter(|l| (cat == 0 || l.cat == cat) && (l.name.to_lowercase().contains(&q) || l.about.to_lowercase().contains(&q))).collect();
-            if list.is_empty() { empty(ui, i::COMPASS, "Nothing matches yet", "Try a broader word, or start the community you were looking for.") }
-            let cols = (ui.available_width() / 280.0).floor().clamp(1.0, 4.0) as usize;
-            let w = (ui.available_width() - (cols as f32 - 1.0) * 14.0) / cols as f32;
-            let mut join = None;
-            for line in list.chunks(cols) {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    for l in line {
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, 246.0), Sense::hover());
-                        ui.painter().rect_filled(r, 16.0, if resp.hovered() { p.active } else { p.raised });
-                        art::paint_scene(ui.painter(), Rect::from_min_size(r.min, vec2(w, 92.0)), l.scene, CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 });
-                        let tile = Rect::from_min_size(r.min + vec2(16.0, 62.0), vec2(48.0, 54.0));
-                        ui.painter().rect_filled(tile.expand(4.0), art::arch(56.0), if resp.hovered() { p.active } else { p.raised });
-                        ui.painter().rect_filled(tile, art::arch(48.0), l.color);
-                        ui.painter().text(tile.center() + vec2(0.0, 2.0), Align2::CENTER_CENTER, l.icon, ico_fill(24.0), ink_on(l.color));
-                        text_l(ui.painter(), r.min + vec2(16.0, 138.0), l.name, font(17.0, W::D), p.text, w - 32.0);
-                        let g = ui.painter().layout(l.about.into(), font(13.5, W::R), p.sub, w - 32.0);
-                        ui.painter().with_clip_rect(Rect::from_min_size(r.min + vec2(0.0, 150.0), vec2(w, 42.0)).intersect(ui.clip_rect())).galley(r.min + vec2(16.0, 153.0), g, p.sub);
-                        ui.painter().circle_filled(r.left_bottom() + vec2(20.0, -27.0), 4.0, p.leaf);
-                        text_l(ui.painter(), r.left_bottom() + vec2(30.0, -27.0), &format!("{} here, {} total", short(l.online), short(l.total)), font(12.5, W::M), p.sub, w - 110.0);
-                        let joined = self.d.comms.iter().any(|c| c.name == l.name);
-                        at(ui, UiBuilder::new().id_salt(l.name).max_rect(Rect::from_min_size(r.right_bottom() - vec2(74.0, 42.0), vec2(60.0, 30.0))), |ui| if btn_s(ui, if joined { Kind::Soft } else { Kind::Primary }, None, if joined { "Visit" } else { "Join" }).clicked() { join = Some((l.name, joined)) });
-                    }
-                });
-                ui.add_space(8.0);
-            }
-            if let Some((n, joined)) = join {
-                if !joined {
-                    let l = LISTINGS.iter().find(|l| l.name == n).unwrap();
-                    let mut c = starter(l.name, l.icon, l.color, l.scene, &[("Welcome", &[("say-hello", false), ("general", false)]), ("Voice", &[("Hangout", true)])], &mut self.d.next);
-                    c.about = l.about.into(); c.total = l.total + 1; c.online = l.online; c.roles[0].members = vec![1]; c.roles[1].members = vec![0, 6, 13]; c.members = vec![0, 1, 6, 13];
-                    self.d.comms.push(c);
-                    self.say(ui.ctx(), format!("Welcome to {n}"));
-                }
-                let k = self.d.comms.iter().position(|c| c.name == n).unwrap();
-                self.go_comm(k);
-            }
         });
     }
 
@@ -399,7 +343,7 @@ impl App {
         for (k, _) in self.d.dms.iter().enumerate() { out.push((View::Dm(k), self.dm_title(k), "Message".to_owned())) }
         for u in &self.d.friends { if !self.d.dms.iter().any(|d| d.with == [*u]) { out.push((View::Person(*u), self.user(*u).name.clone(), "Friend".to_owned())) } }
         for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans) { out.push((View::Chan(c, ch.id), ch.name.clone(), cm.name.clone())) } }
-        for (v, n) in [(View::Friends, "Friends"), (View::Discover, "Discover"), (View::Store(None), "App shelf"), (View::Plus, "Porchlight Plus")] { out.push((v, n.into(), "Home".into())) }
+        for (v, n) in [(View::Friends, "Friends"), (View::Store(None), "App shelf"), (View::Plus, "Porchlight Plus")] { out.push((v, n.into(), "Home".into())) }
         out.retain(|x| x.1.to_lowercase().contains(&q) || (q.len() > 2 && x.2.to_lowercase().contains(&q)));
         out.sort_by_key(|x| (!x.1.to_lowercase().starts_with(&q), !self.unread(x.0)));
         out

@@ -34,9 +34,9 @@ impl App {
         }
         match kind {
             ChanKind::Voice => {
-                if self.side == Side::Chat || popped {
-                    let w = if popped { 250.0 } else { 320.0 };
-                    if !popped || ui.available_width() > 680.0 { Panel::right(("vchat", popped)).default_size(w).size_range(250.0..=460.0).resizable(true).frame(Frame::new().fill(pal().main)).show(ui, |ui| self.chat_column(ui, v, true)); }
+                let chat = popped || self.side == Side::Chat;
+                if (popped && ui.available_width() > 680.0) || (!popped && self.side != Side::None) {
+                    Panel::right(("vside", popped, chat)).default_size(if chat { 310.0 } else { 268.0 }).size_range(220.0..=460.0).resizable(true).frame(Frame::new().fill(if chat { pal().main } else { pal().side })).show(ui, |ui| if chat { self.chat_column(ui, v, true) } else { self.member_list(ui, v) });
                 }
                 CentralPanel::no_frame().frame(Frame::new().fill(pal().rail)).show(ui, |ui| self.stage(ui, v));
             }
@@ -80,7 +80,7 @@ impl App {
                     if popped { if icon_btn(ui, i::ARROWS_IN, "Dock as a tab").clicked() { dock = true } }
                     else if icon_btn(ui, i::ARROW_SQUARE_OUT, "Open in a new window (Ctrl Shift O)").clicked() { self.pop_out(v) }
                     let mut side = |ui: &mut Ui, icon, tip, s: Side| { if icon_btn_ex(ui, icon, 32.0, tip, self.side == s, None).clicked() { self.side = if self.side == s { Side::None } else { s } } };
-                    if kind == ChanKind::Voice { if !popped { side(ui, i::CHAT_CIRCLE, "Channel chat", Side::Chat) } }
+                    if kind == ChanKind::Voice { if !popped { side(ui, i::USERS, "People", Side::Members); side(ui, i::CHAT_CIRCLE, "Channel chat", Side::Chat) } }
                     else if !matches!(kind, ChanKind::App(_)) && !popped {
                         side(ui, i::USERS, "People", Side::Members);
                         side(ui, i::PUSH_PIN, "Pinned messages", Side::Pins);
@@ -157,7 +157,7 @@ impl App {
     fn apply_act(&mut self, ctx: &Context, v: View, a: Do) {
         let key = format!("{v:?}");
         match a {
-            Do::Reply(id) => { self.reply.insert(key.clone(), id); ctx.memory_mut(|m| m.request_focus(Id::unique(("draft", key)))) }
+            Do::Reply(id) => { self.reply.insert(key.clone(), id); ctx.memory_mut(|m| m.request_focus(Id::unique(("draft", key, self.salt)))) }
             Do::Edit(id, s) => if let Some(m) = self.msgs_mut(v).iter_mut().find(|m| m.id == id) && m.text != s { m.text = s; m.edited = true },
             Do::Delete(id) => self.modal = Modal_::Confirm("Delete this message?".into(), "It disappears for everyone in the conversation.".into(), Act::DeleteMsg(v, id)),
             Do::Pin(id) => { let mut on = false; if let Some(m) = self.msgs_mut(v).iter_mut().find(|m| m.id == id) { m.pinned = !m.pinned; on = m.pinned } self.say(ctx, if on { "Pinned" } else { "Unpinned" }) }
@@ -203,7 +203,14 @@ impl App {
         let me_handle = self.user(ME).handle.clone();
         let bg = ui.painter().add(Shape::Noop);
         let gutter = if compact { 16.0 } else { 66.0 };
-        let menu_open = Popup::is_id_open(ui.ctx(), Id::unique(("mm", m.id)));
+        let salt = self.salt;
+        let pops = ["mm", "rx_bar", "rx_row"].map(|k| Id::unique((k, m.id, salt)));
+        let menu_open = pops.iter().any(|x| Popup::is_id_open(ui.ctx(), *x));
+        // The row listens for right-clicks underneath its contents, so buttons inside still get theirs.
+        let row_id = Id::unique(("msg", m.id, narrow, salt));
+        let row_h: f32 = ui.data(|d| d.get_temp(row_id)).unwrap_or(0.0);
+        let row_r = Rect::from_min_size(pos2(ui.max_rect().left(), ui.cursor().top()), vec2(ui.max_rect().width(), row_h));
+        let row_resp = ui.interact(row_r, row_id, Sense::click());
         let now = ui.input(|i| i.time);
         let hot = m.text.contains(&format!("@{me_handle}")) || m.text.contains("@everyone");
         let res = Frame::new().inner_margin(Margin { left: 0, right: 16, top: if grouped { 2 } else { (9.0 * self.prefs.gap) as i8 }, bottom: 3 }).show(ui, |ui| {
@@ -241,7 +248,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     if !grouped {
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                         let u = self.user(m.by).clone();
                         let col = self.name_color(comm, m.by);
                         let mut x = r.left() + fancy(ui.painter(), r.left_center(), &u.name, 15.0, &u.look, col, r.width() * 0.6) + 7.0;
@@ -256,13 +263,15 @@ impl App {
                         }
                         let w = text_l(ui.painter(), pos2(x + 1.0, r.center().y + 1.0), &m.at, font(12.0, W::R), p.faint, 80.0);
                         if m.pinned { ui.painter().text(pos2(x + w + 14.0, r.center().y), Align2::CENTER_CENTER, i::PUSH_PIN, ico_fill(13.0), p.faint); }
-                        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|q| name_r.contains(q)) { acts.push(Do::Profile(m.by, r.left_bottom())) }
+                        let nb = named(ui.interact(name_r, row_id.with("name"), Sense::click()), Role::Button, &u.name).on_hover_cursor(CursorIcon::PointingHand);
+                        if nb.hovered() { ui.painter().hline(Rangef::new(name_r.left(), name_r.right() - 7.0), r.bottom() - 1.0, Stroke::new(1.0, col)); }
+                        if nb.clicked() { acts.push(Do::Profile(m.by, r.left_bottom())) }
                     }
                     let maxw = ui.available_width().min(760.0);
                     ui.allocate_ui_with_layout(vec2(maxw, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_max_width(maxw);
                         if let Some((id, buf)) = &mut self.editing && *id == m.id {
-                            let r = area_field(ui, ("edit", *id), buf, "Edit your message", 1, maxw);
+                            let r = area_field(ui, ("edit", *id, self.salt), buf, "Edit your message", 1, maxw);
                             let (mut save, mut cancel) = (false, false);
                             ui.horizontal(|ui| { save = btn_s(ui, Kind::Primary, None, "Save").clicked(); cancel = btn_s(ui, Kind::Ghost, None, "Cancel").clicked() });
                             if !r.has_focus() && !r.lost_focus() && !save { r.request_focus() }
@@ -297,7 +306,7 @@ impl App {
                                     if resp.on_hover_text(format!(":{}:", r.name)).clicked() { acts.push(Do::React(m.id, r.name)) }
                                 }
                                 let b = icon_btn_ex(ui, i::SMILEY, 27.0, "Add a reaction", false, None);
-                                self.react_popup(&b, m.id, acts);
+                                self.react_popup(&b, pops[2], m.id, acts);
                             });
                         }
                         if !m.thread.is_empty() {
@@ -318,20 +327,23 @@ impl App {
         });
         let r = res.response.rect;
         let r = Rect::from_min_max(pos2(ui.max_rect().left(), r.top()), pos2(ui.max_rect().right(), r.bottom()));
-        let over = ui.rect_contains_pointer(r) && !Popup::is_any_open(ui.ctx()) || menu_open;
+        ui.data_mut(|d| d.insert_temp(row_id, r.height()));
+        // The toolbar pokes out above its row, so remember whose toolbar the pointer is on.
+        let held: Option<(usize, Rect)> = ui.data(|d| d.get_temp(Id::unique(("bar_at", salt, narrow))));
+        let on_bar = held.filter(|h| ui.rect_contains_pointer(h.1));
+        let over = !Popup::is_any_open(ui.ctx()) && on_bar.map_or(ui.rect_contains_pointer(r), |h| h.0 == m.id) || menu_open;
         let flash = self.flash.filter(|f| f.0 == m.id).map(|f| (1.0 - (now - f.1) as f32 / 1.6).max(0.0)).unwrap_or(0.0);
         if flash > 0.0 { ui.ctx().request_repaint() }
         let fill = if flash > 0.0 { alpha(p.accent, 0.3 * flash) } else if hot { alpha(p.accent, if over { 0.13 } else { 0.09 }) } else if over { alpha(p.hover, 0.7) } else { Color32::TRANSPARENT };
         ui.painter().set(bg, Shape::rect_filled(r, 0.0, fill));
         if hot { ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(3.0, r.height())), 0.0, p.accent); }
-        if over && m.kind != MsgKind::Join { self.hover_bar(ui, m, r, acts) }
-        let resp = ui.interact(r, Id::unique(("msg", m.id, narrow)), Sense::hover());
-        resp.interact(Sense::click()).context_menu(|ui| self.msg_menu(ui, m, acts));
-        resp
+        if over && m.kind != MsgKind::Join { self.hover_bar(ui, m, r, narrow, acts) }
+        row_resp.container_context_menu(|ui| self.msg_menu(ui, m, acts));
+        row_resp.with_new_rect(r)
     }
 
-    fn react_popup(&mut self, b: &Response, id: usize, acts: &mut Vec<Do>) {
-        Popup::menu(b).width(300.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| if let Some(n) = self.emoji_grid(ui, 300.0, 220.0) { acts.push(Do::React(id, n)); ui.close() });
+    fn react_popup(&mut self, b: &Response, pid: Id, id: usize, acts: &mut Vec<Do>) {
+        Popup::menu(b).id(pid).width(300.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| if let Some(n) = self.emoji_grid(ui, 300.0, 220.0) { acts.push(Do::React(id, n)); ui.close() });
     }
 
     fn msg_menu(&mut self, ui: &mut Ui, m: &Msg, acts: &mut Vec<Do>) {
@@ -355,22 +367,23 @@ impl App {
         if menu_item(ui, i::TRASH, "Delete", "", true).clicked() { acts.push(Do::Delete(m.id)) }
     }
 
-    fn hover_bar(&mut self, ui: &mut Ui, m: &Msg, r: Rect, acts: &mut Vec<Do>) {
+    fn hover_bar(&mut self, ui: &mut Ui, m: &Msg, r: Rect, narrow: bool, acts: &mut Vec<Do>) {
         let p = pal();
         let n = if m.by == ME { 5.0 } else { 4.0 };
         let bar = Rect::from_min_size(pos2(r.right() - 24.0 - n * 31.0, r.top() - 14.0), vec2(n * 31.0 + 6.0, 34.0));
         let bar = if bar.top() < ui.clip_rect().top() { bar.translate(vec2(0.0, ui.clip_rect().top() - bar.top() + 2.0)) } else { bar };
+        ui.data_mut(|d| d.insert_temp(Id::unique(("bar_at", self.salt, narrow)), (m.id, bar)));
         ui.painter().rect_filled(bar, 10.0, p.raised);
         ui.painter().rect_stroke(bar, 10.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
         at(ui, UiBuilder::new().id_salt(("bar", m.id)).max_rect(bar.shrink(3.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let b = icon_btn_ex(ui, i::SMILEY, 28.0, "React", false, None);
-            self.react_popup(&b, m.id, acts);
+            self.react_popup(&b, Id::unique(("rx_bar", m.id, self.salt)), m.id, acts);
             if icon_btn_ex(ui, i::ARROW_BEND_UP_LEFT, 28.0, "Reply", false, None).clicked() { acts.push(Do::Reply(m.id)) }
             if icon_btn_ex(ui, i::CHATS_CIRCLE, 28.0, "Thread", false, None).clicked() { acts.push(Do::Thread(m.id)) }
             if m.by == ME && icon_btn_ex(ui, i::PENCIL_SIMPLE, 28.0, "Edit", false, None).clicked() { self.editing = Some((m.id, m.text.clone())) }
             let b = icon_btn_ex(ui, i::DOTS_THREE, 28.0, "More", false, None);
-            Popup::menu(&b).id(Id::unique(("mm", m.id))).width(214.0).show(|ui| self.msg_menu(ui, m, acts));
+            Popup::menu(&b).id(Id::unique(("mm", m.id, self.salt))).width(214.0).show(|ui| self.msg_menu(ui, m, acts));
         });
     }
 
@@ -436,7 +449,7 @@ impl App {
                     art::paint_loop(ui.painter(), r, *k);
                 }
                 Att::Voice(secs) => {
-                    let id = Id::unique(("voice", m.id));
+                    let id = Id::unique(("voice", m.id, self.salt));
                     let mut st: (bool, f32) = ui.data(|d| d.get_temp(id)).unwrap_or((false, 0.0));
                     let (r, resp) = ui.allocate_exact_size(vec2(full.min(330.0), 52.0), Sense::click());
                     let resp = named(resp, Role::Button, if st.0 { "Pause voice note" } else { "Play voice note" }).on_hover_cursor(CursorIcon::PointingHand);
@@ -532,7 +545,7 @@ impl App {
         let p = pal();
         let key = format!("{v:?}");
         let mut draft = self.drafts.remove(&key).unwrap_or_default();
-        let id = Id::unique(("draft", key.clone()));
+        let id = Id::unique(("draft", key.clone(), self.salt));
         let locked = matches!(v, View::Chan(c, _) if self.lockdown && c == 0);
         let (mut send, mut post_att) = (false, None);
         // slash and mention suggestions
@@ -744,7 +757,9 @@ impl App {
         };
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin { left: 8, right: 8, top: 10, bottom: 12 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
+            let voiced = comm.map(|c| self.in_voice(ui, c)).unwrap_or_default();
             for (name, who) in groups {
+                let who: Vec<usize> = who.into_iter().filter(|u| !voiced.contains(u)).collect();
                 if who.is_empty() { continue }
                 ui.horizontal(|ui| { ui.set_height(28.0); ui.add_space(8.0); label(ui, &name, 13.0, W::S, p.sub); label(ui, who.len().to_string(), 13.0, W::M, p.faint) });
                 for u in who {
@@ -767,6 +782,52 @@ impl App {
                 ui.add_space(8.0);
             }
         }));
+    }
+
+    /// People in this community's voice channels, each with a volume bar and a live level under the name.
+    fn in_voice(&mut self, ui: &mut Ui, c: usize) -> Vec<usize> {
+        let p = pal();
+        let now = art::now(ui.ctx());
+        let mut seen = vec![];
+        let list: Vec<(usize, String)> = self.d.comms[c].groups.iter().flat_map(|g| &g.chans).filter(|x| x.kind == ChanKind::Voice).map(|x| (x.id, x.name.clone())).collect();
+        for (id, name) in list {
+            let v = View::Chan(c, id);
+            let mut who = self.people(v);
+            if self.call.as_ref().is_some_and(|k| k.at == v) { who.insert(0, ME) }
+            if who.is_empty() { continue }
+            art::animate(ui.ctx());
+            ui.horizontal(|ui| { ui.set_height(28.0); ui.add_space(8.0); ui.label(icf(i::SPEAKER_HIGH, 14.0, p.leaf)); label(ui, &name, 13.0, W::S, p.text); label(ui, who.len().to_string(), 13.0, W::M, p.faint) });
+            for u in who {
+                let us = self.user(u).clone();
+                let talk = self.talking(u, now, v);
+                let (r, resp) = row(ui, 38.0, false, &us.name);
+                let at = r.left_center() + vec2(23.0, 0.0);
+                if talk { ui.painter().circle_stroke(at, 17.0, Stroke::new(2.0, p.leaf)); }
+                avatar(ui.painter(), at, 14.0, &us, None);
+                fancy(ui.painter(), r.left_center() + vec2(47.0, 0.0), &us.name, 14.5, &us.look, if talk { p.text } else { self.name_color(Some(c), u) }, r.width() - 80.0);
+                let quiet = if u == ME { self.call.as_ref().is_some_and(|k| k.muted) } else { u == 8 };
+                if quiet { ui.painter().text(r.right_center() - vec2(16.0, 0.0), Align2::CENTER_CENTER, i::MICROPHONE_SLASH, ico_fill(15.0), p.faint); }
+                if resp.clicked() { self.show_profile(ui.ctx(), u, r.left_top() - vec2(330.0, 0.0)) }
+                self.person_menu(&resp, u, Some(c));
+                ui.horizontal(|ui| {
+                    ui.add_space(39.0);
+                    let w = (ui.available_width() - 52.0).max(60.0);
+                    let vol = if u == ME { &mut self.prefs.input } else { self.volumes.entry(u).or_insert(1.0) };
+                    let max = if u == ME { 1.0 } else { 2.0 };
+                    let s = slider(ui, vol, 0.0..=max, w, &format!("Volume of {}", us.name)).on_hover_text(if u == ME { "Your microphone" } else { "How loud they are for you" });
+                    let (vol, pct) = (*vol, *vol * 100.0);
+                    label(ui, format!("{pct:.0}%"), 12.0, W::M, p.sub);
+                    let lv = if talk && !quiet { (0.35 + 0.55 * ((now * 8.0 + u as f32).sin() * (now * 5.1).cos()).abs()) * (vol / max).sqrt() } else { 0.0 };
+                    let b = Rect::from_min_size(s.rect.left_bottom() + vec2(0.0, -1.0), vec2(w, 3.0));
+                    ui.painter().rect_filled(b, 1.5, alpha(p.active, 0.6));
+                    if lv > 0.0 { ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(w * lv.min(1.0), 3.0)), 1.5, p.leaf); }
+                });
+                ui.add_space(7.0);
+                seen.push(u);
+            }
+            ui.add_space(6.0);
+        }
+        seen
     }
 
     fn thread(&mut self, ui: &mut Ui, v: View, id: usize) {

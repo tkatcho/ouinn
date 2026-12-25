@@ -12,6 +12,7 @@ pub const ARROW_LEFT: &str = "\u{e058}";
 pub const ARROW_RIGHT: &str = "\u{e06c}";
 pub const ARROW_SQUARE_OUT: &str = "\u{e5de}";
 pub const ARROW_UP: &str = "\u{e08e}";
+pub const ARROW_UP_RIGHT: &str = "\u{e092}";
 pub const ARROWS_IN: &str = "\u{e09a}";
 pub const ARROWS_OUT: &str = "\u{e0a2}";
 pub const ARROWS_OUT_SIMPLE: &str = "\u{e0a6}";

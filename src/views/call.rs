@@ -5,7 +5,8 @@ use crate::data::*;
 use crate::icons as i;
 use crate::kit::*;
 use crate::theme::*;
-use eframe::egui::*;
+use eframe::egui::{self, *};
+use eframe::egui::emath::Rot2;
 
 pub const INKS: [u32; 6] = [0xFFC145, 0xF2808E, 0x83B8EB, 0x92CE92, 0xFFFFFF, 0x1B161D];
 const REACTS: [&str; 6] = ["clap", "joy", "heart", "scream", "fire", "eyes"];
@@ -13,9 +14,9 @@ const REACTS: [&str; 6] = ["clap", "joy", "heart", "scream", "fire", "eyes"];
 impl App {
     pub fn join(&mut self, ctx: &Context, v: View) {
         self.leave_call();
-        self.side = if matches!(v, View::Chan(..)) { Side::Chat } else { self.side };
+        self.side = if matches!(v, View::Chan(..)) { Side::Members } else { self.side };
         let watch = self.people(v).contains(&10).then_some(10);
-        self.call = Some(Call { at: v, since: ctx.input(|i| i.time), muted: false, deaf: false, cam: false, sharing: None, watching: watch, full: false, tool: 0, ink: 0, thick: 4.0, strokes: if watch.is_some() { demo_ink() } else { vec![] }, pings: vec![], floaters: vec![], noise: true });
+        self.call = Some(Call { at: v, since: ctx.input(|i| i.time), muted: false, deaf: false, cam: false, sharing: None, watching: watch, full: false, undone: vec![], live: false, tool: 1, ink: 0, thick: 4.0, strokes: if watch.is_some() { demo_ink() } else { vec![] }, pings: vec![], floaters: vec![], noise: true });
         self.say(ctx, "You're in");
     }
     pub fn leave_call(&mut self) { self.call = None }
@@ -147,8 +148,9 @@ impl App {
     fn share(&mut self, ui: &mut Ui, area: Rect, who: usize) {
         let p = pal();
         let asp = 16.0 / 9.0;
-        let w = area.width().min(area.height() * asp);
-        let r = Rect::from_center_size(area.center(), vec2(w, w / asp));
+        let free = area.height() - 56.0;
+        let w = area.width().min(free * asp);
+        let r = Rect::from_center_size(pos2(area.center().x, area.top() + free * 0.5), vec2(w, w / asp));
         let now = art::now(ui.ctx());
         let scene = if who == ME { self.call.as_ref().unwrap().sharing.unwrap_or(2) } else { 7 };
         art::paint_scene(ui.painter(), r, scene, 14);
@@ -159,26 +161,54 @@ impl App {
         let to_n = |q: Pos2| pos2(((q.x - r.left()) / r.width()).clamp(0.0, 1.0), ((q.y - r.top()) / r.height()).clamp(0.0, 1.0));
         let to_s = |q: Pos2| pos2(r.left() + q.x * r.width(), r.top() + q.y * r.height());
         let k = r.width() / 900.0;
-        if c.tool > 0 && let Some(q) = resp.interact_pointer_pos() {
-            let n = to_n(q);
-            match c.tool {
-                1 | 2 => {
-                    if resp.drag_started() || resp.clicked() { let a = if c.tool == 2 { 0.4 } else { 1.0 }; c.strokes.push(Stroke_ { color: alpha(hex(INKS[c.ink]), a), w: if c.tool == 2 { c.thick * 3.6 } else { c.thick }, pts: vec![n], who: ME }) }
-                    else if let Some(s) = c.strokes.last_mut() && s.who == ME && s.pts.last().is_some_and(|l| (*l - n).length() > 0.0025) { s.pts.push(n) }
-                }
-                3 => c.strokes.retain(|s| !s.pts.iter().any(|x| (to_s(*x) - q).length() < 14.0)),
-                4 if resp.clicked() || resp.drag_started() => c.pings.push(Ping { at: n, born: now, who: ME }),
-                _ => {}
-            }
+        // Every pointer sample since the last frame, so quick strokes stay round.
+        let (pressed, down, now_at, samples) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos(), i.events.iter().filter_map(|e| if let egui::Event::PointerMoved(q) = e { Some(*q) } else { None }).collect::<Vec<_>>()));
+        let start = pressed && resp.is_pointer_button_down_on();
+        if start && c.tool > 0 && let Some(q) = now_at {
+            c.live = true;
+            if c.tool <= 5 {
+                let soft = c.tool == 2;
+                c.undone.clear();
+                c.strokes.push(Stroke_ { color: alpha(hex(INKS[c.ink]), if soft { 0.42 } else { 1.0 }), w: if soft { c.thick * 3.6 } else { c.thick }, pts: vec![to_n(q)], who: ME, hard: matches!(c.tool, 3 | 4) });
+            } else if c.tool == 7 { c.pings.push(Ping { at: to_n(q), born: now, who: ME }) }
         }
+        if c.live {
+            for q in samples.iter().copied().chain(now_at) {
+                match c.tool {
+                    1 | 2 => if let Some(s) = c.strokes.last_mut() && (to_s(*s.pts.last().unwrap()) - q).length() > 2.0 { s.pts.push(to_n(q)) },
+                    3..=5 => if let Some(s) = c.strokes.last_mut() {
+                        let a = to_s(s.pts[0]);
+                        let b = to_s(to_n(q));
+                        let pts: Vec<Pos2> = match c.tool {
+                            3 => { let d = (a - b).normalized() * (10.0 + c.thick * 2.6) * k.max(0.5); vec![a, b, b + Rot2::from_angle(0.5) * d, b, b + Rot2::from_angle(-0.5) * d] }
+                            4 => vec![a, pos2(b.x, a.y), b, pos2(a.x, b.y), a, a + (pos2(b.x, a.y) - a).normalized() * 2.0],
+                            // The first point stays the corner that was pressed.
+                            _ => std::iter::once(a).chain((0..=40).map(|n| { let t = n as f32 / 40.0 * std::f32::consts::TAU; a.lerp(b, 0.5) + vec2((b.x - a.x) * 0.5 * t.cos(), (b.y - a.y) * 0.5 * t.sin()) })).collect(),
+                        };
+                        s.pts = pts.into_iter().map(to_n).collect();
+                    },
+                    6 => { let hit = |s: &Stroke_| s.pts.len() == 1 && (to_s(s.pts[0]) - q).length() < 14.0 || s.pts.windows(2).any(|w| near(q, to_s(w[0]), to_s(w[1])) < 9.0 + s.w * k * 0.5); c.strokes.retain(|s| !hit(s)) }
+                    _ => {}
+                }
+            }
+            if !down { c.live = false }
+            ui.ctx().request_repaint();
+        }
+        let typing = ui.ctx().memory(|m| m.focused().is_some());
+        let (undo, redo) = if typing { (false, false) } else { ui.input_mut(|i| { let r = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z); (i.consume_key(Modifiers::COMMAND, Key::Z), r) }) };
         let q = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         for s in &c.strokes {
             let pts: Vec<Pos2> = s.pts.iter().map(|x| to_s(*x)).collect();
             if pts.len() == 1 { q.circle_filled(pts[0], s.w * k * 0.6, s.color); } else {
-                q.add(Shape::line(smooth(&pts), Stroke::new(s.w * k, s.color)));
+                // Circles keep their pressed corner as a hidden first point.
+                let round = !s.hard && pts.len() == 42;
+                let pts: Vec<Pos2> = if round { pts[1..].to_vec() } else { pts.clone() };
+                q.add(Shape::line(if s.hard { pts.clone() } else { smooth(&pts) }, Stroke::new((s.w * k).max(1.5), s.color)));
+                if s.hard { for x in &pts { q.circle_filled(*x, (s.w * k).max(1.5) * 0.5, s.color); } }
+                let pts = &pts;
                 if s.color.a() == 255 { q.circle_filled(pts[0], s.w * k * 0.5, s.color); q.circle_filled(*pts.last().unwrap(), s.w * k * 0.5, s.color); }
             }
-            if s.who != ME && let Some((_, n, col)) = names.iter().find(|n| n.0 == s.who) { tag(&q, *pts.last().unwrap() + vec2(10.0, 8.0), n, *col) }
+            if s.who != ME && !s.hard && let Some((_, n, col)) = names.iter().find(|n| n.0 == s.who) { tag(&q, *pts.last().unwrap() + vec2(10.0, 8.0), n, *col) }
         }
         // other people's pings, so the overlay feels alive
         if who == 10 && p.motion && c.pings.iter().all(|x| x.who == ME) && (now * 0.2).fract() < 0.01 { c.pings.push(Ping { at: pos2(0.71, 0.37), born: now, who: 1 }) }
@@ -198,7 +228,7 @@ impl App {
             let at = pos2(r.left() + r.width() * f.x + (t * 7.0 + f.x * 9.0).sin() * 14.0, r.bottom() - 60.0 - t * r.height() * 0.62);
             art::paint_emoji(&q, Rect::from_center_size(at, Vec2::splat(s)), f.name);
         }
-        if c.tool > 0 && resp.hovered() { ui.ctx().set_cursor_icon(if c.tool == 3 { CursorIcon::Cell } else { CursorIcon::Crosshair }) }
+        if c.tool > 0 && resp.contains_pointer() { ui.ctx().set_cursor_icon(if c.tool == 6 { CursorIcon::Cell } else { CursorIcon::Crosshair }) }
 
         // top bar
         let first = names.iter().find(|n| n.0 == who).map(|n| n.1.clone()).unwrap_or_default();
@@ -216,39 +246,35 @@ impl App {
         ui.painter().text(xr.center(), Align2::CENTER_CENTER, "Back to everyone", font(13.0, W::S), Color32::WHITE);
         if xb.clicked() { c.watching = None }
 
-        // drawing tools, with ink colors in a second strip beside them
-        if r.height() > 240.0 {
-            let th: f32 = 5.0 * 38.0 + 12.0 + 40.0;
-            let glass = Color32::from_rgba_unmultiplied(20, 15, 24, 225);
-            let tr = Rect::from_center_size(pos2(r.left() + 36.0, r.center().y + if r.height() < 340.0 { 20.0 } else { 0.0 }), vec2(48.0, th.min(r.height() - 56.0)));
-            ui.painter().rect_filled(tr, 14.0, glass);
-            let step = (tr.height() - 52.0) / 5.0;
-            for (k, (icon, tip)) in [(i::CURSOR, "Just watch"), (i::PENCIL_SIMPLE, "Draw"), (i::HIGHLIGHTER, "Highlight"), (i::ERASER, "Erase"), (i::MAP_PIN, "Ping a spot")].into_iter().enumerate() {
-                let br = Rect::from_center_size(pos2(tr.center().x, tr.top() + 6.0 + step * (k as f32 + 0.5)), vec2(36.0, (step - 2.0).min(36.0)));
-                let b = named(ui.interact(br, ui.scope_id().with(("tool", k)), Sense::click()), Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
-                let on = c.tool == k;
-                if on || b.hovered() { ui.painter().rect_filled(br, 10.0, if on { p.accent } else { Color32::from_white_alpha(28) }); }
-                ui.painter().text(br.center(), Align2::CENTER_CENTER, icon, if on { ico_fill(20.0) } else { ico(20.0) }, if on { p.accent_ink } else { Color32::from_gray(225) });
-                if b.on_hover_text(tip).clicked() { c.tool = k }
+        // drawing tools, in a strip under the picture so they never cover it
+        let room = area.width();
+        let shapes = room > 560.0;
+        let tools: Vec<(usize, &str, &str)> = [(0, i::CURSOR, "Just watch"), (1, i::PENCIL_SIMPLE, "Draw"), (2, i::HIGHLIGHTER, "Highlight"), (3, i::ARROW_UP_RIGHT, "Arrow"), (4, i::SQUARE, "Box"), (5, i::CIRCLE, "Circle"), (6, i::ERASER, "Erase"), (7, i::MAP_PIN, "Ping a spot")].into_iter().filter(|t| shapes || !(3..=5).contains(&t.0)).collect();
+        let sizes = room > 640.0;
+        let w = tools.len() as f32 * 36.0 + 6.0 * 24.0 + if sizes { 104.0 } else { 0.0 } + 3.0 * 36.0 + 42.0;
+        let bar = Rect::from_center_size(pos2(area.center().x, r.bottom() + 28.0), vec2(w.min(room), 44.0));
+        ui.painter().rect_filled(bar, 14.0, p.raised);
+        ui.painter().rect_stroke(bar, 14.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        at(ui, UiBuilder::new().id_salt("ink_bar").max_rect(bar.shrink2(vec2(7.0, 5.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let c = self.call.as_mut().unwrap();
+            for (k, icon, tip) in tools { if icon_btn_ex(ui, icon, 34.0, tip, c.tool == k, None).clicked() { c.tool = k } }
+            ui.add_space(8.0);
+            for (k, ink) in INKS.iter().enumerate() {
+                let (ir, b) = ui.allocate_exact_size(vec2(22.0, 30.0), Sense::click());
+                let b = named(b, Role::RadioButton, "Ink color").on_hover_cursor(CursorIcon::PointingHand);
+                if c.ink == k { ui.painter().circle_stroke(ir.center(), 10.5, Stroke::new(2.0, p.text)); }
+                ui.painter().circle_filled(ir.center(), 7.0, hex(*ink));
+                if k > 3 { ui.painter().circle_stroke(ir.center(), 7.0, Stroke::new(1.0, p.faint)); }
+                if b.clicked() { c.ink = k; if c.tool == 0 || c.tool > 5 { c.tool = 1 } }
             }
-            if c.tool == 1 || c.tool == 2 {
-                let ir = Rect::from_min_size(pos2(tr.right() + 7.0, tr.center().y - 81.0), vec2(34.0, 162.0));
-                ui.painter().rect_filled(ir, 12.0, glass);
-                for (k, ink) in INKS.iter().enumerate() {
-                    let ce = pos2(ir.center().x, ir.top() + 18.5 + k as f32 * 25.0);
-                    let b = named(ui.interact(Rect::from_center_size(ce, Vec2::splat(24.0)), ui.scope_id().with(("inkc", k)), Sense::click()), Role::RadioButton, "Ink color").on_hover_cursor(CursorIcon::PointingHand);
-                    if c.ink == k { ui.painter().circle_stroke(ce, 11.0, Stroke::new(2.0, Color32::WHITE)); }
-                    ui.painter().circle_filled(ce, 7.5, hex(*ink));
-                    if k == 5 { ui.painter().circle_stroke(ce, 7.5, Stroke::new(1.0, Color32::from_gray(130))); }
-                    if b.clicked() { c.ink = k }
-                }
-            }
-            let br = Rect::from_center_size(pos2(tr.center().x, tr.bottom() - 22.0), Vec2::splat(34.0));
-            let b = named(ui.interact(br, ui.scope_id().with("clear"), Sense::click()), Role::Button, "Clear my ink").on_hover_cursor(CursorIcon::PointingHand);
-            if b.hovered() { ui.painter().rect_filled(br, 10.0, Color32::from_white_alpha(28)); }
-            ui.painter().text(br.center(), Align2::CENTER_CENTER, i::TRASH, ico(18.0), Color32::from_gray(210));
-            if b.on_hover_text("Clear my ink").clicked() { c.strokes.retain(|s| s.who != ME) }
-        }
+            ui.add_space(8.0);
+            if sizes { slider(ui, &mut c.thick, 1.5..=14.0, 92.0, "Line thickness").on_hover_text("Line thickness"); ui.add_space(4.0); }
+            let mine = c.strokes.iter().rposition(|s| s.who == ME);
+            if (icon_btn_ex(ui, i::ARROW_COUNTER_CLOCKWISE, 34.0, "Undo (Ctrl Z)", false, if mine.is_none() { Some(p.line) } else { None }).clicked() || undo) && !c.live && let Some(k) = mine { let s = c.strokes.remove(k); c.undone.push(s) }
+            if (icon_btn_ex(ui, i::ARROW_CLOCKWISE, 34.0, "Redo (Ctrl Shift Z)", false, if c.undone.is_empty() { Some(p.line) } else { None }).clicked() || redo) && let Some(s) = c.undone.pop() { c.strokes.push(s) }
+            if icon_btn_ex(ui, i::TRASH, 34.0, "Clear everything", false, None).clicked() { c.strokes.clear(); c.undone.clear() }
+        });
     }
 
     fn dock(&mut self, ui: &mut Ui, area: Rect, v: View) {
@@ -313,6 +339,13 @@ fn tag(p: &Painter, at: Pos2, n: &str, col: Color32) {
     p.galley(at + vec2(6.0, 2.5), g, ink);
 }
 
+/// Distance from a point to a line segment.
+fn near(q: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    let t = if d.length_sq() < 0.01 { 0.0 } else { ((q - a).dot(d) / d.length_sq()).clamp(0.0, 1.0) };
+    (a + d * t - q).length()
+}
+
 fn smooth(pts: &[Pos2]) -> Vec<Pos2> {
     if pts.len() < 3 { return pts.to_vec() }
     let mut out = vec![pts[0]];
@@ -329,7 +362,7 @@ fn demo_ink() -> Vec<Stroke_> {
     let path: Vec<Pos2> = (0..26).map(|k| { let t = k as f32 / 25.0; pos2(0.48 + 0.2 * t, 0.56 - 0.17 * t + 0.045 * (t * 7.0).sin()) }).collect();
     let end = *path.last().unwrap();
     let c = hex(0xFFC145);
-    vec![Stroke_ { color: hex(0xF2808E), w: 5.0, pts: ring, who: 1 }, Stroke_ { color: c, w: 5.0, pts: path, who: 8 }, Stroke_ { color: c, w: 5.0, pts: vec![end + vec2(-0.028, 0.004), end, end + vec2(-0.004, 0.05)], who: ME }]
+    vec![Stroke_ { color: hex(0xF2808E), w: 5.0, pts: ring, who: 1, hard: false }, Stroke_ { color: c, w: 5.0, pts: path, who: 8, hard: false }, Stroke_ { color: c, w: 5.0, pts: vec![end + vec2(-0.028, 0.004), end, end + vec2(-0.004, 0.05)], who: 8, hard: true }]
 }
 
 /// Heads-up display for the made-up co-op game being shared.

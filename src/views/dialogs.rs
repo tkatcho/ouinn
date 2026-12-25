@@ -63,9 +63,6 @@ impl App {
             at(ui, UiBuilder::new().id_salt("pc").max_rect(Rect::from_min_max(pos2(r.left() + 110.0, b.bottom() + 8.0), r.right_bottom() - vec2(10.0, 0.0))).layout(Layout::right_to_left(Align::Min)), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 if icon_btn_ex(ui, i::PHONE, 34.0, "Call", false, None).clicked() { self.dm_with(u); let v = self.view(); self.join(ui.ctx(), v) }
-                if icon_btn_ex(ui, i::CHAT_CIRCLE, 34.0, "Message", false, None).clicked() { self.dm_with(u) }
-                let fr = self.d.friends.contains(&u);
-                if !fr && us.pronouns != "bot" && icon_btn_ex(ui, i::USER_PLUS, 34.0, "Add friend", false, None).clicked() { if !self.d.outgoing.contains(&u) { self.d.outgoing.push(u) } self.say(ui.ctx(), "Request sent") }
             });
         }
         Frame::new().inner_margin(Margin { left: 18, right: 18, top: 2, bottom: 18 }).show(ui, |ui| {
@@ -79,6 +76,24 @@ impl App {
             if !us.bio.is_empty() { ui.add_space(3.0); ui.add(Label::new(t(&us.bio, 14.5, W::R, p.text)).wrap()); }
             let roles: Vec<(String, Color32)> = Self::comm_of(self.view()).map(|c| self.d.comms[c].roles.iter().filter(|r| r.members.contains(&u) && r.name != "Everyone").map(|r| (r.name.clone(), r.color)).collect()).unwrap_or_default();
             if !roles.is_empty() { ui.add_space(3.0); ui.horizontal_wrapped(|ui| for (n, c) in roles { pill(ui, &n, if p.dark { mix(c, Color32::WHITE, 0.2) } else { mix(c, Color32::BLACK, 0.55) }, alpha(c, 0.2)); }); }
+            if u != ME && us.pronouns != "bot" {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let bw = (w - 36.0 - 8.0) * 0.5;
+                    if self.d.friends.contains(&u) {
+                        let b = btn_ex(ui, Kind::Soft, Some(i::CHECK), "Friends", bw, 34.0, true);
+                        Popup::menu(&b).width(190.0).show(|ui| {
+                            if menu_item(ui, i::USER_MINUS, "Remove friend", "", true).clicked() { self.d.friends.retain(|x| *x != u); self.say(ui.ctx(), format!("Removed {}", us.name)) }
+                            if menu_item(ui, i::PROHIBIT, "Block", "", true).clicked() { self.d.friends.retain(|x| *x != u); self.d.blocked.push(u); self.say(ui.ctx(), format!("Blocked {}", us.name)) }
+                        });
+                    } else if self.d.incoming.contains(&u) {
+                        if btn_ex(ui, Kind::Primary, Some(i::CHECK), "Accept", bw, 34.0, true).clicked() { self.d.incoming.retain(|x| *x != u); self.d.friends.push(u); self.say(ui.ctx(), format!("You and {} are friends", us.name)) }
+                    } else if self.d.outgoing.contains(&u) {
+                        if btn_ex(ui, Kind::Soft, Some(i::CLOCK), "Request sent", bw, 34.0, true).on_hover_text("Click to take it back").clicked() { self.d.outgoing.retain(|x| *x != u) }
+                    } else if btn_ex(ui, Kind::Primary, Some(i::USER_PLUS), "Add friend", bw, 34.0, true).clicked() { self.d.outgoing.push(u); self.say(ui.ctx(), "Request sent") }
+                    if btn_ex(ui, Kind::Soft, Some(i::CHAT_CIRCLE), "Message", bw, 34.0, true).clicked() { self.dm_with(u) }
+                });
+            }
             if u != ME {
                 let shared: Vec<usize> = (0..self.d.comms.len()).filter(|c| self.d.comms[*c].members.contains(&u)).collect();
                 if !shared.is_empty() {
@@ -351,28 +366,8 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); self.d.cards.push(BoardCard { title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } go }).inner
                 })
             }
-            Modal_::NewEvent => modal(ctx, "event", 440.0, "New event", "", |ui| {
-                label(ui, "What", 13.5, W::S, p.sub);
-                field(ui, "ne", self.s("ne"), "Name it", None, 440.0);
-                label(ui, "Which day", 13.5, W::S, p.sub);
-                let mut d = self.n.get("ned").copied().unwrap_or(5);
-                seg(ui, "ned", &mut d, &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
-                self.n.insert("ned", d);
-                label(ui, "When", 13.5, W::S, p.sub);
-                field(ui, "net", self.s("net"), "7:00 PM", Some(i::CLOCK), 200.0);
-                label(ui, "Anything people should know", 13.5, W::S, p.sub);
-                area_field(ui, "nen", self.s("nen"), "Bring a lamp", 2, 440.0);
-                ui.add_space(6.0);
-                let ok = !self.s("ne").trim().is_empty();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Create event", 0.0, 38.0, ok).clicked() {
-                    let (title, time, note) = (std::mem::take(self.s("ne")), std::mem::take(self.s("net")), std::mem::take(self.s("nen")));
-                    self.d.events.push(crate::data::Event { title, day: d, time: if time.is_empty() { "7:00 PM".into() } else { time }, slots: [("Shield", i::SHIELD, 2), ("Mender", i::FIRST_AID, 2), ("Blade", i::SWORD, 4), ("Scout", i::COMPASS, 2)], signed: vec![], note });
-                    let k = self.d.events.len() - 1;
-                    *self.i("event") = k;
-                    self.say(ui.ctx(), "Event created");
-                    true
-                } else { false }).inner
-            }),
+            Modal_::NewEvent => self.event_editor(ctx, None),
+            Modal_::EditEvent(k) => self.event_editor(ctx, Some(*k)),
             Modal_::NewDm => modal(ctx, "newdm", 420.0, "New message", "Pick one person, or several for a group.", |ui| {
                 field(ui, "ndm", self.s("ndm"), "Search friends", Some(i::MAGNIFYING_GLASS), 420.0);
                 let q = self.s("ndm").to_lowercase();
@@ -389,7 +384,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 let go = ui.with_layout(Layout::right_to_left(Align::Center), |ui| btn_ex(ui, Kind::Primary, None, if sel.len() > 1 { "Start group" } else { "Open chat" }, 0.0, 38.0, !sel.is_empty()).clicked()).inner;
-                if go { let s = std::mem::take(&mut sel); if s.len() == 1 { self.dm_with(s[0]) } else { self.d.dms.insert(0, Dm { with: s, title: None, msgs: vec![], unread: 0 }); self.tabs = self.tabs.iter().map(|v| if let View::Dm(k) = v { View::Dm(k + 1) } else { *v }).collect(); self.go(View::Dm(0)) } }
+                if go { let s = std::mem::take(&mut sel); if s.len() == 1 { self.dm_with(s[0]) } else { self.float.dm = self.float.dm.map(|k| k + 1); self.d.dms.insert(0, Dm { with: s, title: None, msgs: vec![], unread: 0 }); self.tabs = self.tabs.iter().map(|v| if let View::Dm(k) = v { View::Dm(k + 1) } else { *v }).collect(); self.go(View::Dm(0)) } }
                 ui.data_mut(|d| d.insert_temp(key, sel));
                 go
             }),
@@ -415,7 +410,7 @@ impl App {
                 }).inner)
             }
         };
-        if close && self.modal == m { self.modal = Modal_::None }
+        if close && self.modal == m { self.modal = Modal_::None; self.ev = None }
     }
 
     fn switcher(&mut self, ctx: &Context) -> bool {

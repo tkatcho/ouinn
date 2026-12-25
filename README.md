@@ -22,8 +22,9 @@ On Linux you may need `libxkbcommon` and OpenGL drivers.
 | `src/art.rs` | Generated avatars, scenes, frames and loops |
 | `src/views/chat.rs` | Messages, composer, threads, search, pins |
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
+| `src/views/float.rs` | Floating messages window and bubble |
 | `src/views/apps.rs` | Boards, sign-ups, pages, game server console, jukebox |
-| `src/views/home.rs` | Friends, discover, app shelf, Plus, new tab |
+| `src/views/home.rs` | Friends, app shelf, Plus, new tab |
 | `src/views/settings.rs` | Personal settings and profile editor |
 | `src/views/community.rs` | Community settings, roles, moderation view |
 | `src/views/dialogs.rs` | Dialogs, inbox, quick switcher, sign-in |

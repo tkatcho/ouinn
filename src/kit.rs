@@ -236,17 +236,20 @@ pub fn count_badge(p: &Painter, center: Pos2, n: u32, ring: Color32) {
     p.galley(r.center() - g.size() * 0.5, g, pl.text);
 }
 
+/// Widest a menu gets. Context menus would otherwise fill their default area.
+pub const MENU_W: f32 = 208.0;
+
 pub fn menu_item(ui: &mut Ui, icon: &str, text: &str, hint: &str, danger: bool) -> Response {
     let p = pal();
-    let w = ui.available_width().max(204.0);
-    let (rect, r) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let w = ui.available_width().clamp(150.0, MENU_W);
+    let (rect, r) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let r = named(r, Role::MenuItem, text).on_hover_cursor(CursorIcon::PointingHand);
     let col = if danger { p.rose } else if r.hovered() { p.text } else { p.sub };
     if r.hovered() || r.has_focus() {
         ui.painter().rect_filled(rect, 7.0, if danger { alpha(p.rose, 0.16) } else { p.active });
     }
     ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::CENTER_CENTER, icon, ico(17.0), col);
-    text_l(ui.painter(), pos2(rect.left() + 36.0, rect.center().y), text, font(14.0, W::M), if danger { p.rose } else { p.text }, w - 90.0);
+    text_l(ui.painter(), pos2(rect.left() + 36.0, rect.center().y), text, font(13.5, W::M), if danger { p.rose } else { p.text }, w - 42.0 - if hint.is_empty() { 0.0 } else { 50.0 });
     if !hint.is_empty() {
         ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, hint, font(12.0, W::M), p.faint);
     }
@@ -257,7 +260,7 @@ pub fn menu_item(ui: &mut Ui, icon: &str, text: &str, hint: &str, danger: bool) 
 }
 
 pub fn menu_sep(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().max(204.0), 9.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().clamp(150.0, MENU_W), 7.0), Sense::hover());
     ui.painter().hline(r.x_range().shrink(6.0), r.center().y, Stroke::new(1.0, pal().line));
 }
 

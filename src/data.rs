@@ -121,7 +121,11 @@ impl Community {
 pub struct Dm { pub with: Vec<usize>, pub title: Option<String>, pub msgs: Vec<Msg>, pub unread: u32 }
 
 pub struct BoardCard { pub title: String, pub tag: usize, pub who: Vec<usize>, pub due: String, pub done: (u32, u32), pub col: usize }
-pub struct Event { pub title: String, pub day: usize, pub time: String, pub slots: [(&'static str, &'static str, u32); 4], pub signed: Vec<(usize, usize)>, pub note: String }
+#[derive(Clone)]
+pub struct Event { pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool }
+#[derive(Clone)]
+pub struct Slot { pub name: String, pub icon: &'static str, pub max: u32 }
+pub fn slot(name: &str, icon: &'static str, max: u32) -> Slot { Slot { name: name.into(), icon, max } }
 pub struct Doc { pub title: String, pub icon: &'static str, pub body: String, pub by: usize, pub checks: Vec<(String, bool)> }
 pub struct Track { pub title: String, pub by: String, pub len: u32, pub votes: i32, pub from: usize, pub art: u8, pub mine: bool }
 pub struct Notice { pub icon: &'static str, pub who: usize, pub title: String, pub body: String, pub at: String, pub read: bool, pub go: Option<(usize, usize)> }
@@ -130,15 +134,13 @@ pub struct StoreApp {
     pub name: &'static str, pub by: &'static str, pub icon: &'static str, pub color: Color32, pub tag: &'static str, pub cat: usize,
     pub desc: &'static str, pub stars: f32, pub homes: u32, pub bot: bool, pub scene: u8, pub kind: Option<AppKind>, pub needs: &'static [&'static str],
 }
-pub struct Listing { pub name: &'static str, pub icon: &'static str, pub color: Color32, pub scene: u8, pub about: &'static str, pub total: u32, pub online: u32, pub cat: usize }
 
 pub const TAGS: [(&str, u32); 5] = [("Design", 0xBAA0F2), ("Build", 0x83B8EB), ("Writing", 0x92CE92), ("Bug", 0xF2808E), ("Idea", 0xFFC145)];
 pub const BOARD_COLS: [&str; 4] = ["Someday", "This week", "In progress", "Finished"];
 pub const APP_CATS: [&str; 6] = ["All", "Planning", "Games", "Music", "Moderation", "Fun"];
-pub const COMM_CATS: [&str; 6] = ["All", "Games", "Making", "Music", "Learning", "Outdoors"];
 
 pub const PERMS: [(&str, &[(&str, &str)]); 5] = [
-    ("Community", &[("Manage community", "Edit the name, banner and discovery listing"), ("Manage roles", "Create roles and hand them out"), ("Manage channels", "Add, edit, move and remove channels"), ("See the activity log", "Read who changed what")]),
+    ("Community", &[("Manage community", "Edit the name and banner"), ("Manage roles", "Create roles and hand them out"), ("Manage channels", "Add, edit, move and remove channels"), ("See the activity log", "Read who changed what")]),
     ("Members", &[("Invite people", "Create invite links"), ("Remove members", "Members can rejoin with a new invite"), ("Ban members", "Removes them and blocks rejoining")]),
     ("Text channels", &[("Send messages", "Post in channels they can see"), ("Post link previews", "Links expand into cards"), ("Attach files", "Images, video and documents"), ("Pin and remove messages", "Applies to everyone's messages")]),
     ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody")]),
@@ -365,11 +367,11 @@ impl Data {
             k("Fix the flickering light over bench 4", 3, &[6], "Today", (0, 2), 1), k("Snack table: who is bringing what", 4, &[5, 13], "Fri", (4, 9), 1), k("Open mic corner?", 4, &[2], "", (0, 0), 0),
             k("Paint new tool outlines on the pegboard", 0, &[13], "", (0, 3), 0), k("Book the kiln technician", 1, &[13], "Mon", (1, 1), 3), k("Order label maker tape", 1, &[3], "Mon", (0, 0), 3), k("Portable ramp for the side door", 1, &[4, 1], "Sat", (1, 6), 2),
         ];
-        let slots = |a, b, c, d| [("Shield", i::SHIELD, a), ("Mender", i::FIRST_AID, b), ("Blade", i::SWORD, c), ("Scout", i::COMPASS, d)];
+        let slots = |a, b, c, d| vec![slot("Shield", i::SHIELD, a), slot("Mender", i::FIRST_AID, b), slot("Blade", i::SWORD, c), slot("Scout", i::COMPASS, d)];
         let events = vec![
-            Event { title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into() },
-            Event { title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into() },
-            Event { title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into() },
+            Event { title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into(), banner: 1, reserve: true, multi: false },
+            Event { title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into(), banner: 3, reserve: true, multi: false },
+            Event { title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false },
         ];
         let docs = vec![
             Doc { title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },
@@ -379,7 +381,7 @@ impl Data {
         let tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false };
         let tracks = vec![tr("Harbor, 4 AM", "Mika Sato", 412, 0, 2, 9), tr("Kettle Hymn", "Low Ceiling", 268, 12, 5, 6), tr("Snowblind Radio", "Lumi H.", 355, 9, 7, 4), tr("Paper Boats", "The Undertow Club", 301, 7, 3, 1), tr("Orchard in Reverse", "Fen & Daughters", 224, 4, 0, 8)];
         let log = vec![(1, i::USER_MINUS, "removed **quickdeals_88** for spam".into(), "12:14 PM"), (3, i::HASH, "changed the topic of #letterpress".into(), "11:03 AM"), (0, i::CROWN, "gave **Bench lead** to Jonah Pike".into(), "Yesterday"), (1, i::PUSH_PIN, "pinned a message in #bulletin".into(), "Yesterday"), (12, i::KANBAN, "archived 6 finished cards in #winter-open-bench".into(), "Yesterday"), (0, i::SMILEY, "added the emoji **:tent:**".into(), "Monday"), (4, i::FOLDER, "created the group **Projects**".into(), "Monday")];
-        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, log, banned: vec![(14, "Repeated spam links".into())], next: b.next }
+        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, log, banned: vec![(14, "Repeated spam links".into())], next: b.next }
     }
 }
 
@@ -400,14 +402,3 @@ pub const STORE: [StoreApp; 12] = [
     StoreApp { name: "Stage Timer", by: "Slow Tides Audio", icon: i::HOURGLASS, color: hx(0x92CE92), tag: "Keep sets and talks on time", cat: 3, desc: "A big shared clock for voice channels with gentle warnings at five minutes and one minute.", stars: 4.1, homes: 1880, bot: false, scene: 2, kind: None, needs: &["Join voice channels"] },
 ];
 
-pub const LISTINGS: [Listing; 9] = [
-    Listing { name: "Tiny Kitchens", icon: i::COFFEE, color: hx(0xD97757), scene: 8, about: "Good food from one burner and half a counter.", total: 23410, online: 1920, cat: 2 },
-    Listing { name: "Lantern & Oar", icon: i::COMPASS, color: hx(0x2F7F86), scene: 1, about: "Small boats, big weather, careful planning.", total: 4120, online: 310, cat: 5 },
-    Listing { name: "Pixel Orchard", icon: i::GAME_CONTROLLER, color: hx(0x5C8A4A), scene: 7, about: "Cozy games and the people who overthink them.", total: 58200, online: 6480, cat: 1 },
-    Listing { name: "First Chords", icon: i::MUSIC_NOTE, color: hx(0x5F4BA3), scene: 6, about: "Learn an instrument badly, then less badly.", total: 12700, online: 840, cat: 3 },
-    Listing { name: "Verb Table", icon: i::TRANSLATE, color: hx(0xC98B1D), scene: 5, about: "Daily language practice in eleven languages.", total: 31950, online: 2700, cat: 4 },
-    Listing { name: "Rooftop Astronomers", icon: i::MOON_STARS, color: hx(0x34608A), scene: 4, about: "City skies are better than you think.", total: 9400, online: 512, cat: 4 },
-    Listing { name: "Mesa Climbers", icon: i::MOUNTAINS, color: hx(0xB45D45), scene: 3, about: "Beta, belays and sunburn.", total: 7760, online: 690, cat: 5 },
-    Listing { name: "Second Shift Guild", icon: i::SWORD, color: hx(0xD9576A), scene: 2, about: "Co-op for people who log on after bedtime.", total: 16340, online: 3105, cat: 1 },
-    Listing { name: "Mend & Make", icon: i::PALETTE, color: hx(0x8A4A6B), scene: 0, about: "Visible mending, invisible patience.", total: 10280, online: 760, cat: 2 },
-];

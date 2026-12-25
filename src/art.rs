@@ -37,6 +37,13 @@ fn fbm(x: f32, y: f32) -> f32 {
     noise(x, y) * 0.55 + noise(x * 2.1 + 9.0, y * 2.1) * 0.28 + noise(x * 4.3, y * 4.3 + 4.0) * 0.17
 }
 
+/// Small round stars, at most one per cell.
+fn star(x: f32, y: f32) -> bool {
+    let (i, j) = (x.floor() as i32, y.floor() as i32);
+    let (cx, cy) = (0.2 + 0.6 * hash(i, j + 71), 0.2 + 0.6 * hash(i + 37, j));
+    hash(i, j) > 0.86 && (x.fract() - cx).powi(2) + (y.fract() - cy).powi(2) < 0.006 + 0.01 * hash(i + 5, j + 9)
+}
+
 pub const SCENES: [&str; 10] = [
     "Porch at dusk", "Lighthouse", "Rooftops", "Red mesa", "Northern pines", "Quilt", "Rain on glass", "Island map", "Citrus", "Deep current",
 ];
@@ -70,7 +77,7 @@ fn scene(k: u8, u: f32, v: f32, asp: f32) -> C3 {
         }
         1 => {
             let mut col = lerp3(rgb(0x0f1d3a), rgb(0x34608a), step(0.0, 0.62, v));
-            if v < 0.55 && hash((x * 60.0) as i32, (v * 60.0) as i32) > 0.985 {
+            if v < 0.55 && star(x * 26.0, v * 26.0) {
                 col = lerp3(col, rgb(0xffffff), 0.75);
             }
             let lx = asp * 0.74;
@@ -131,7 +138,7 @@ fn scene(k: u8, u: f32, v: f32, asp: f32) -> C3 {
             let a = (1.0 - step(0.0, 0.26, (v - wave).max(0.0) * 1.0)) * step(-0.05, 0.0, v - wave);
             let ray = 0.55 + 0.45 * noise(x * 16.0, 1.0);
             col = lerp3(col, lerp3(rgb(0x6fe3b4), rgb(0xa889f0), step(0.0, 0.22, v - wave)), a * ray * 0.85);
-            if v < 0.6 && hash((x * 70.0) as i32, (v * 70.0) as i32) > 0.988 {
+            if v < 0.6 && star(x * 28.0, v * 28.0) {
                 col = lerp3(col, rgb(0xffffff), 0.7);
             }
             for (l, (b, c)) in [(0.66, 0x17324a), (0.8, 0x0a1a2b)].iter().enumerate() {
@@ -311,8 +318,8 @@ fn tex(ctx: &egui::Context, key: Key) -> TextureId {
             .or_insert_with(|| {
                 let img = match key {
                     Key::Scene(k, a) => {
-                        let asp = if a == 0 { 1.0 } else if a == 1 { 16.0 / 9.0 } else { 2.8 };
-                        let h = if a == 1 { 400 } else { 260 };
+                        let asp = if a == 0 { 1.0 } else if a == 1 { 16.0 / 9.0 } else if a == 2 { 2.8 } else { 6.0 };
+                        let h = [260, 400, 400, 300][a as usize];
                         render((h as f32 * asp) as usize, h, 2, |u, v| { let c = scene(k, u, v, asp); [c[0], c[1], c[2], 1.0] })
                     }
                     Key::Critter(s, b) => render(112, 112, 3, |u, v| {
@@ -334,7 +341,7 @@ fn tex(ctx: &egui::Context, key: Key) -> TextureId {
 /// Paint a scene cropped to cover `rect`.
 pub fn paint_scene(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>) {
     let asp = rect.width() / rect.height().max(1.0);
-    let (a, ta) = if asp < 1.35 { (0, 1.0) } else if asp < 2.3 { (1, 16.0 / 9.0) } else { (2, 2.8) };
+    let (a, ta) = if asp < 1.35 { (0, 1.0) } else if asp < 2.3 { (1, 16.0 / 9.0) } else if asp < 4.4 { (2, 2.8) } else { (3, 6.0) };
     let id = tex(p.ctx(), Key::Scene(k % SCENES.len() as u8, a));
     let uv = if asp > ta {
         let h = ta / asp;
