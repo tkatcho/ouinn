@@ -1,0 +1,427 @@
+//! Apps that live inside channels: Boards, Muster, Pages, Keepside and Jukebox.
+use crate::app::*;
+use crate::art;
+use crate::data::*;
+use crate::icons as i;
+use crate::kit::*;
+use crate::theme::*;
+use eframe::egui::*;
+
+const DAYS: [(&str, u32); 7] = [("Mon", 4), ("Tue", 5), ("Wed", 6), ("Thu", 7), ("Fri", 8), ("Sat", 9), ("Sun", 10)];
+
+impl App {
+    pub fn app_channel(&mut self, ui: &mut Ui, a: AppKind, c: usize, ch: usize) {
+        CentralPanel::no_frame().frame(Frame::new().fill(pal().main)).show(ui, |ui| match a {
+            AppKind::Boards => self.boards(ui),
+            AppKind::Muster => self.muster(ui),
+            AppKind::Pages => self.pages(ui),
+            AppKind::Console => self.keepside(ui),
+            AppKind::Jukebox => self.jukebox(ui),
+        });
+        let _ = (c, ch);
+    }
+
+    fn faces(&self, p: &Painter, right: Pos2, who: &[usize], r: f32, bg: Color32) {
+        for (k, u) in who.iter().enumerate() {
+            let c = right - vec2(r + k as f32 * r * 1.45, 0.0);
+            p.circle_filled(c, r + 2.0, bg);
+            art::paint_avatar(p, c, r, self.user(*u).seed, 0, false);
+        }
+    }
+
+    // ---------------------------------------------------------------- Boards
+    fn boards(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let mut filt = *self.i("board_tag");
+        Frame::new().inner_margin(Margin { left: 18, right: 18, top: 14, bottom: 0 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let done = self.d.cards.iter().filter(|c| c.col == 3).count();
+                label(ui, format!("{done} of {} finished", self.d.cards.len()), 14.0, W::M, p.sub);
+                let (r, _) = ui.allocate_exact_size(vec2(120.0, 8.0), Sense::hover());
+                ui.painter().rect_filled(r, 4.0, p.active);
+                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * done as f32 / self.d.cards.len().max(1) as f32, 8.0)), 4.0, p.leaf);
+                ui.add_space(10.0);
+                for (k, tag) in TAGS.iter().enumerate() {
+                    let on = filt == k + 1;
+                    let c = hex(tag.1);
+                    let g = ui.painter().layout_no_wrap(tag.0.into(), font(13.0, W::S), if on { ink_on(c) } else { p.sub });
+                    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + if on { 20.0 } else { 32.0 }, 28.0), Sense::click());
+                    let resp = named(resp, Role::Button, tag.0).on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(r, 9.0, if on { c } else if resp.hovered() { p.active } else { p.raised });
+                    if !on { ui.painter().circle_filled(r.left_center() + vec2(13.0, 0.0), 4.0, c); }
+                    ui.painter().galley(pos2(r.right() - 10.0 - g.size().x, r.center().y - g.size().y * 0.5), g, p.text);
+                    if resp.clicked() { filt = if on { 0 } else { k + 1 } }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_s(ui, Kind::Primary, Some(i::PLUS), "New card").clicked() { self.modal = Modal_::NewCard(1) });
+            });
+        });
+        *self.i("board_tag") = filt;
+        ui.add_space(8.0);
+        let mut mv = None;
+        ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin { left: 18, right: 18, top: 0, bottom: 14 }).show(ui, |ui| {
+            let h = ui.available_height();
+            let w = ((ui.available_width() - 36.0) / 4.0).clamp(212.0, 330.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for col in 0..4 {
+                    let ids: Vec<usize> = (0..self.d.cards.len()).filter(|k| self.d.cards[*k].col == col && (filt == 0 || self.d.cards[*k].tag == filt - 1)).collect();
+                    let over = DragAndDrop::has_payload_of_type::<usize>(ui.ctx()) && ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, vec2(w, h)));
+                    let r = Frame::new().fill(if over { mix(p.side, p.accent, 0.10) } else { p.side }).corner_radius(14).inner_margin(Margin::same(9)).show(ui, |ui| {
+                        ui.set_width(w - 18.0);
+                        ui.set_height(h - 18.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(5.0);
+                                label(ui, BOARD_COLS[col], 14.5, W::B, p.text);
+                                label(ui, ids.len().to_string(), 13.0, W::M, p.faint);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if icon_btn_ex(ui, i::PLUS, 26.0, "Add a card here", false, None).clicked() { self.modal = Modal_::NewCard(col) });
+                            });
+                            ScrollArea::vertical().id_salt(("col", col)).auto_shrink([false, false]).show(ui, |ui| for k in ids { self.board_card(ui, k) });
+                        });
+                    }).response;
+                    if let Some(k) = r.dnd_release_payload::<usize>() { mv = Some((*k, col)) }
+                }
+            });
+        }));
+        if let Some((k, col)) = mv { self.d.cards[k].col = col }
+    }
+
+    fn board_card(&mut self, ui: &mut Ui, k: usize) {
+        let p = pal();
+        let id = Id::unique(("card", k));
+        let r = ui.dnd_drag_source(id, k, |ui| {
+            let c = &self.d.cards[k];
+            let tag = TAGS[c.tag];
+            Frame::new().fill(p.raised).stroke(Stroke::new(1.0, p.line)).corner_radius(11).inner_margin(Margin::same(11)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 7.0;
+                let col = hex(tag.1);
+                pill(ui, tag.0, if p.dark { mix(col, Color32::WHITE, 0.2) } else { mix(col, Color32::BLACK, 0.55) }, alpha(col, 0.22));
+                ui.add(Label::new(t(&c.title, 14.5, W::S, if c.col == 3 { p.sub } else { p.text })).wrap());
+                if c.done.1 > 0 {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 38.0, 6.0), Sense::hover());
+                        ui.painter().rect_filled(r, 3.0, p.active);
+                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * c.done.0 as f32 / c.done.1 as f32, 6.0)), 3.0, if c.done.0 == c.done.1 { p.leaf } else { p.accent });
+                        label(ui, format!("{}/{}", c.done.0, c.done.1), 12.0, W::M, p.sub);
+                    });
+                }
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                if !c.due.is_empty() {
+                    let late = c.due == "Today" && c.col < 3;
+                    let col = if late { p.rose } else { p.sub };
+                    ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::CENTER_CENTER, if c.col == 3 { i::CHECK_CIRCLE } else { i::CALENDAR_BLANK }, ico(15.0), if c.col == 3 { p.leaf } else { col });
+                    ui.painter().text(r.left_center() + vec2(21.0, 0.0), Align2::LEFT_CENTER, &c.due, font(12.5, W::M), col);
+                }
+                self.faces(ui.painter(), r.right_center(), &c.who, 11.0, p.raised);
+            });
+        }).response;
+        r.on_hover_cursor(CursorIcon::Grab).context_menu(|ui| {
+            for (n, name) in BOARD_COLS.iter().enumerate() { if n != self.d.cards[k].col && menu_item(ui, i::ARROW_RIGHT, &format!("Move to {name}"), "", false).clicked() { self.d.cards[k].col = n } }
+            menu_sep(ui);
+            let c = &mut self.d.cards[k];
+            if c.done.0 < c.done.1 && menu_item(ui, i::CHECK, "Tick off a step", "", false).clicked() { c.done.0 += 1 }
+            let me = c.who.contains(&ME);
+            if menu_item(ui, if me { i::USER_MINUS } else { i::USER_PLUS }, if me { "Unassign me" } else { "Assign to me" }, "", false).clicked() { if me { c.who.retain(|u| *u != ME) } else { c.who.push(ME) } }
+        });
+    }
+
+    // ---------------------------------------------------------------- Muster
+    fn muster(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let sel = (*self.i("event")).min(self.d.events.len().saturating_sub(1));
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                label(ui, "January 4 to 10", 22.0, W::D, p.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, Some(i::PLUS), "New event").clicked() { self.modal = Modal_::NewEvent });
+            });
+            ui.add_space(6.0);
+            let w = (ui.available_width() - 6.0 * 8.0) / 7.0;
+            let mut pick = None;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (d, (n, num)) in DAYS.iter().enumerate() {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 128.0), Sense::hover());
+                    let today = d == 4;
+                    ui.painter().rect_filled(r, 12.0, if today { alpha(p.accent, 0.13) } else { p.side });
+                    if today { ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, alpha(p.accent, 0.6)), StrokeKind::Inside); }
+                    ui.painter().text(r.min + vec2(11.0, 17.0), Align2::LEFT_CENTER, *n, font(13.0, W::S), if today { p.accent_text() } else { p.sub });
+                    ui.painter().text(pos2(r.right() - 11.0, r.top() + 17.0), Align2::RIGHT_CENTER, num.to_string(), font(15.0, W::D), if today { p.accent_text() } else { p.sub });
+                    let mut y = r.top() + 34.0;
+                    for (k, e) in self.d.events.iter().enumerate().filter(|e| e.1.day == d) {
+                        let b = Rect::from_min_size(pos2(r.left() + 6.0, y), vec2(w - 12.0, 42.0));
+                        let resp = named(ui.interact(b, ui.scope_id().with(("ev", k)), Sense::click()), Role::Button, &e.title).on_hover_cursor(CursorIcon::PointingHand);
+                        let on = k == sel;
+                        ui.painter().rect_filled(b, 8.0, if on { p.accent } else if resp.hovered() { p.active } else { p.raised });
+                        text_l(ui.painter(), b.min + vec2(8.0, 14.0), &e.title, font(12.5, W::S), if on { p.accent_ink } else { p.text }, b.width() - 14.0);
+                        text_l(ui.painter(), b.min + vec2(8.0, 30.0), &e.time, font(11.5, W::M), if on { alpha(p.accent_ink, 0.8) } else { p.sub }, b.width() - 14.0);
+                        if resp.clicked() { pick = Some(k) }
+                        y += 47.0;
+                    }
+                }
+            });
+            if let Some(k) = pick { *self.i("event") = k }
+            ui.add_space(14.0);
+            let Some(e) = self.d.events.get(sel) else { return };
+            let (title, note, when, slots, signed) = (e.title.clone(), e.note.clone(), format!("{}, January {} at {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][e.day], DAYS[e.day].1, e.time), e.slots, e.signed.clone());
+            let total: u32 = slots.iter().map(|s| s.2).sum();
+            let mine = signed.iter().find(|s| s.0 == ME).map(|s| s.1);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::hover());
+            art::paint_scene(ui.painter(), r, [1, 3, 2][sel % 3], 14);
+            ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(120));
+            text_l(ui.painter(), r.min + vec2(20.0, 38.0), &title, font(27.0, W::D), Color32::WHITE, r.width() - 240.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 66.0), &when, font(14.5, W::M), Color32::from_gray(235), r.width() - 240.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 90.0), &note, font(14.0, W::R), Color32::from_gray(215), r.width() - 200.0);
+            ui.painter().text(pos2(r.right() - 20.0, r.top() + 40.0), Align2::RIGHT_CENTER, format!("{} of {total}", signed.len()), font(27.0, W::D), Color32::WHITE);
+            ui.painter().text(pos2(r.right() - 20.0, r.top() + 66.0), Align2::RIGHT_CENTER, "places filled", font(13.5, W::M), Color32::from_gray(225));
+            ui.add_space(10.0);
+            let n = if ui.available_width() > 720.0 { 4 } else { 2 };
+            let cw = (ui.available_width() - (n as f32 - 1.0) * 12.0) / n as f32;
+            let mut act = None;
+            for chunk in (0..4).collect::<Vec<_>>().chunks(n) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for &s in chunk {
+                        let (name, icon, max) = slots[s];
+                        let who: Vec<usize> = signed.iter().filter(|x| x.1 == s).map(|x| x.0).collect();
+                        let full = who.len() as u32 >= max;
+                        Frame::new().fill(p.side).corner_radius(14).inner_margin(Margin::same(13)).show(ui, |ui| {
+                            ui.set_width(cw - 26.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.horizontal(|ui| { ui.label(icf(icon, 20.0, p.accent_text())); label(ui, name, 15.5, W::B, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| label(ui, format!("{}/{max}", who.len()), 13.5, W::S, if full { p.leaf } else { p.sub })) });
+                                for k in 0..max as usize {
+                                    let (r, _) = ui.allocate_exact_size(vec2(cw - 26.0, 32.0), Sense::hover());
+                                    if let Some(u) = who.get(k) {
+                                        ui.painter().rect_filled(r, 9.0, p.raised);
+                                        art::paint_avatar(ui.painter(), r.left_center() + vec2(18.0, 0.0), 11.0, self.user(*u).seed, 0, false);
+                                        text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), if *u == ME { "You" } else { &self.user(*u).name }, font(13.5, W::M), p.text, r.width() - 44.0);
+                                    } else {
+                                        let q = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()].map(|x| x + (r.center() - x).normalized() * 1.5);
+                                        ui.painter().extend(Shape::dashed_line(&q, Stroke::new(1.0, p.faint), 4.0, 4.0));
+                                        text_l(ui.painter(), r.left_center() + vec2(12.0, 0.0), "Open place", font(13.0, W::R), p.faint, r.width() - 20.0);
+                                    }
+                                }
+                                let on = mine == Some(s);
+                                if btn_ex(ui, if on { Kind::Danger } else { Kind::Soft }, None, if on { "Give up my place" } else if full { "Full" } else { "Take a place" }, cw - 26.0, 34.0, on || !full).clicked() { act = Some((s, on)) }
+                            });
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            if let Some((s, on)) = act {
+                let e = &mut self.d.events[sel];
+                e.signed.retain(|x| x.0 != ME);
+                if !on { e.signed.push((ME, s)) }
+                self.say(ui.ctx(), if on { "Your place is open again" } else { "You're signed up" });
+            }
+        }));
+    }
+
+    // ---------------------------------------------------------------- Pages
+    fn pages(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let mut sel = (*self.i("doc")).min(self.d.docs.len() - 1);
+        Panel::left("pages_l").exact_size(196.0).frame(Frame::new().fill(p.main).inner_margin(Margin::same(10))).show_separator_line(true).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for k in 0..self.d.docs.len() {
+                let d = &self.d.docs[k];
+                let (r, resp) = row(ui, 36.0, sel == k, &d.title);
+                ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, d.icon, ico(17.0), if sel == k { p.accent_text() } else { p.sub });
+                text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), &d.title, font(14.0, W::M), if sel == k { p.text } else { p.sub }, r.width() - 44.0);
+                if resp.clicked() { sel = k }
+            }
+            let (r, resp) = row(ui, 36.0, false, "New page");
+            ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, i::PLUS, ico(16.0), p.sub);
+            text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), "New page", font(14.0, W::M), p.sub, 100.0);
+            if resp.clicked() { self.d.docs.push(Doc { title: "Untitled page".into(), icon: i::NOTE, body: String::new(), by: ME, checks: vec![] }); sel = self.d.docs.len() - 1 }
+        });
+        *self.i("doc") = sel;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::symmetric(36, 28)).show(ui, |ui| {
+            let w = ui.available_width().min(680.0);
+            ui.set_max_width(w);
+            let by = self.d.docs[sel].by;
+            let (seed, name) = (self.user(by).seed, self.user(by).name.clone());
+            let d = &mut self.d.docs[sel];
+            ui.add(TextEdit::singleline(&mut d.title).frame(Frame::NONE).margin(Margin::ZERO).font(font(32.0, W::D)).text_color(p.text).desired_width(w));
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                art::paint_avatar(ui.painter(), r.center(), 10.0, seed, 0, false);
+                label(ui, format!("Kept by {name}"), 13.5, W::R, p.sub);
+            });
+            ui.add_space(10.0);
+            ui.add(TextEdit::multiline(&mut d.body).id(Id::unique(("doc", sel))).frame(Frame::NONE).margin(Margin::ZERO).font(font(16.0, W::R)).text_color(mix(p.text, p.sub, 0.2)).desired_width(w).desired_rows(3).hint_text(t("Start writing", 16.0, W::R, p.faint)));
+            ui.add_space(12.0);
+            label(ui, "Checklist", 16.0, W::B, p.text);
+            let mut del = None;
+            for (k, (s, on)) in d.checks.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::click());
+                    let resp = named(resp, Role::CheckBox, s).on_hover_cursor(CursorIcon::PointingHand);
+                    let b = Rect::from_center_size(r.center(), Vec2::splat(20.0));
+                    ui.painter().rect_filled(b, 6.0, if *on { p.leaf } else { p.raised });
+                    ui.painter().rect_stroke(b, 6.0, Stroke::new(1.5, if *on { p.leaf } else { p.faint }), StrokeKind::Inside);
+                    if *on { ui.painter().text(b.center(), Align2::CENTER_CENTER, i::CHECK, ico(14.0), ink_on(p.leaf)); }
+                    if resp.clicked() { *on = !*on }
+                    ui.add(TextEdit::singleline(s).id(Id::unique(("chk", sel, k))).frame(Frame::NONE).font(font(15.0, W::R)).text_color(if *on { p.faint } else { p.text }).desired_width(w - 80.0));
+                    if icon_btn_ex(ui, i::X, 24.0, "Remove", false, Some(p.faint)).clicked() { del = Some(k) }
+                });
+            }
+            if let Some(k) = del { d.checks.remove(k); }
+            if btn_s(ui, Kind::Ghost, Some(i::PLUS), "Add an item").clicked() { d.checks.push((String::new(), false)); let k = d.checks.len() - 1; ui.memory_mut(|m| m.request_focus(Id::unique(("chk", sel, k)))) }
+        }));
+    }
+
+    // ---------------------------------------------------------------- Keepside
+    fn keepside(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let now = art::now(ui.ctx());
+        art::animate(ui.ctx());
+        Panel::right("ks_r").exact_size(286.0).frame(Frame::new().fill(p.main).inner_margin(Margin { left: 0, right: 16, top: 16, bottom: 16 })).show_separator_line(false).show(ui, |ui| {
+            Frame::new().fill(p.side).corner_radius(14).inner_margin(Margin::same(14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| { let (r, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover()); ui.painter().circle_filled(r.center(), 4.5, p.leaf); label(ui, "Running for 3 days", 14.5, W::S, p.text) });
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for (n, val, k, icon) in [("Players", "3 of 10".to_owned(), 0.3, i::USERS), ("Memory", "5.1 of 8 GB".into(), 0.64, i::HARD_DRIVES), ("Processor", format!("{:.0}%", 41.0 + 9.0 * (now * 0.6).sin()), 0.41 + 0.09 * (now * 0.6).sin(), i::CPU)] {
+                    ui.horizontal(|ui| { ui.label(ic(icon, 16.0, p.sub)); label(ui, n, 13.5, W::M, p.sub); ui.with_layout(Layout::right_to_left(Align::Center), |ui| label(ui, val, 13.5, W::S, p.text)) });
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
+                    ui.painter().rect_filled(r, 3.5, p.active);
+                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * k, 7.0)), 3.5, if k > 0.6 { p.accent } else { p.leaf });
+                }
+            });
+            ui.add_space(4.0);
+            Frame::new().fill(p.side).corner_radius(14).inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (u, place, hp) in [(1, "East Sluice", 0.82), (8, "East Sluice", 0.55), (10, "Reed Gate", 0.34)] {
+                    let nm = self.user(u).name.clone();
+                    let (r, resp) = row(ui, 46.0, false, &nm);
+                    art::paint_avatar(ui.painter(), r.left_center() + vec2(22.0, 0.0), 14.0, self.user(u).seed, 0, false);
+                    text_l(ui.painter(), r.left_center() + vec2(44.0, -8.0), &nm, font(14.0, W::S), p.text, 130.0);
+                    text_l(ui.painter(), r.left_center() + vec2(44.0, 10.0), place, font(12.5, W::R), p.sub, 130.0);
+                    let b = Rect::from_center_size(pos2(r.right() - 34.0, r.center().y), vec2(48.0, 6.0));
+                    ui.painter().rect_filled(b, 3.0, p.active);
+                    ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(48.0 * hp, 6.0)), 3.0, if hp < 0.4 { p.rose } else { p.leaf });
+                    if resp.clicked() { self.show_profile(ui.ctx(), u, r.left_top() - vec2(330.0, 0.0)) }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if btn_s(ui, Kind::Soft, Some(i::ARCHIVE), "Save world").clicked() { self.console.push(("World saved by Wren".into(), 0)) }
+                if btn_s(ui, Kind::Danger, Some(i::ARROW_CLOCKWISE), "Restart").clicked() { self.console.push(("Restart scheduled in 5 minutes, players warned".into(), 2)) }
+            });
+        });
+        Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+            let h = ui.available_height();
+            let mh = (h * 0.6).max(180.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), mh), Sense::hover());
+            art::paint_scene(ui.painter(), r, 7, 14);
+            for (n, (u, x, y)) in [(1, 0.47, 0.58), (8, 0.52, 0.63), (10, 0.36, 0.36)].into_iter().enumerate() {
+                let c = pos2(r.left() + r.width() * (x + 0.012 * (now * 0.4 + n as f32 * 2.0).sin()), r.top() + r.height() * (y + 0.018 * (now * 0.5 + n as f32).cos()));
+                ui.painter().circle_filled(c, 18.0, Color32::from_black_alpha(80));
+                ui.painter().circle_filled(c, 16.0, Color32::WHITE);
+                art::paint_avatar(ui.painter(), c, 14.0, self.user(u).seed, 0, false);
+            }
+            for (x, y, n) in [(0.70, 0.36, "Belfry"), (0.30, 0.28, "Reed Gate"), (0.42, 0.78, "East Sluice")] {
+                let g = ui.painter().layout_no_wrap(n.into(), font(12.5, W::B), Color32::WHITE);
+                let c = pos2(r.left() + r.width() * x, r.top() + r.height() * y);
+                ui.painter().rect_filled(Rect::from_center_size(c, g.size() + vec2(14.0, 7.0)), 7.0, Color32::from_rgba_unmultiplied(20, 16, 24, 205));
+                ui.painter().galley(c - g.size() * 0.5, g, Color32::WHITE);
+            }
+            ui.add_space(4.0);
+            let lh = ui.available_height();
+            Frame::new().fill(p.rail).corner_radius(14).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(lh - 24.0);
+                Panel::bottom("ks_in").frame(Frame::NONE).show_separator_line(false).show(ui, |ui| {
+                    let w = ui.available_width();
+                    let r = field(ui, "ks", self.s("ks"), "Type a server command", Some(i::CARET_RIGHT), w);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let s = std::mem::take(self.s("ks"));
+                        if !s.trim().is_empty() {
+                            self.console.push((format!("> {s}"), 3));
+                            let out = match s.split_whitespace().next().unwrap() { "help" => "Commands: help, list, time, say, save", "list" => "3 online: Teodor, Ezra, Calla", "time" => "Dusk, day 41", "save" => "World saved", "say" => "Message sent to everyone in the world", _ => "Unknown command. Type help to see the list." };
+                            self.console.push((out.into(), if out.starts_with("Unknown") { 2 } else { 0 }));
+                        }
+                        r.request_focus();
+                    }
+                });
+                ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    for (s, k) in &self.console { ui.label(RichText::new(s).font(mono(13.0)).color([p.sub, p.leaf, p.accent_text(), p.text][*k as usize])); }
+                });
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- Jukebox
+    fn jukebox(&mut self, ui: &mut Ui) {
+        let p = pal();
+        if self.playing.0 { self.playing.1 += ui.input(|i| i.stable_dt).min(0.1) as f64; art::animate(ui.ctx()) }
+        let now = art::now(ui.ctx());
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::same(24)).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(860.0));
+            let mut skip = false;
+            {
+                let tr = &self.d.tracks[0];
+                if self.playing.1 >= tr.len as f64 { skip = true }
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 216.0), Sense::hover());
+                ui.painter().rect_filled(r, 18.0, p.side);
+                let a = Rect::from_min_size(r.min + vec2(18.0, 18.0), Vec2::splat(180.0));
+                art::paint_scene(ui.painter(), a, tr.art, 14);
+                let x = a.right() + 24.0;
+                let w = r.right() - x - 24.0;
+                text_l(ui.painter(), pos2(x, r.top() + 42.0), &tr.title, font(28.0, W::D), p.text, w);
+                text_l(ui.painter(), pos2(x, r.top() + 72.0), &format!("{}, added by {}", tr.by, self.user(tr.from).name.split(' ').next().unwrap()), font(14.5, W::R), p.sub, w);
+                let n = (w / 7.0) as usize;
+                let f = (self.playing.1 / tr.len as f64) as f32;
+                for k in 0..n {
+                    let live = if self.playing.0 && p.motion { 0.35 + 0.65 * ((now * 3.0 + k as f32 * 0.7).sin() * (now * 1.7 + k as f32 * 0.31).cos()).abs() } else { 0.5 };
+                    let h = 6.0 + 34.0 * live * (0.4 + 0.6 * (k as f32 * 0.53).sin().abs());
+                    ui.painter().rect_filled(Rect::from_center_size(pos2(x + 2.0 + k as f32 * 7.0, r.top() + 114.0), vec2(3.5, h)), 1.7, if (k as f32 / n as f32) < f { p.accent } else { p.active });
+                }
+                let fmt = |s: u32| format!("{}:{:02}", s / 60, s % 60);
+                ui.painter().text(pos2(x, r.top() + 150.0), Align2::LEFT_CENTER, fmt(self.playing.1 as u32), font(12.5, W::M), p.sub);
+                ui.painter().text(pos2(x + w, r.top() + 150.0), Align2::RIGHT_CENTER, fmt(tr.len), font(12.5, W::M), p.sub);
+                at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 164.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    if btn_ex(ui, Kind::Primary, Some(if self.playing.0 { i::PAUSE } else { i::PLAY }), if self.playing.0 { "Pause" } else { "Play" }, 0.0, 36.0, true).clicked() { self.playing.0 = !self.playing.0 }
+                    if btn_ex(ui, Kind::Soft, None, "Skip", 0.0, 36.0, self.d.tracks.len() > 1).clicked() { skip = true }
+                    ui.label(ic(i::SPEAKER_HIGH, 18.0, p.sub));
+                    slider(ui, &mut self.prefs.output, 0.0..=1.0, 110.0, "Volume");
+                });
+            }
+            if skip && self.d.tracks.len() > 1 { let t = self.d.tracks.remove(0); self.d.tracks.push(Track { votes: 0, mine: false, ..t }); self.playing.1 = 0.0 }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                label(ui, "Up next", 19.0, W::D, p.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, Kind::Soft, Some(i::PLUS), "Add").clicked() && !self.s("juke").trim().is_empty() { let s = std::mem::take(self.s("juke")); self.d.tracks.push(Track { title: s, by: "Pasted link".into(), len: 240, votes: 1, from: ME, art: (self.d.tracks.len() % 10) as u8, mine: true }) }
+                    field(ui, "juke", self.s("juke"), "Paste a link or type a title", None, 250.0);
+                });
+            });
+            ui.add_space(4.0);
+            let mut order: Vec<usize> = (1..self.d.tracks.len()).collect();
+            order.sort_by_key(|k| -self.d.tracks[*k].votes);
+            let next = order.first().copied();
+            for k in order {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+                let tr = &self.d.tracks[k];
+                ui.painter().rect_filled(r, 12.0, if resp.hovered() { p.hover } else { p.main });
+                art::paint_scene(ui.painter(), Rect::from_min_size(r.min + vec2(8.0, 8.0), Vec2::splat(46.0)), tr.art, 9);
+                text_l(ui.painter(), r.left_center() + vec2(68.0, -9.0), &tr.title, font(15.0, W::S), p.text, r.width() - 230.0);
+                text_l(ui.painter(), r.left_center() + vec2(68.0, 11.0), &format!("{} · {}:{:02}", tr.by, tr.len / 60, tr.len % 60), font(13.0, W::R), p.sub, r.width() - 230.0);
+                self.faces(ui.painter(), pos2(r.right() - 92.0, r.center().y), &[tr.from], 12.0, if resp.hovered() { p.hover } else { p.main });
+                let b = Rect::from_center_size(pos2(r.right() - 42.0, r.center().y), vec2(66.0, 36.0));
+                let v = named(ui.interact(b, ui.scope_id().with(("vote", k)), Sense::click()), Role::Button, "Vote").on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect_filled(b, 10.0, if tr.mine { p.accent } else if v.hovered() { p.active } else { p.raised });
+                let col = if tr.mine { p.accent_ink } else { p.text };
+                ui.painter().text(b.left_center() + vec2(20.0, 0.0), Align2::CENTER_CENTER, i::CARET_UP, ico(16.0), col);
+                ui.painter().text(b.left_center() + vec2(43.0, 0.0), Align2::CENTER_CENTER, tr.votes.to_string(), font(15.0, W::B), col);
+                if v.clicked() { let tr = &mut self.d.tracks[k]; tr.votes += if tr.mine { -1 } else { 1 }; tr.mine = !tr.mine }
+            }
+            // the most wanted song moves to the front of the queue
+            if let Some(k) = next && k != 1 { self.d.tracks.swap(1, k) }
+        }));
+    }
+}

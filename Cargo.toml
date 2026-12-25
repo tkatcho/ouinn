@@ -1,0 +1,21 @@
+[package]
+name = "porchlight"
+version = "0.1.0"
+edition = "2024"
+description = "Porchlight, a desktop community chat app interface written in pure Rust"
+license = "MIT"
+rust-version = "1.95"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11", "clipboard", "links"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.dev]
+opt-level = 1
+debug = false
+[profile.dev.package."*"]
+opt-level = 2
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

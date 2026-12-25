@@ -1,0 +1,413 @@
+//! Plain data types plus the demo content the interface runs on.
+use crate::icons as i;
+use eframe::egui::Color32;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Status { Online, Idle, Busy, Offline }
+pub const STATUSES: [(Status, &str); 4] = [(Status::Online, "Online"), (Status::Idle, "Away"), (Status::Busy, "Do not disturb"), (Status::Offline, "Invisible")];
+
+#[derive(Clone)]
+pub struct Cosmetics {
+    pub banner: u8,
+    pub frame: u8,
+    pub font: u8,
+    pub effect: u8,
+    
+    pub c1: Color32,
+    pub c2: Color32,
+    pub animated: bool,
+}
+
+#[derive(Clone)]
+pub struct User {
+    pub name: String,
+    pub handle: String,
+    pub pronouns: String,
+    pub bio: String,
+    pub seed: u32,
+    pub status: Status,
+    pub activity: String,
+    pub plus: bool,
+    pub look: Cosmetics,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Hash, Eq)]
+pub enum AppKind { Boards, Muster, Pages, Console, Jukebox }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ChanKind { Text, News, Voice, App(AppKind) }
+
+#[derive(Clone)]
+pub struct Poll { pub q: String, pub opts: Vec<(String, u32)>, pub mine: Option<usize> }
+
+#[derive(Clone)]
+pub enum Att {
+    Image(u8, String),
+    File(String, String),
+    Link(String, String, String, u8),
+    Video(u8, String),
+    Voice(u32),
+    Loop(usize),
+    Poll(Poll),
+    Invite(usize),
+}
+
+#[derive(Clone)]
+pub struct Reaction { pub name: &'static str, pub n: u32, pub mine: bool }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum MsgKind { Normal, Join, Bot(&'static str) }
+
+#[derive(Clone)]
+pub struct Msg {
+    pub id: usize,
+    pub by: usize,
+    pub text: String,
+    pub at: String,
+    pub day: &'static str,
+    pub reply: Option<usize>,
+    pub react: Vec<Reaction>,
+    pub att: Vec<Att>,
+    pub edited: bool,
+    pub pinned: bool,
+    pub kind: MsgKind,
+    pub thread: Vec<Msg>,
+}
+
+pub struct Channel {
+    pub id: usize,
+    pub name: String,
+    pub icon: &'static str,
+    pub kind: ChanKind,
+    pub topic: String,
+    pub unread: u32,
+    pub mentions: u32,
+    pub locked: bool,
+    pub muted: bool,
+    pub msgs: Vec<Msg>,
+    pub voice: Vec<usize>,
+}
+
+pub struct Group { pub name: String, pub open: bool, pub chans: Vec<Channel> }
+
+#[derive(Clone)]
+pub struct Rank { pub name: String, pub color: Color32, pub perms: Vec<u8>, pub members: Vec<usize>, pub separate: bool, pub self_assign: bool }
+
+pub struct Community {
+    pub name: String,
+    pub icon: &'static str,
+    pub color: Color32,
+    pub banner: u8,
+    pub about: String,
+    pub total: u32,
+    pub online: u32,
+    pub lumens: u32,
+    pub groups: Vec<Group>,
+    pub roles: Vec<Rank>,
+    pub members: Vec<usize>,
+    pub muted: bool,
+}
+
+impl Community {
+    pub fn chan(&self, id: usize) -> Option<&Channel> { self.groups.iter().flat_map(|g| &g.chans).find(|c| c.id == id) }
+    pub fn chan_mut(&mut self, id: usize) -> Option<&mut Channel> { self.groups.iter_mut().flat_map(|g| &mut g.chans).find(|c| c.id == id) }
+    pub fn first(&self) -> Option<usize> { self.groups.iter().flat_map(|g| &g.chans).find(|c| c.kind != ChanKind::Voice).map(|c| c.id) }
+    pub fn mentions(&self) -> u32 { self.groups.iter().flat_map(|g| &g.chans).map(|c| c.mentions).sum() }
+    pub fn unread(&self) -> bool { !self.muted && self.groups.iter().flat_map(|g| &g.chans).any(|c| c.unread > 0 && !c.muted) }
+    pub fn level(&self) -> usize { match self.lumens { 0..=1 => 0, 2..=6 => 1, 7..=13 => 2, _ => 3 } }
+    pub fn role_of(&self, u: usize) -> Option<&Rank> { self.roles.iter().find(|r| r.members.contains(&u)) }
+}
+
+pub struct Dm { pub with: Vec<usize>, pub title: Option<String>, pub msgs: Vec<Msg>, pub unread: u32 }
+
+pub struct BoardCard { pub title: String, pub tag: usize, pub who: Vec<usize>, pub due: String, pub done: (u32, u32), pub col: usize }
+pub struct Event { pub title: String, pub day: usize, pub time: String, pub slots: [(&'static str, &'static str, u32); 4], pub signed: Vec<(usize, usize)>, pub note: String }
+pub struct Doc { pub title: String, pub icon: &'static str, pub body: String, pub by: usize, pub checks: Vec<(String, bool)> }
+pub struct Track { pub title: String, pub by: String, pub len: u32, pub votes: i32, pub from: usize, pub art: u8, pub mine: bool }
+pub struct Notice { pub icon: &'static str, pub who: usize, pub title: String, pub body: String, pub at: String, pub read: bool, pub go: Option<(usize, usize)> }
+
+pub struct StoreApp {
+    pub name: &'static str, pub by: &'static str, pub icon: &'static str, pub color: Color32, pub tag: &'static str, pub cat: usize,
+    pub desc: &'static str, pub stars: f32, pub homes: u32, pub bot: bool, pub scene: u8, pub kind: Option<AppKind>, pub needs: &'static [&'static str],
+}
+pub struct Listing { pub name: &'static str, pub icon: &'static str, pub color: Color32, pub scene: u8, pub about: &'static str, pub total: u32, pub online: u32, pub cat: usize }
+
+pub const TAGS: [(&str, u32); 5] = [("Design", 0xBAA0F2), ("Build", 0x83B8EB), ("Writing", 0x92CE92), ("Bug", 0xF2808E), ("Idea", 0xFFC145)];
+pub const BOARD_COLS: [&str; 4] = ["Someday", "This week", "In progress", "Finished"];
+pub const APP_CATS: [&str; 6] = ["All", "Planning", "Games", "Music", "Moderation", "Fun"];
+pub const COMM_CATS: [&str; 6] = ["All", "Games", "Making", "Music", "Learning", "Outdoors"];
+
+pub const PERMS: [(&str, &[(&str, &str)]); 5] = [
+    ("Community", &[("Manage community", "Edit the name, banner and discovery listing"), ("Manage roles", "Create roles and hand them out"), ("Manage channels", "Add, edit, move and remove channels"), ("See the activity log", "Read who changed what")]),
+    ("Members", &[("Invite people", "Create invite links"), ("Remove members", "Members can rejoin with a new invite"), ("Ban members", "Removes them and blocks rejoining")]),
+    ("Text channels", &[("Send messages", "Post in channels they can see"), ("Post link previews", "Links expand into cards"), ("Attach files", "Images, video and documents"), ("Pin and remove messages", "Applies to everyone's messages")]),
+    ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody")]),
+    ("Apps", &[("Use apps", "Open and interact with app channels"), ("Manage apps", "Add, configure and remove apps")]),
+];
+
+pub fn hex(h: u32) -> Color32 { Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
+
+pub struct Data {
+    pub users: Vec<User>,
+    pub comms: Vec<Community>,
+    pub dms: Vec<Dm>,
+    pub friends: Vec<usize>,
+    pub incoming: Vec<usize>,
+    pub outgoing: Vec<usize>,
+    pub blocked: Vec<usize>,
+    pub notices: Vec<Notice>,
+    pub cards: Vec<BoardCard>,
+    pub events: Vec<Event>,
+    pub docs: Vec<Doc>,
+    pub tracks: Vec<Track>,
+    pub log: Vec<(usize, &'static str, String, &'static str)>,
+    pub banned: Vec<(usize, String)>,
+    pub next: usize,
+}
+
+fn u(name: &str, handle: &str, pr: &str, seed: u32, status: Status, activity: &str, bio: &str, plus: bool, l: (u8, u8, u8, u8), c1: u32, c2: u32) -> User {
+    User { name: name.into(), handle: handle.into(), pronouns: pr.into(), bio: bio.into(), seed, status, activity: activity.into(), plus,
+        look: Cosmetics { banner: l.0, frame: l.1, font: l.2, effect: l.3, c1: hex(c1), c2: hex(c2), animated: plus } }
+}
+
+struct B { next: usize }
+impl B {
+    fn m(&mut self, by: usize, day: &'static str, at: &str, text: &str) -> Msg {
+        self.next += 1;
+        Msg { id: self.next, by, text: text.into(), at: at.into(), day, reply: None, react: vec![], att: vec![], edited: false, pinned: false, kind: MsgKind::Normal, thread: vec![] }
+    }
+    fn ch(&mut self, name: &str, icon: &'static str, kind: ChanKind, topic: &str) -> Channel {
+        self.next += 1;
+        Channel { id: self.next, name: name.into(), icon, kind, topic: topic.into(), unread: 0, mentions: 0, locked: false, muted: false, msgs: vec![], voice: vec![] }
+    }
+}
+impl Msg {
+    fn r(mut self, rs: &[(&'static str, u32, bool)]) -> Self { self.react = rs.iter().map(|r| Reaction { name: r.0, n: r.1, mine: r.2 }).collect(); self }
+    fn a(mut self, a: Att) -> Self { self.att.push(a); self }
+    fn re(mut self, id: usize) -> Self { self.reply = Some(id); self }
+    fn pin(mut self) -> Self { self.pinned = true; self }
+    fn kind(mut self, k: MsgKind) -> Self { self.kind = k; self }
+}
+
+pub fn default_perms(level: u8) -> Vec<u8> {
+    // 0 = no, 1 = inherit, 2 = yes
+    let n: usize = PERMS.iter().map(|p| p.1.len()).sum();
+    (0..n).map(|k| match level { 2 => 2, 1 => if k < 2 { 1 } else { 2 }, _ => if [4, 7, 8, 9, 11, 12, 13, 14, 16].contains(&k) { 2 } else { 1 } }).collect()
+}
+
+fn role(name: &str, c: u32, lvl: u8, m: &[usize]) -> Rank {
+    Rank { name: name.into(), color: hex(c), perms: default_perms(lvl), members: m.to_vec(), separate: true, self_assign: lvl == 0 }
+}
+
+/// A new community with a sensible set of starter channels.
+pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names: &[(&str, &[(&str, bool)])], next: &mut usize) -> Community {
+    let mut b = B { next: *next };
+    let groups = names.iter().map(|(g, cs)| Group { name: (*g).into(), open: true, chans: cs.iter().map(|(c, v)| {
+        let mut ch = b.ch(c, if *v { i::SPEAKER_HIGH } else { i::HASH }, if *v { ChanKind::Voice } else { ChanKind::Text }, "");
+        if !*v { ch.msgs.push(b.m(0, "Today", "Now", &format!("Lights on. Welcome to #{c}")).kind(MsgKind::Join)); }
+        ch
+    }).collect() }).collect();
+    *next = b.next;
+    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, lumens: 0, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false }
+}
+
+impl Data {
+    pub fn demo() -> Self {
+        use Status::*;
+        let users = vec![
+            u("Wren Okafor", "wren", "she/her", 5, Online, "Sorting the week's cards", "Keeps the lamp on. Makes small tools and larger soups.", true, (0, 1, 0, 1), 0xFFC145, 0xEF7F8E),
+            u("Teodor Lind", "teo", "he/him", 12, Online, "Playing Saltmarsh Keep", "Raid lead, bread baker, reluctant spreadsheet person.", true, (7, 2, 0, 0), 0x83B8EB, 0xBAA0F2),
+            u("Mika Sato", "mikasato", "they/them", 21, Busy, "Recording until 6", "Synths, field recordings, long walks.", true, (6, 5, 5, 4), 0xBAA0F2, 0x83B8EB),
+            u("Priya Raman", "priya.r", "she/her", 32, Online, "In Workbench", "Letterpress and type. Ask me about ink.", false, (5, 0, 1, 1), 0xEF7F8E, 0xFFC145),
+            u("Jonah Pike", "pike", "he/him", 44, Idle, "", "Builds boats that mostly float.", false, (1, 0, 0, 0), 0x83B8EB, 0xFFFFFF),
+            u("Odalys Reyes", "oda", "she/her", 9, Online, "Listening to Slow Tides", "Community gardener. Bean evangelist.", true, (8, 3, 2, 2), 0x92CE92, 0xFFC145),
+            u("Bastian Kerr", "bast", "he/they", 60, Online, "", "Map nerd.", false, (7, 0, 3, 1), 0xFFC145, 0x92CE92),
+            u("Lumi Halvorsen", "lumi", "she/her", 71, Idle, "Reading", "Night owl. North of the trees.", true, (4, 6, 4, 0), 0xBAA0F2, 0x92CE92),
+            u("Ezra Quill", "ezraq", "he/him", 83, Online, "Playing Saltmarsh Keep", "I will heal you if you ask nicely.", false, (3, 0, 0, 0), 0xEF7F8E, 0x83B8EB),
+            u("Noor Haddad", "noor", "she/her", 97, Offline, "", "Back in January.", false, (2, 0, 0, 0), 0x83B8EB, 0xEF7F8E),
+            u("Calla Whitt", "calla", "she/her", 104, Online, "Streaming in Game Den", "Speedruns and sea shanties.", true, (9, 4, 1, 3), 0xFFC145, 0xEF7F8E),
+            u("Sol Abernathy", "sol", "they/them", 118, Offline, "", "", false, (3, 0, 0, 0), 0xFFC145, 0xEF7F8E),
+            u("Ferry", "ferry", "bot", 129, Online, "Watching 14 channels", "Carries messages between channels so nobody misses a schedule change.", false, (1, 0, 0, 0), 0x83B8EB, 0x92CE92),
+            u("Ines Duarte", "ines", "she/her", 131, Online, "", "Potter. Everything I own has clay on it.", false, (8, 0, 0, 0), 0xEF7F8E, 0xFFC145),
+            u("Kit Marlowe", "kitm", "they/them", 142, Offline, "", "", false, (2, 0, 0, 0), 0x83B8EB, 0xEF7F8E),
+            u("Rafferty Bloom", "raff", "he/him", 157, Idle, "On a train", "Trains, tea, tiny photographs.", false, (0, 0, 0, 0), 0x92CE92, 0xEF7F8E),
+        ];
+        let mut b = B { next: 100 };
+        const Y: &str = "Yesterday";
+        const T: &str = "Today";
+
+        // ---- The Workbench
+        let mut news = b.ch("bulletin", i::MEGAPHONE, ChanKind::News, "Only keepers post here");
+        news.msgs = vec![
+            b.m(0, Y, "9:02 AM", "**Winter open bench is Saturday the 9th.** Bring one unfinished thing and one snack. Doors at 10, and the kiln will already be warm.").a(Att::Image(0, "The porch, last January".into())).r(&[("tada", 14, true), ("tent", 5, false), ("tea", 9, false)]).pin(),
+            b.m(3, T, "8:15 AM", "Tool library hours change next week: Tuesday and Thursday, 4 to 8. The label maker has been found. It was in the bread bin.").r(&[("joy", 11, false), ("bread", 7, true)]),
+        ];
+        let mut lounge = b.ch("front-porch", i::HASH, ChanKind::Text, "Pull up a chair. Anything goes, kindly.");
+        let m1 = b.m(4, Y, "6:41 PM", "The dinghy took on water, but *slowly*, which I am calling progress").a(Att::Image(1, "harbour-test-3.png".into())).r(&[("wavewater", 8, true), ("clap", 4, false)]);
+        let m2 = b.m(5, Y, "6:44 PM", "Slowly is just quickly with better manners").re(m1.id).r(&[("joy", 12, true)]);
+        let m3 = b.m(13, Y, "7:20 PM", "").a(Att::Loop(7));
+        let mut m4 = b.m(3, T, "10:02 AM", "Morning! Two proofs for the winter poster. The left one is louder, the right one is easier to read from across a street. @wren which way are you leaning?").a(Att::Image(5, "poster-a.png".into())).a(Att::Image(8, "poster-b.png".into())).r(&[("heart_eyes", 6, false), ("art", 3, true)]);
+        m4.thread = vec![b.m(1, T, "10:06 AM", "Right one. I walked past the left one twice in my head."), b.m(5, T, "10:09 AM", "Left for the shop window, right for the lamp posts?"), b.m(3, T, "10:12 AM", "That is annoyingly sensible")];
+        let m5 = b.m(1, T, "10:31 AM", "Quick vote so Ferry can book the room").a(Att::Poll(Poll { q: "When should we hold the repair night?".into(), opts: vec![("Tuesday, 7 PM".into(), 9), ("Thursday, 7 PM".into(), 14), ("Sunday, 3 PM".into(), 6)], mine: None }));
+        let m6 = b.m(12, T, "10:32 AM", "Poll closes tonight at 9. I will post the result here and in #bulletin").kind(MsgKind::Bot("Ferry"));
+        let m7 = b.m(6, T, "11:18 AM", "Found the original street plan for the block. There used to be a **canal** where the bike racks are").a(Att::Link("Harrow County Archive".into(), "Plan of the lower wharves, 1884".into(), "Hand-colored survey sheet showing the wharves, the ropeworks and the filled canal.".into(), 7)).r(&[("map", 5, false), ("eyes", 7, false)]);
+        let m8 = b.m(6, T, "11:19 AM", "Full scan is 40 MB if anybody wants to print it big").a(Att::File("lower-wharves-1884.pdf".into(), "41.2 MB".into()));
+        let m9 = b.m(5, T, "11:40 AM", "I am absolutely printing it big :fire: :fire:").re(m7.id);
+        let m10 = b.m(2, T, "11:52 AM", "").a(Att::Voice(23)).r(&[("headphones", 4, false)]);
+        lounge.msgs = vec![m1, m2, m3, m4, m5, m6, m7, m8, m9, m10];
+        lounge.unread = 0;
+        let mut show = b.ch("show-and-tell", i::PALETTE, ChanKind::Text, "Finished, half-finished and gloriously broken things");
+        show.msgs = vec![
+            b.m(13, T, "9:12 AM", "Glaze test from last night. The orange was supposed to be brown. I am not going to argue with it").a(Att::Image(8, "kiln-load-12.jpg".into())).r(&[("fire", 9, false), ("sunflower", 3, false)]),
+            b.m(2, T, "9:50 AM", "Thirty seconds of rain on the workshop roof, pitched down a fifth").a(Att::Video(6, "0:32".into())).r(&[("headphones", 6, false)]),
+        ];
+        show.unread = 2;
+        let mut help = b.ch("ask-the-bench", i::QUESTION, ChanKind::Text, "No question too small. Say what you tried.");
+        help.msgs = vec![
+            b.m(8, T, "11:02 AM", "How do you stop cedar from splitting when the screw is this close to the edge?"),
+            b.m(4, T, "11:05 AM", "Three things, in order:\nDrill a pilot hole, a touch narrower than the screw\nBlunt the tip with a hammer so it crushes the fibers instead of wedging them\nWax the threads"),
+            b.m(8, T, "11:09 AM", "@wren he is right, isn't he").r(&[("salute", 2, false)]),
+        ];
+        help.unread = 3;
+        help.mentions = 1;
+        let mut wood = b.ch("woodwork", i::HAMMER, ChanKind::Text, "Joints, jigs and sharpening");
+        wood.msgs = vec![b.m(4, Y, "4:10 PM", "Sharpening evening went well. Seventeen chisels, zero plasters used.").r(&[("muscle", 5, false)])];
+        let mut print = b.ch("letterpress", i::PEN_NIB, ChanKind::Text, "Type, ink, paper");
+        print.msgs = vec![b.m(3, Y, "2:30 PM", "New ink arrived. It is called *Tuesday Blue* and I would die for it.")];
+        let mut keepers = b.ch("keepers-only", i::LOCK_SIMPLE, ChanKind::Text, "Planning and hard conversations");
+        keepers.locked = true;
+        keepers.msgs = vec![b.m(1, T, "8:40 AM", "Three join requests waiting. Two look fine, one has the same avatar as last month's spam wave.")];
+        let boards = b.ch("winter-open-bench", i::KANBAN, ChanKind::App(AppKind::Boards), "Everything we need done by the 9th");
+        let pages = b.ch("handbook", i::BOOK_OPEN, ChanKind::App(AppKind::Pages), "How this place works");
+        let mut v1 = b.ch("Workroom", i::SPEAKER_HIGH, ChanKind::Voice, "Quiet company while you make things");
+        v1.voice = vec![3, 13, 5];
+        v1.msgs = vec![b.m(13, T, "11:30 AM", "Kiln timer goes off at noon, sorry in advance"), b.m(5, T, "11:31 AM", "We will be brave")];
+        let v2 = b.ch("Tea break", i::COFFEE, ChanKind::Voice, "");
+        let bench = Community {
+            name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212, lumens: 9,
+            groups: vec![Group { name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { name: "Keepers".into(), open: true, chans: vec![keepers] }],
+            roles: vec![role("Keeper", 0xFFC145, 2, &[0, 1]), role("Bench lead", 0x83B8EB, 1, &[3, 4]), role("Maker", 0x92CE92, 0, &[5, 6, 13, 2, 8, 7]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[9, 15, 11, 14])],
+            members: (0..16).collect(), muted: false,
+        };
+
+        // ---- Saltmarsh
+        let mut plans = b.ch("war-table", i::HASH, ChanKind::Text, "Strategy, builds and gentle bragging");
+        plans.msgs = vec![
+            b.m(1, T, "12:01 PM", "Route for tonight: in by the sluice gate, *not* the bridge. The bridge is a trap. The bridge has always been a trap").a(Att::Image(7, "marsh-route-v4.png".into())).r(&[("salute", 8, true), ("skull", 6, false)]).pin(),
+            b.m(8, T, "12:04 PM", "I would like it noted that I said this last week"),
+            b.m(10, T, "12:05 PM", "Noted. Ignored, but noted").r(&[("joy", 9, true)]),
+            b.m(12, T, "12:06 PM", "**Lantern Run** starts in 6 hours. 7 of 10 places filled. We still need 1 shield and 2 menders.").kind(MsgKind::Bot("Ferry")),
+        ];
+        plans.unread = 4;
+        plans.mentions = 2;
+        let mut clips = b.ch("clips", i::FILM_STRIP, ChanKind::Text, "Best moments, worst moments");
+        clips.msgs = vec![b.m(10, Y, "11:48 PM", "One hit point left. One.").a(Att::Video(3, "1:07".into())).r(&[("scream", 12, false), ("trophy", 8, true)])];
+        let muster = b.ch("sign-ups", i::CALENDAR_CHECK, ChanKind::App(AppKind::Muster), "Pick a role so we can plan");
+        let console = b.ch("keep-server", i::TERMINAL_WINDOW, ChanKind::App(AppKind::Console), "Live view of our game server");
+        let mut den = b.ch("Game Den", i::GAME_CONTROLLER, ChanKind::Voice, "Main voice for runs");
+        den.voice = vec![10, 1, 8];
+        den.msgs = vec![b.m(10, T, "12:20 PM", "Screen is up, watch the left flank")];
+        let quiet = b.ch("Lobby", i::SPEAKER_HIGH, ChanKind::Voice, "");
+        let salt = Community {
+            name: "Saltmarsh Runners".into(), icon: i::SWORD, color: hex(0x2F7F86), banner: 7, about: "Weekly co-op runs in Saltmarsh Keep. Learners welcome, always.".into(), total: 342, online: 58, lumens: 3,
+            groups: vec![Group { name: "Camp".into(), open: true, chans: vec![plans, clips] }, Group { name: "Run planning".into(), open: true, chans: vec![muster, console] }, Group { name: "Voice".into(), open: true, chans: vec![den, quiet] }],
+            roles: vec![role("Captain", 0xF2808E, 2, &[1]), role("Runner", 0x83B8EB, 0, &[10, 8, 0, 6]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[4, 15])],
+            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false,
+        };
+
+        // ---- Slow Tides
+        let mut lst = b.ch("listening-room", i::MUSIC_NOTE, ChanKind::Text, "What is in your ears?");
+        lst.msgs = vec![b.m(2, T, "10:44 AM", "New rough mix is up. Headphones if you have them, the low end is shy.").a(Att::Voice(94)).r(&[("headphones", 15, true), ("moon", 4, false)]), b.m(5, T, "10:58 AM", "The bit at 0:40 where everything drops out :melting:")];
+        let juke = b.ch("jukebox", i::MUSIC_NOTE, ChanKind::App(AppKind::Jukebox), "Shared queue, votes decide");
+        let mut gear = b.ch("gear-talk", i::SLIDERS, ChanKind::Text, "Knobs");
+        gear.msgs = vec![b.m(7, Y, "1:22 AM", "Traded two pedals for a tape machine that only works when it is cold. Perfect.")];
+        let mut stage = b.ch("Night session", i::MOON_STARS, ChanKind::Voice, "Live sets after dark");
+        stage.voice = vec![7];
+        let tides = Community {
+            name: "Slow Tides".into(), icon: i::MUSIC_NOTE, color: hex(0x5F4BA3), banner: 9, about: "Ambient, drone and other patient music.".into(), total: 806, online: 97, lumens: 15,
+            groups: vec![Group { name: "Listen".into(), open: true, chans: vec![lst, juke, gear] }, Group { name: "Voice".into(), open: true, chans: vec![stage] }],
+            roles: vec![role("Host", 0xBAA0F2, 2, &[2]), role("Player", 0x83B8EB, 0, &[7, 5]), role("Everyone", 0xC2B6C4, 0, &[0, 3, 15])],
+            members: vec![0, 2, 3, 5, 7, 15], muted: false,
+        };
+
+        let mut gard = b.ch("plot-talk", i::PLANT, ChanKind::Text, "What is coming up, what is not");
+        gard.msgs = vec![b.m(5, Y, "8:00 AM", "Seed swap list is open. I have eleven kinds of bean and no self control.").r(&[("herb", 6, false)])];
+        let mut wx = b.ch("frost-watch", i::SUN_HORIZON, ChanKind::Text, "");
+        wx.msgs = vec![b.m(12, T, "6:00 AM", "Low of 28°F tonight. Cover the brassicas.").kind(MsgKind::Bot("Ferry"))];
+        let garden = Community {
+            name: "Alder Lane Garden".into(), icon: i::PLANT, color: hex(0x5C8A4A), banner: 4, about: "Shared plots behind the old school.".into(), total: 64, online: 9, lumens: 0,
+            groups: vec![Group { name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true,
+        };
+
+        let dms = vec![
+            Dm { with: vec![3], title: None, unread: 1, msgs: vec![
+                b.m(0, Y, "5:30 PM", "Do you still have the brass type, or did we lend it out?"),
+                b.m(3, Y, "5:41 PM", "It is under my desk, being used as a doorstop. A *very* elegant doorstop").r(&[("joy", 1, true)]),
+                b.m(3, T, "10:20 AM", "Bringing it Saturday. Also bringing cake").a(Att::Loop(4)) ] },
+            Dm { with: vec![1], title: None, unread: 0, msgs: vec![b.m(1, T, "9:40 AM", "Can you cover the desk for twenty minutes at two?"), b.m(0, T, "9:44 AM", "Yes, as long as the kettle is included"), b.m(1, T, "9:44 AM", "The kettle is always included")] },
+            Dm { with: vec![5, 3, 13], title: Some("Poster crew".into()), unread: 0, msgs: vec![b.m(5, Y, "3:12 PM", "Final file by Wednesday?"), b.m(13, Y, "3:15 PM", "Wednesday is good"), b.m(3, Y, "3:18 PM", "Wednesday *evening* is better").a(Att::File("poster-print-final-v7.pdf".into(), "8.3 MB".into()))] },
+            Dm { with: vec![2], title: None, unread: 0, msgs: vec![b.m(2, Y, "11:10 PM", "Could I record the kiln cooling down some time? It makes a sound like a slow bell"), b.m(0, Y, "11:32 PM", "That is the best request I have had all month")] },
+            Dm { with: vec![7], title: None, unread: 0, msgs: vec![b.m(7, Y, "2:04 AM", "Aurora is out. Look up if you are awake").a(Att::Image(4, "from-the-roof.jpg".into()))] },
+        ];
+
+        let nid = |c: &Community, n: &str| c.groups.iter().flat_map(|g| &g.chans).find(|c| c.name == n).map(|c| c.id).unwrap();
+        let n = |icon, who, title: &str, body: &str, at: &str, read, go| Notice { icon, who, title: title.into(), body: body.into(), at: at.into(), read, go };
+        let notices = vec![
+            n(i::AT, 8, "Ezra mentioned you in #ask-the-bench", "@wren he is right, isn't he", "11:09 AM", false, Some((0, nid(&bench, "ask-the-bench")))),
+            n(i::AT, 1, "Teodor mentioned @everyone in #war-table", "In by the sluice gate, not the bridge", "12:01 PM", false, Some((1, nid(&salt, "war-table")))),
+            n(i::CALENDAR_CHECK, 12, "Lantern Run starts tonight", "You are signed up as a mender", "12:06 PM", false, Some((1, nid(&salt, "sign-ups")))),
+            n(i::USER_PLUS, 6, "Bastian accepted your friend request", "Say hello", "Yesterday", true, None),
+            n(i::KANBAN, 3, "Priya assigned you a card", "Print the winter posters", "Yesterday", true, Some((0, nid(&bench, "winter-open-bench")))),
+        ];
+        let k = |title: &str, tag, who: &[usize], due: &str, done, col| BoardCard { title: title.into(), tag, who: who.to_vec(), due: due.into(), done, col };
+        let cards = vec![
+            k("Print the winter posters", 0, &[3, 0], "Wed", (2, 5), 2), k("Borrow folding chairs from the school", 4, &[1], "Fri", (0, 0), 1), k("Write the beginner's safety sheet", 2, &[4], "Thu", (3, 4), 2),
+            k("Fix the flickering light over bench 4", 3, &[6], "Today", (0, 2), 1), k("Snack table: who is bringing what", 4, &[5, 13], "Fri", (4, 9), 1), k("Open mic corner?", 4, &[2], "", (0, 0), 0),
+            k("Paint new tool outlines on the pegboard", 0, &[13], "", (0, 3), 0), k("Book the kiln technician", 1, &[13], "Mon", (1, 1), 3), k("Order label maker tape", 1, &[3], "Mon", (0, 0), 3), k("Portable ramp for the side door", 1, &[4, 1], "Sat", (1, 6), 2),
+        ];
+        let slots = |a, b, c, d| [("Shield", i::SHIELD, a), ("Mender", i::FIRST_AID, b), ("Blade", i::SWORD, c), ("Scout", i::COMPASS, d)];
+        let events = vec![
+            Event { title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into() },
+            Event { title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into() },
+            Event { title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into() },
+        ];
+        let docs = vec![
+            Doc { title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },
+            Doc { title: "Kiln guide".into(), icon: i::FIRE, by: 13, body: "Load from the back. Leave a finger's width between pieces, two if you are unsure of the glaze.\n\nThe slow program takes eleven hours. Do not open the door above 200°F, no matter how curious you are.".into(), checks: vec![("Check the cone".into(), false), ("Vent open".into(), false), ("Write your name on the log".into(), false)] },
+            Doc { title: "Tool library".into(), icon: i::WRENCH, by: 4, body: "Tools go out for a week at a time. Renew by posting in #ask-the-bench.\n\nIf it comes back sharp, you get to skip the queue next time.".into(), checks: vec![] },
+        ];
+        let tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false };
+        let tracks = vec![tr("Harbor, 4 AM", "Mika Sato", 412, 0, 2, 9), tr("Kettle Hymn", "Low Ceiling", 268, 12, 5, 6), tr("Snowblind Radio", "Lumi H.", 355, 9, 7, 4), tr("Paper Boats", "The Undertow Club", 301, 7, 3, 1), tr("Orchard in Reverse", "Fen & Daughters", 224, 4, 0, 8)];
+        let log = vec![(1, i::USER_MINUS, "removed **quickdeals_88** for spam".into(), "12:14 PM"), (3, i::HASH, "changed the topic of #letterpress".into(), "11:03 AM"), (0, i::CROWN, "gave **Bench lead** to Jonah Pike".into(), "Yesterday"), (1, i::PUSH_PIN, "pinned a message in #bulletin".into(), "Yesterday"), (12, i::KANBAN, "archived 6 finished cards in #winter-open-bench".into(), "Yesterday"), (0, i::SMILEY, "added the emoji **:tent:**".into(), "Monday"), (4, i::FOLDER, "created the group **Projects**".into(), "Monday")];
+        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, log, banned: vec![(14, "Repeated spam links".into())], next: b.next }
+    }
+}
+
+const fn hx(h: u32) -> Color32 { Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
+
+pub const STORE: [StoreApp; 12] = [
+    StoreApp { name: "Boards", by: "Porchlight", icon: i::KANBAN, color: hx(0x83B8EB), tag: "Cards, columns and who is doing what", cat: 1, desc: "Plan a project where you already talk about it. Drag cards between columns, assign people, set due days and tick off steps. Everyone in the channel sees changes as they happen.", stars: 4.8, homes: 18420, bot: false, scene: 5, kind: Some(AppKind::Boards), needs: &["Read member names", "Send channel messages"] },
+    StoreApp { name: "Muster", by: "Porchlight", icon: i::CALENDAR_CHECK, color: hx(0xF2808E), tag: "Sign-ups for runs, rides and rehearsals", cat: 1, desc: "Post an event with roles to fill and let people claim a place. Muster keeps a reserve list, shows what is still missing and reminds everyone an hour before.", stars: 4.7, homes: 12760, bot: false, scene: 3, kind: Some(AppKind::Muster), needs: &["Read member names", "Send reminders"] },
+    StoreApp { name: "Pages", by: "Porchlight", icon: i::BOOK_OPEN, color: hx(0xFFC145), tag: "Handbooks and shared notes", cat: 1, desc: "Short documents that live in a channel. Write together, keep checklists and link pages to one another.", stars: 4.6, homes: 15310, bot: false, scene: 0, kind: Some(AppKind::Pages), needs: &["Read member names"] },
+    StoreApp { name: "Keepside", by: "Porchlight", icon: i::TERMINAL_WINDOW, color: hx(0x92CE92), tag: "Your game server, inside a channel", cat: 2, desc: "See who is on, where they are and how the server is doing. Run commands and read the log without leaving the conversation.", stars: 4.5, homes: 7840, bot: false, scene: 7, kind: Some(AppKind::Console), needs: &["Connect to an outside server", "Read member names"] },
+    StoreApp { name: "Jukebox", by: "Slow Tides Audio", icon: i::MUSIC_NOTE, color: hx(0xBAA0F2), tag: "One queue, everybody votes", cat: 3, desc: "Add tracks, vote them up and listen together. The most wanted song plays next.", stars: 4.9, homes: 21050, bot: false, scene: 9, kind: Some(AppKind::Jukebox), needs: &["Play audio in voice channels"] },
+    StoreApp { name: "Ferry", by: "Dockside Tools", icon: i::ROBOT, color: hx(0x83B8EB), tag: "Carries updates between channels", cat: 1, desc: "A quiet helper that posts reminders, poll results and schedule changes where they need to go. Set it up with a few slash commands.", stars: 4.4, homes: 9120, bot: true, scene: 1, kind: None, needs: &["Read messages", "Send channel messages"] },
+    StoreApp { name: "Gatehouse", by: "Porchlight", icon: i::SHIELD_CHECK, color: hx(0xFFC145), tag: "Greets newcomers, slows down raids", cat: 4, desc: "Ask new members a question, hold suspicious joins for review and slow the door when too many people arrive at once.", stars: 4.7, homes: 11200, bot: true, scene: 2, kind: None, needs: &["Hold new members", "Remove messages"] },
+    StoreApp { name: "Tidy", by: "Broom Cupboard", icon: i::PROHIBIT, color: hx(0xF2808E), tag: "Clears spam before you see it", cat: 4, desc: "Removes repeated links and obvious spam, then leaves a short note in the activity log.", stars: 4.2, homes: 6480, bot: true, scene: 6, kind: None, needs: &["Read messages", "Remove messages"] },
+    StoreApp { name: "Dice Tray", by: "Oddment Games", icon: i::DICE_FIVE, color: hx(0xF2808E), tag: "Roll together, argue later", cat: 2, desc: "A shared tray with dice for every table. Rolls are visible to everyone and stay in the history.", stars: 4.6, homes: 8330, bot: false, scene: 5, kind: None, needs: &["Read member names"] },
+    StoreApp { name: "Sketch Pass", by: "Oddment Games", icon: i::SCRIBBLE, color: hx(0xFFC145), tag: "Draw a bit, pass it on", cat: 5, desc: "Each person adds to a drawing after seeing only the last sliver of it. The reveal is the best part.", stars: 4.8, homes: 5920, bot: false, scene: 8, kind: None, needs: &["Read member names"] },
+    StoreApp { name: "Weathervane", by: "Dockside Tools", icon: i::CLOUD, color: hx(0x83B8EB), tag: "Frost, rain and good evenings", cat: 5, desc: "Morning forecast in the channel of your choice, with a nudge when frost is on the way.", stars: 4.3, homes: 3010, bot: true, scene: 4, kind: None, needs: &["Send channel messages"] },
+    StoreApp { name: "Stage Timer", by: "Slow Tides Audio", icon: i::HOURGLASS, color: hx(0x92CE92), tag: "Keep sets and talks on time", cat: 3, desc: "A big shared clock for voice channels with gentle warnings at five minutes and one minute.", stars: 4.1, homes: 1880, bot: false, scene: 2, kind: None, needs: &["Join voice channels"] },
+];
+
+pub const LISTINGS: [Listing; 9] = [
+    Listing { name: "Tiny Kitchens", icon: i::COFFEE, color: hx(0xD97757), scene: 8, about: "Good food from one burner and half a counter.", total: 23410, online: 1920, cat: 2 },
+    Listing { name: "Lantern & Oar", icon: i::COMPASS, color: hx(0x2F7F86), scene: 1, about: "Small boats, big weather, careful planning.", total: 4120, online: 310, cat: 5 },
+    Listing { name: "Pixel Orchard", icon: i::GAME_CONTROLLER, color: hx(0x5C8A4A), scene: 7, about: "Cozy games and the people who overthink them.", total: 58200, online: 6480, cat: 1 },
+    Listing { name: "First Chords", icon: i::MUSIC_NOTE, color: hx(0x5F4BA3), scene: 6, about: "Learn an instrument badly, then less badly.", total: 12700, online: 840, cat: 3 },
+    Listing { name: "Verb Table", icon: i::TRANSLATE, color: hx(0xC98B1D), scene: 5, about: "Daily language practice in eleven languages.", total: 31950, online: 2700, cat: 4 },
+    Listing { name: "Rooftop Astronomers", icon: i::MOON_STARS, color: hx(0x34608A), scene: 4, about: "City skies are better than you think.", total: 9400, online: 512, cat: 4 },
+    Listing { name: "Mesa Climbers", icon: i::MOUNTAINS, color: hx(0xB45D45), scene: 3, about: "Beta, belays and sunburn.", total: 7760, online: 690, cat: 5 },
+    Listing { name: "Second Shift Guild", icon: i::SWORD, color: hx(0xD9576A), scene: 2, about: "Co-op for people who log on after bedtime.", total: 16340, online: 3105, cat: 1 },
+    Listing { name: "Mend & Make", icon: i::PALETTE, color: hx(0x8A4A6B), scene: 0, about: "Visible mending, invisible patience.", total: 10280, online: 760, cat: 2 },
+];

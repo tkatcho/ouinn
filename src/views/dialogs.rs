@@ -1,0 +1,583 @@
+//! Dialogs, popovers, the profile card, toasts and the welcome screen.
+use crate::app::*;
+use crate::art;
+use crate::data::*;
+use crate::icons as i;
+use crate::kit::*;
+use crate::theme::*;
+use eframe::egui::*;
+
+const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, bool)])]); 4] = [
+    ("Friends", "A handful of people and one good voice channel", i::CAMPFIRE, 0xD97757, 0, &[("Hangout", &[("general", false), ("pictures", false)]), ("Voice", &[("Sofa", true)])]),
+    ("Game group", "Runs, clips and a place to plan them", i::GAME_CONTROLLER, 0x2F7F86, 7, &[("Camp", &[("general", false), ("clips", false), ("strategy", false)]), ("Voice", &[("Main room", true), ("Side room", true)])]),
+    ("Club or class", "Announcements, questions and shared notes", i::GRADUATION_CAP, 0x5F4BA3, 5, &[("Start here", &[("bulletin", false), ("introductions", false)]), ("Together", &[("questions", false), ("resources", false)]), ("Voice", &[("Study hall", true)])]),
+    ("From scratch", "One channel. The rest is up to you", i::HOUSE, 0x8A4A6B, 2, &[("Start", &[("general", false)])]),
+];
+
+impl App {
+    pub fn overlays(&mut self, ctx: &Context) {
+        self.profile_pop(ctx);
+        let p = pal();
+        if let Some((s, at)) = self.toast.clone() {
+            let age = (ctx.input(|i| i.time) - at) as f32;
+            if age > 2.8 { self.toast = None } else {
+                ctx.request_repaint();
+                let a = (age * 7.0).min(1.0) * ((2.8 - age) * 4.0).min(1.0);
+                let q = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("toast")));
+                let g = q.layout_no_wrap(s, font(14.5, W::S), p.main);
+                let c = pos2(ctx.content_rect().center().x, ctx.content_rect().top() + 78.0 - (1.0 - a) * 12.0);
+                let r = Rect::from_center_size(c, g.size() + vec2(34.0, 20.0));
+                q.rect_filled(r, 12.0, alpha(p.text, a));
+                q.galley_with_override_text_color(r.center() - g.size() * 0.5, g, alpha(p.main, a));
+            }
+        }
+    }
+
+    fn profile_pop(&mut self, ctx: &Context) {
+        let Some((u, at, vp)) = self.profile else { return };
+        if vp != ctx.viewport_id() { return }
+        let p = pal();
+        let scr = ctx.content_rect().shrink(10.0);
+        let pos = pos2(at.x.clamp(scr.left(), (scr.right() - 312.0).max(scr.left())), at.y.clamp(scr.top(), (scr.bottom() - 430.0).max(scr.top())));
+        let r = Area::new(Id::unique(("profile", u))).order(Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
+            Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.line)).corner_radius(16).shadow(Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(130) }).show(ui, |ui| { ui.set_width(312.0); self.profile_card(ui, u, false) });
+        });
+        let id = Id::unique("profile_age");
+        let age: u32 = ctx.data(|d| d.get_temp::<(usize, u32)>(id)).filter(|x| x.0 == u).map(|x| x.1).unwrap_or(0);
+        ctx.data_mut(|d| d.insert_temp(id, (u, age + 1)));
+        if (age > 2 && r.response.clicked_elsewhere() && !Popup::is_any_open(ctx)) || self.profile.is_none() { self.profile = None; ctx.data_mut(|d| d.insert_temp(id, (usize::MAX, 0u32))); }
+    }
+
+    pub fn profile_card(&mut self, ui: &mut Ui, u: usize, wide: bool) {
+        let p = pal();
+        let us = self.user(u).clone();
+        let w = ui.available_width();
+        let top = if wide { CornerRadius::ZERO } else { CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 } };
+        let (r, _) = ui.allocate_exact_size(vec2(w, 158.0), Sense::hover());
+        let b = Rect::from_min_size(r.min, vec2(w, 112.0));
+        art::paint_scene(ui.painter(), b, us.look.banner, top);
+        let c = pos2(b.left() + 58.0, b.bottom());
+        ui.painter().circle_filled(c, 44.0, p.side);
+        avatar(ui.painter(), c, 38.0, &us, Some(p.side));
+        if u != ME {
+            at(ui, UiBuilder::new().id_salt("pc").max_rect(Rect::from_min_max(pos2(r.left() + 110.0, b.bottom() + 8.0), r.right_bottom() - vec2(10.0, 0.0))).layout(Layout::right_to_left(Align::Min)), |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if icon_btn_ex(ui, i::PHONE, 34.0, "Call", false, None).clicked() { self.dm_with(u); let v = self.view(); self.join(ui.ctx(), v) }
+                if icon_btn_ex(ui, i::CHAT_CIRCLE, 34.0, "Message", false, None).clicked() { self.dm_with(u) }
+                let fr = self.d.friends.contains(&u);
+                if !fr && us.pronouns != "bot" && icon_btn_ex(ui, i::USER_PLUS, 34.0, "Add friend", false, None).clicked() { if !self.d.outgoing.contains(&u) { self.d.outgoing.push(u) } self.say(ui.ctx(), "Request sent") }
+            });
+        }
+        Frame::new().inner_margin(Margin { left: 18, right: 18, top: 2, bottom: 18 }).show(ui, |ui| {
+            ui.set_width(w - 36.0);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let (r, _) = ui.allocate_exact_size(vec2(w - 36.0, 28.0), Sense::hover());
+            let nw = fancy(ui.painter(), r.left_center(), &us.name, 21.0, &us.look, p.text, w - 80.0);
+            if us.plus { plus_badge(ui.painter(), r.left_center() + vec2(nw + 17.0, 0.0), 20.0) }
+            label(ui, if us.pronouns.is_empty() { format!("@{}", us.handle) } else { format!("@{}, {}", us.handle, us.pronouns) }, 14.0, W::R, p.sub);
+            if !us.activity.is_empty() && self.prefs.activity { ui.horizontal(|ui| { ui.label(icf(if us.activity.starts_with("Play") { i::GAME_CONTROLLER } else if us.activity.starts_with("Listen") { i::MUSIC_NOTE } else { i::LIGHTNING }, 17.0, p.leaf)); ui.add(Label::new(t(&us.activity, 14.0, W::M, p.text)).truncate()) }); }
+            if !us.bio.is_empty() { ui.add_space(3.0); ui.add(Label::new(t(&us.bio, 14.5, W::R, p.text)).wrap()); }
+            let roles: Vec<(String, Color32)> = Self::comm_of(self.view()).map(|c| self.d.comms[c].roles.iter().filter(|r| r.members.contains(&u) && r.name != "Everyone").map(|r| (r.name.clone(), r.color)).collect()).unwrap_or_default();
+            if !roles.is_empty() { ui.add_space(3.0); ui.horizontal_wrapped(|ui| for (n, c) in roles { pill(ui, &n, if p.dark { mix(c, Color32::WHITE, 0.2) } else { mix(c, Color32::BLACK, 0.55) }, alpha(c, 0.2)); }); }
+            if u != ME {
+                let shared: Vec<usize> = (0..self.d.comms.len()).filter(|c| self.d.comms[*c].members.contains(&u)).collect();
+                if !shared.is_empty() {
+                    ui.add_space(5.0);
+                    label(ui, "You're both in", 13.0, W::S, p.sub);
+                    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 6.0; for c in shared { let cm = &self.d.comms[c]; let (r, resp) = ui.allocate_exact_size(vec2(30.0, 34.0), Sense::click()); ui.painter().rect_filled(r, art::arch(30.0), cm.color); ui.painter().text(r.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, cm.icon, ico_fill(16.0), ink_on(cm.color)); let n = cm.name.clone(); if resp.on_hover_text(n).on_hover_cursor(CursorIcon::PointingHand).clicked() { self.profile = None; self.go_comm(c) } } });
+                }
+                if !wide && us.pronouns != "bot" {
+                    ui.add_space(8.0);
+                    let r = field(ui, "quick", self.s("quick"), &format!("Say something to {}", us.name.split(' ').next().unwrap()), None, w - 36.0);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.s("quick").trim().is_empty() { let s = std::mem::take(self.s("quick")); self.dm_with(u); let v = self.view(); self.post(v, s, vec![], None) }
+                }
+            } else if !wide && self.page == Page::App { ui.add_space(6.0); if btn_ex(ui, Kind::Soft, Some(i::PALETTE), "Edit profile", w - 36.0, 36.0, true).clicked() { self.profile = None; *self.i("set") = 1; self.page = Page::Settings } }
+        });
+    }
+
+    pub fn inbox_button(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let n = self.d.notices.iter().filter(|n| !n.read).count() as u32;
+        let b = icon_btn(ui, i::BELL, "Inbox");
+        if n > 0 { count_badge(ui.painter(), b.rect.right_top() + vec2(-7.0, 8.0), n, p.rail) }
+        Popup::menu(&b).width(390.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(390.0);
+            ui.horizontal(|ui| { ui.add_space(8.0); label(ui, "Inbox", 19.0, W::D, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| if n > 0 && btn_s(ui, Kind::Ghost, None, "Mark all as read").clicked() { for n in &mut self.d.notices { n.read = true } }) });
+            ui.add_space(4.0);
+            let mut go = None;
+            for k in 0..self.d.notices.len() {
+                let x = &self.d.notices[k];
+                let (r, resp) = row(ui, 60.0, false, &x.title);
+                art::paint_avatar(ui.painter(), r.left_center() + vec2(28.0, 0.0), 17.0, self.user(x.who).seed, 0, false);
+                let c = r.left_center() + vec2(41.0, 12.0);
+                ui.painter().circle_filled(c, 10.0, if resp.hovered() { p.hover } else { p.raised });
+                ui.painter().text(c, Align2::CENTER_CENTER, x.icon, ico_fill(13.0), p.accent_text());
+                text_l(ui.painter(), r.left_center() + vec2(62.0, -10.0), &x.title, font(14.0, if x.read { W::M } else { W::B }), if x.read { p.sub } else { p.text }, r.width() - 84.0);
+                text_l(ui.painter(), r.left_center() + vec2(62.0, 11.0), &format!("{}, {}", x.at, x.body), font(13.0, W::R), p.sub, r.width() - 84.0);
+                if !x.read { ui.painter().circle_filled(r.right_center() - vec2(10.0, 0.0), 4.0, p.accent); }
+                if resp.clicked() { go = Some(k) }
+            }
+            if let Some(k) = go { self.d.notices[k].read = true; if let Some((c, ch)) = self.d.notices[k].go { self.go(View::Chan(c, ch)) } else { let w = self.d.notices[k].who; self.dm_with(w) } ui.close() }
+        });
+    }
+
+    pub fn act(&mut self, ctx: &Context, a: Act) {
+        match a {
+            Act::DeleteMsg(v, id) => self.msgs_mut(v).retain(|m| m.id != id),
+            Act::Kick(c, u) | Act::Ban(c, u) => {
+                let cm = &mut self.d.comms[c];
+                cm.members.retain(|x| *x != u);
+                for r in &mut cm.roles { r.members.retain(|x| *x != u) }
+                for ch in cm.groups.iter_mut().flat_map(|g| &mut g.chans) { ch.voice.retain(|x| *x != u) }
+                let n = self.user(u).name.clone();
+                let ban = matches!(a, Act::Ban(..));
+                if ban { self.d.banned.push((u, "Banned by a keeper".into())) }
+                self.d.log.insert(0, (ME, if ban { i::GAVEL } else { i::BOOT }, format!("{} **{n}**", if ban { "banned" } else { "removed" }), "Now"));
+                self.say(ctx, format!("{n} was {}", if ban { "banned" } else { "removed" }));
+            }
+            Act::DeleteRole(c, k) => { self.d.comms[c].roles.remove(k); *self.i("role") = 0 }
+            Act::DeleteChan(c, id) => {
+                for g in &mut self.d.comms[c].groups { g.chans.retain(|x| x.id != id) }
+                self.tabs.retain(|v| *v != View::Chan(c, id));
+                if self.tabs.is_empty() { self.tabs.push(View::Blank) }
+                self.cur = self.cur.min(self.tabs.len() - 1);
+                self.last_chan.remove(&c);
+                if self.call.as_ref().is_some_and(|k| k.at == View::Chan(c, id)) { self.leave_call() }
+                self.back.clear(); self.fwd.clear();
+                self.say(ctx, "Channel deleted");
+            }
+            Act::SignOut => { self.leave_call(); self.page = Page::Welcome }
+        }
+    }
+
+    pub fn modals(&mut self, ctx: &Context) {
+        let p = pal();
+        let m = self.modal.clone();
+        let close = match &m {
+            Modal_::None => return,
+            Modal_::Switcher => self.switcher(ctx),
+            Modal_::Create => self.create(ctx),
+            Modal_::Confirm(title, body, a) => {
+                let (danger, word) = match a { Act::SignOut => (false, "Sign out"), Act::Ban(..) => (true, "Ban"), Act::Kick(..) => (true, "Remove"), _ => (true, "Delete") };
+                modal(ctx, "confirm", 400.0, title, body, |ui| {
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let go = btn(ui, if danger { Kind::Danger } else { Kind::Primary }, None, word).clicked();
+                        if go { self.act(ctx, *a) }
+                        go | btn(ui, Kind::Ghost, None, "Cancel").clicked()
+                    }).inner
+                })
+            }
+            Modal_::Invite(c) => {
+                let name = self.d.comms[*c].name.clone();
+                modal(ctx, "invite", 460.0, "Invite people", &format!("Anyone with the link can join {name}."), |ui| {
+                    let hide = self.prefs.streamer && self.prefs.stream_hide[1];
+                    let mut link = if hide { "Hidden while streaming".to_owned() } else { format!("porchlight.example/{}", name.to_lowercase().replace(' ', "-")) };
+                    let real = link.clone();
+                    ui.horizontal(|ui| { field(ui, "inv", &mut link, "", Some(i::LINK), 340.0); if btn_ex(ui, Kind::Primary, None, "Copy", 104.0, 36.0, true).clicked() { ui.ctx().copy_text(real); self.say(ui.ctx(), "Link copied") } });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| { label(ui, "Works for", 14.0, W::M, p.sub); let mut k = self.n.get("exp").copied().unwrap_or(2); seg(ui, "exp", &mut k, &["1 hour", "1 day", "7 days", "Always"]); self.n.insert("exp", k); });
+                    ui.add_space(10.0);
+                    label(ui, "Or send it to a friend", 14.0, W::S, p.sub);
+                    ScrollArea::vertical().max_height(236.0).show(ui, |ui| for u in self.d.friends.clone() {
+                        if self.d.comms[*c].members.contains(&u) && self.d.comms[*c].total > 1000 { continue }
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+                        art::paint_avatar(ui.painter(), r.left_center() + vec2(18.0, 0.0), 15.0, self.user(u).seed, 0, false);
+                        text_l(ui.painter(), r.left_center() + vec2(44.0, 0.0), &self.user(u).name, font(15.0, W::M), p.text, 240.0);
+                        let key = Id::unique(("sent", c, u));
+                        let sent = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+                        at(ui, UiBuilder::new().id_salt(u).max_rect(Rect::from_min_max(pos2(r.right() - 90.0, r.top() + 8.0), r.max)), |ui| if btn_ex(ui, if sent { Kind::Ghost } else { Kind::Soft }, None, if sent { "Sent" } else { "Send" }, 76.0, 29.0, !sent).clicked() { ui.data_mut(|d| d.insert_temp(key, true)); let k = self.d.dms.iter().position(|d| d.with == [u]).unwrap_or_else(|| { self.d.dms.push(Dm { with: vec![u], title: None, msgs: vec![], unread: 0 }); self.d.dms.len() - 1 }); self.post(View::Dm(k), String::new(), vec![Att::Invite(*c)], None) });
+                    });
+                    if self.d.friends.iter().all(|u| self.d.comms[*c].members.contains(u)) { label(ui, "All your friends are already here.", 14.0, W::R, p.sub); }
+                    false
+                })
+            }
+            Modal_::NewChannel(c) => {
+                let groups: Vec<String> = self.d.comms[*c].groups.iter().map(|g| g.name.clone()).collect();
+                modal(ctx, "newch", 480.0, "Add a channel", "", |ui| {
+                    let mut k = *self.i("newch");
+                    let kinds: [(&str, &str, &str, ChanKind); 7] = [(i::HASH, "Text", "Messages, pictures and files", ChanKind::Text), (i::SPEAKER_HIGH, "Voice", "Talk, video and screen sharing", ChanKind::Voice), (i::KANBAN, "Boards", "Cards and columns", ChanKind::App(AppKind::Boards)), (i::CALENDAR_CHECK, "Muster", "Events with sign-ups", ChanKind::App(AppKind::Muster)), (i::BOOK_OPEN, "Pages", "Shared notes", ChanKind::App(AppKind::Pages)), (i::MUSIC_NOTE, "Jukebox", "A shared music queue", ChanKind::App(AppKind::Jukebox)), (i::TERMINAL_WINDOW, "Keepside", "Your game server", ChanKind::App(AppKind::Console))];
+                    for l in kinds.chunks(2).enumerate() { ui.horizontal(|ui| for (j, (icon, n, d, _)) in l.1.iter().enumerate() {
+                        let id = l.0 * 2 + j;
+                        let (r, resp) = ui.allocate_exact_size(vec2(236.0, 56.0), Sense::click());
+                        let resp = named(resp, Role::RadioButton, n).on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(r, 11.0, if k == id || resp.hovered() { p.active } else { p.raised });
+                        if k == id { ui.painter().rect_stroke(r, 11.0, Stroke::new(2.0, p.accent), StrokeKind::Inside); }
+                        ui.painter().text(r.left_center() + vec2(25.0, 0.0), Align2::CENTER_CENTER, *icon, ico_fill(22.0), p.accent_text());
+                        text_l(ui.painter(), r.left_center() + vec2(48.0, -9.0), n, font(14.5, W::S), p.text, 180.0);
+                        text_l(ui.painter(), r.left_center() + vec2(48.0, 10.0), d, font(12.5, W::R), p.sub, 180.0);
+                        if resp.clicked() { k = id }
+                    }); }
+                    *self.i("newch") = k;
+                    ui.add_space(6.0);
+                    label(ui, "Name", 13.5, W::S, p.sub);
+                    field(ui, "ncn", self.s("ncn"), if k == 1 { "Sofa" } else { "new-ideas" }, Some(kinds[k].0), 480.0);
+                    let mut g = (*self.i("newch_group")).min(groups.len().saturating_sub(1));
+                    ui.horizontal(|ui| { label(ui, "In", 14.0, W::M, p.sub); ComboBox::from_id_salt("grp").selected_text(groups.get(g).cloned().unwrap_or_default()).show_ui(ui, |ui| for (n, x) in groups.iter().enumerate() { ui.selectable_value(&mut g, n, x); }) });
+                    *self.i("newch_group") = g;
+                    opt_line(ui, "Keepers only", |ui| { let mut on = self.n.get("nclock").copied().unwrap_or(0) == 1; toggle(ui, &mut on, "Keepers only"); self.n.insert("nclock", on as usize); });
+                    let ok = !self.s("ncn").trim().is_empty();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add channel", 0.0, 38.0, ok).clicked() {
+                        let mut n = std::mem::take(self.s("ncn")).trim().to_owned();
+                        if k != 1 { n = n.to_lowercase().replace(' ', "-") }
+                        self.d.next += 1;
+                        let id = self.d.next;
+                        let locked = self.n.get("nclock").copied().unwrap_or(0) == 1;
+                        if self.d.comms[*c].groups.is_empty() { self.d.comms[*c].groups.push(Group { name: "Channels".into(), open: true, chans: vec![] }) }
+                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: if locked { i::LOCK_SIMPLE } else { kinds[k].0 }, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, locked, muted: false, msgs: vec![], voice: vec![] });
+                        self.go(View::Chan(*c, id));
+                        true
+                    } else { false }).inner
+                })
+            }
+            Modal_::Media(a) => {
+                let scr = ctx.content_rect();
+                let w = (scr.width() - 120.0).min((scr.height() - 190.0) * 16.0 / 9.0).min(1180.0);
+                let r = Modal::new(Id::unique("media")).backdrop_color(Color32::from_black_alpha(215)).frame(Frame::NONE).show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0), Sense::hover());
+                    art::paint_scene(ui.painter(), r, a.scene, 14);
+                    let mut close = false;
+                    if a.video {
+                        let mut st: (bool, f32) = ui.data(|d| d.get_temp(Id::unique("vid"))).unwrap_or((true, 0.0));
+                        if st.0 { st.1 = (st.1 + ui.input(|i| i.stable_dt).min(0.1) / 32.0).fract(); ui.ctx().request_repaint() }
+                        let bar = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 58.0), r.max - vec2(14.0, 14.0));
+                        ui.painter().rect_filled(bar, 12.0, Color32::from_black_alpha(175));
+                        let b = named(ui.interact(Rect::from_min_size(bar.min, Vec2::splat(44.0)), Id::unique("vp"), Sense::click()), Role::Button, "Play or pause").on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().text(bar.left_center() + vec2(23.0, 0.0), Align2::CENTER_CENTER, if st.0 { i::PAUSE } else { i::PLAY }, ico_fill(20.0), Color32::WHITE);
+                        if b.clicked() { st.0 = !st.0 }
+                        let tr = Rect::from_min_max(pos2(bar.left() + 50.0, bar.center().y - 3.0), pos2(bar.right() - 64.0, bar.center().y + 3.0));
+                        let s = ui.interact(tr.expand2(vec2(0.0, 10.0)), Id::unique("vs"), Sense::click_and_drag());
+                        if let Some(q) = s.interact_pointer_pos() { st.1 = ((q.x - tr.left()) / tr.width()).clamp(0.0, 0.999) }
+                        ui.painter().rect_filled(tr, 3.0, Color32::from_white_alpha(60));
+                        ui.painter().rect_filled(tr.with_max_x(tr.left() + tr.width() * st.1), 3.0, p.accent);
+                        ui.painter().circle_filled(pos2(tr.left() + tr.width() * st.1, tr.center().y), 7.0, p.accent);
+                        ui.painter().text(bar.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, format!("0:{:02}", (st.1 * 32.0) as u32), font(13.0, W::S), Color32::WHITE);
+                        ui.data_mut(|d| d.insert_temp(Id::unique("vid"), st));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| { label(ui, &a.caption, 15.0, W::M, Color32::from_gray(230)); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if icon_btn_ex(ui, i::X, 36.0, "Close", false, Some(Color32::WHITE)).clicked() { close = true } if icon_btn_ex(ui, i::DOWNLOAD_SIMPLE, 36.0, "Download", false, Some(Color32::WHITE)).clicked() { self.say(ui.ctx(), "Saved to Downloads, in spirit") } }) });
+                    close
+                });
+                r.inner || r.should_close()
+            }
+            Modal_::Install(k) => {
+                let a = &STORE[*k];
+                modal(ctx, "install", 440.0, &format!("Add {}", a.name), "Pick a community you help run.", |ui| {
+                    let mut sel = (*self.i("inst")).min(self.d.comms.len() - 1);
+                    for c in 0..self.d.comms.len() {
+                        let has = self.installed.contains(&(c, *k));
+                        let cm = &self.d.comms[c];
+                        let (r, resp) = row(ui, 50.0, sel == c, &cm.name);
+                        let tl = Rect::from_center_size(r.left_center() + vec2(26.0, 0.0), vec2(32.0, 36.0));
+                        ui.painter().rect_filled(tl, art::arch(32.0), cm.color);
+                        ui.painter().text(tl.center(), Align2::CENTER_CENTER, cm.icon, ico_fill(16.0), ink_on(cm.color));
+                        text_l(ui.painter(), r.left_center() + vec2(54.0, 0.0), &cm.name, font(15.0, W::S), p.text, 230.0);
+                        if has { ui.painter().text(r.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, "Already added", font(13.0, W::R), p.faint); }
+                        if resp.clicked() { sel = c }
+                    }
+                    *self.i("inst") = sel;
+                    ui.add_space(8.0);
+                    label(ui, format!("{} will be able to", a.name), 14.0, W::S, p.sub);
+                    for n in a.needs { ui.horizontal(|ui| { ui.label(icf(i::CHECK_CIRCLE, 17.0, p.leaf)); label(ui, *n, 14.5, W::R, p.text) }); }
+                    ui.add_space(6.0);
+                    let has = self.installed.contains(&(sel, *k));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add", 90.0, 38.0, !has).clicked() {
+                        self.installed.insert((sel, *k));
+                        self.say(ui.ctx(), format!("{} is ready", a.name));
+                        if let Some(kind) = a.kind {
+                            self.d.next += 1;
+                            let id = self.d.next;
+                            if self.d.comms[sel].groups.is_empty() { self.d.comms[sel].groups.push(Group { name: "Apps".into(), open: true, chans: vec![] }) }
+                            self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, locked: false, muted: false, msgs: vec![], voice: vec![] });
+                            self.go(View::Chan(sel, id));
+                        }
+                        true
+                    } else { false }).inner
+                })
+            }
+            Modal_::Lumens(c) => {
+                let c = *c;
+                let (name, n, lv) = { let cm = &self.d.comms[c]; (cm.name.clone(), cm.lumens, cm.level()) };
+                modal(ctx, "lumens", 520.0, &format!("Light up {name}"), "Lumens raise the level for everyone inside.", |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(520.0, 74.0), Sense::hover());
+                    let x = |v: f32| r.left() + 12.0 + (r.width() - 44.0) * (v / 14.0).min(1.0);
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(x(0.0), r.top() + 20.0), pos2(x(14.0), r.top() + 30.0)), 5.0, p.active);
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(x(0.0), r.top() + 20.0), pos2(x(n as f32), r.top() + 30.0)), 5.0, p.accent);
+                    for (k, v) in [(1, 2.0), (2, 7.0), (3, 14.0)] { let q = pos2(x(v), r.top() + 25.0); ui.painter().circle_filled(q, 14.0, if lv >= k { p.accent } else { p.active }); ui.painter().text(q, Align2::CENTER_CENTER, i::LIGHTBULB, ico_fill(16.0), if lv >= k { p.accent_ink } else { p.faint }); ui.painter().text(q + vec2(0.0, 30.0), Align2::CENTER_CENTER, format!("Level {k}"), font(13.0, W::S), if lv >= k { p.text } else { p.sub }); }
+                    for (k, items) in [(1usize, ["Add apps to channels", "Upload files up to 100 MB"]), (2, ["A picture behind your invite page", "Clearer voice at 256 kbps"]), (3, ["Screen shares at 1080p for all", "Upload files up to 500 MB"])] {
+                        Frame::new().fill(if lv >= k { alpha(p.accent, 0.10) } else { p.raised }).corner_radius(11).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| { ui.set_width(492.0); ui.horizontal(|ui| { ui.label(if lv >= k { icf(i::CHECK_CIRCLE, 20.0, p.leaf) } else { ic(i::LOCK_SIMPLE, 20.0, p.faint) }); ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 1.0; for s in items { label(ui, s, 14.5, W::R, if lv >= k { p.text } else { p.sub }); } }) }) });
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        label(ui, format!("{n} lumens here. You have {}.", self.my_lumens), 14.5, W::M, p.sub);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| if self.my_lumens > 0 {
+                            if btn(ui, Kind::Primary, Some(i::LIGHTBULB), "Give a lumen").clicked() { self.my_lumens -= 1; self.d.comms[c].lumens += 1; self.say(ui.ctx(), format!("{name} is a little brighter")) }
+                        } else if btn(ui, Kind::Soft, None, "Get more").clicked() { self.my_lumens += 1; self.say(ui.ctx(), "Buying needs a store, so here is one for the demo") });
+                    });
+                    false
+                })
+            }
+            Modal_::ShareScreen => modal(ctx, "share", 640.0, "Share your screen", "", |ui| {
+                let mut tab = *self.i("sh");
+                seg(ui, "sh", &mut tab, &["Games", "Windows", "Displays"]);
+                *self.i("sh") = tab;
+                ui.add_space(8.0);
+                let opts: &[(&str, u8)] = match tab { 0 => &[("Saltmarsh Keep", 7)], 1 => &[("Poster draft", 5), ("Photo library", 4), ("Street plan", 8), ("Browser", 2)], _ => &[("Display 1", 0), ("Display 2", 9)] };
+                let mut pick = None;
+                for l in opts.chunks(2) { ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 14.0; for (n, s) in l {
+                    let (r, resp) = ui.allocate_exact_size(vec2(313.0, 206.0), Sense::click());
+                    let resp = named(resp, Role::Button, n).on_hover_cursor(CursorIcon::PointingHand);
+                    let b = Rect::from_min_size(r.min, vec2(313.0, 176.0));
+                    art::paint_scene(ui.painter(), b, *s, 12);
+                    if resp.hovered() { ui.painter().rect_stroke(b, 12.0, Stroke::new(3.0, p.accent), StrokeKind::Outside); }
+                    text_l(ui.painter(), r.left_bottom() + vec2(4.0, -13.0), n, font(14.5, W::S), p.text, 280.0);
+                    if resp.clicked() { pick = Some(*s) }
+                } }); }
+                if tab == 0 { label(ui, "Games are captured directly, so there is less delay.", 14.0, W::R, p.sub); }
+                if let Some(s) = pick && let Some(c) = &mut self.call { c.sharing = Some(s); c.watching = Some(ME); c.strokes.clear() }
+                pick.is_some()
+            }),
+            Modal_::NewCard(col) => {
+                let col = *col;
+                modal(ctx, "card", 420.0, "New card", "", |ui| {
+                    field(ui, "nc", self.s("nc"), "What needs doing?", None, 420.0);
+                    let mut tag = *self.i("nctag");
+                    ui.add_space(4.0);
+                    let names: Vec<&str> = TAGS.iter().map(|t| t.0).collect();
+                    seg(ui, "nct", &mut tag, &names);
+                    *self.i("nctag") = tag;
+                    ui.add_space(8.0);
+                    let ok = !self.s("nc").trim().is_empty();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); self.d.cards.push(BoardCard { title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } go }).inner
+                })
+            }
+            Modal_::NewEvent => modal(ctx, "event", 440.0, "New event", "", |ui| {
+                label(ui, "What", 13.5, W::S, p.sub);
+                field(ui, "ne", self.s("ne"), "Name it", None, 440.0);
+                label(ui, "Which day", 13.5, W::S, p.sub);
+                let mut d = self.n.get("ned").copied().unwrap_or(5);
+                seg(ui, "ned", &mut d, &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+                self.n.insert("ned", d);
+                label(ui, "When", 13.5, W::S, p.sub);
+                field(ui, "net", self.s("net"), "7:00 PM", Some(i::CLOCK), 200.0);
+                label(ui, "Anything people should know", 13.5, W::S, p.sub);
+                area_field(ui, "nen", self.s("nen"), "Bring a lamp", 2, 440.0);
+                ui.add_space(6.0);
+                let ok = !self.s("ne").trim().is_empty();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Create event", 0.0, 38.0, ok).clicked() {
+                    let (title, time, note) = (std::mem::take(self.s("ne")), std::mem::take(self.s("net")), std::mem::take(self.s("nen")));
+                    self.d.events.push(crate::data::Event { title, day: d, time: if time.is_empty() { "7:00 PM".into() } else { time }, slots: [("Shield", i::SHIELD, 2), ("Mender", i::FIRST_AID, 2), ("Blade", i::SWORD, 4), ("Scout", i::COMPASS, 2)], signed: vec![], note });
+                    let k = self.d.events.len() - 1;
+                    *self.i("event") = k;
+                    self.say(ui.ctx(), "Event created");
+                    true
+                } else { false }).inner
+            }),
+            Modal_::NewDm => modal(ctx, "newdm", 420.0, "New message", "Pick one person, or several for a group.", |ui| {
+                field(ui, "ndm", self.s("ndm"), "Search friends", Some(i::MAGNIFYING_GLASS), 420.0);
+                let q = self.s("ndm").to_lowercase();
+                let key = Id::unique("dmpick");
+                let mut sel: Vec<usize> = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+                ScrollArea::vertical().max_height(270.0).min_scrolled_height(270.0).show(ui, |ui| for u in self.d.friends.clone() {
+                    if !self.user(u).name.to_lowercase().contains(&q) { continue }
+                    let on = sel.contains(&u);
+                    let (r, resp) = row(ui, 46.0, on, &self.user(u).name.clone());
+                    art::paint_avatar(ui.painter(), r.left_center() + vec2(24.0, 0.0), 15.0, self.user(u).seed, 0, false);
+                    text_l(ui.painter(), r.left_center() + vec2(50.0, 0.0), &self.user(u).name, font(15.0, W::M), p.text, 240.0);
+                    ui.painter().text(r.right_center() - vec2(20.0, 0.0), Align2::CENTER_CENTER, if on { i::CHECK_CIRCLE } else { i::CIRCLE }, if on { ico_fill(20.0) } else { ico(20.0) }, if on { p.accent_text() } else { p.faint });
+                    if resp.clicked() { if on { sel.retain(|x| *x != u) } else { sel.push(u) } }
+                });
+                ui.add_space(6.0);
+                let go = ui.with_layout(Layout::right_to_left(Align::Center), |ui| btn_ex(ui, Kind::Primary, None, if sel.len() > 1 { "Start group" } else { "Open chat" }, 0.0, 38.0, !sel.is_empty()).clicked()).inner;
+                if go { let s = std::mem::take(&mut sel); if s.len() == 1 { self.dm_with(s[0]) } else { self.d.dms.insert(0, Dm { with: s, title: None, msgs: vec![], unread: 0 }); self.tabs = self.tabs.iter().map(|v| if let View::Dm(k) = v { View::Dm(k + 1) } else { *v }).collect(); self.go(View::Dm(0)) } }
+                ui.data_mut(|d| d.insert_temp(key, sel));
+                go
+            }),
+            Modal_::Leave(c) => {
+                let c = *c;
+                let name = self.d.comms[c].name.clone();
+                modal(ctx, "leave", 400.0, &format!("Leave {name}?"), "You'll need a new invite to come back.", |ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let go = btn(ui, Kind::Danger, None, "Leave").clicked();
+                    if go {
+                        self.leave_call();
+                        self.d.comms.remove(c);
+                        let fix = |v: &View| match *v { View::Chan(x, _) | View::Mod(x) if x == c => None, View::Chan(x, ch) if x > c => Some(View::Chan(x - 1, ch)), View::Mod(x) if x > c => Some(View::Mod(x - 1)), v => Some(v) };
+                        self.tabs = self.tabs.iter().filter_map(fix).collect();
+                        self.popped.retain_mut(|x| if let Some(v) = fix(&x.1) { x.1 = v; true } else { false });
+                        if self.tabs.is_empty() { self.tabs.push(View::Friends) }
+                        self.cur = self.cur.min(self.tabs.len() - 1);
+                        self.back.clear(); self.fwd.clear(); self.last_chan.clear();
+                        self.installed = self.installed.iter().filter(|x| x.0 != c).map(|x| (if x.0 > c { x.0 - 1 } else { x.0 }, x.1)).collect();
+                        for n in &mut self.d.notices { n.go = n.go.and_then(|(x, h)| if x == c { None } else { Some((if x > c { x - 1 } else { x }, h)) }) }
+                        self.page = Page::App;
+                    }
+                    go | btn(ui, Kind::Ghost, None, "Stay").clicked()
+                }).inner)
+            }
+        };
+        if close && self.modal == m { self.modal = Modal_::None }
+    }
+
+    fn switcher(&mut self, ctx: &Context) -> bool {
+        let p = pal();
+        let scr = ctx.content_rect();
+        let mut done = false;
+        let r = Modal::new(Id::unique("switch")).area(Area::new(Id::unique("switch_a")).kind(UiKind::Modal).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, scr.height() * 0.13))).backdrop_color(Color32::from_black_alpha(130)).frame(Frame::new().fill(p.main).stroke(Stroke::new(1.0, p.line)).corner_radius(16).inner_margin(Margin::same(12))).show(ctx, |ui| {
+            ui.set_width(560.0);
+            let mut q = std::mem::take(self.s("switch"));
+            let r = field(ui, "switch", &mut q, "Search or jump to", Some(i::MAGNIFYING_GLASS), 560.0);
+            if !r.has_focus() { r.request_focus() }
+            let hits = self.places(&q);
+            let n = hits.len().min(8);
+            let mut sel = *self.i("sw");
+            if r.changed() { sel = 0 }
+            let (d, u, e) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Enter)));
+            if n > 0 { if d { sel = (sel + 1) % n } if u { sel = (sel + n - 1) % n } sel = sel.min(n - 1) }
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut go = if e { hits.get(sel).map(|h| h.0) } else { None };
+            for (k, (v, a, b)) in hits.iter().take(8).enumerate() { if self.place_row(ui, *v, a, b, k == sel).clicked() { go = Some(*v) } }
+            if q.len() > 1 {
+                let ql = q.to_lowercase();
+                let mut found = vec![];
+                for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans) { for m in ch.msgs.iter().filter(|m| m.text.to_lowercase().contains(&ql)) { found.push((View::Chan(c, ch.id), m.id, self.user(m.by).seed, m.text.replace('*', ""), ch.name.clone())) } } }
+                if !found.is_empty() { ui.horizontal(|ui| { ui.set_height(28.0); ui.add_space(8.0); label(ui, "Messages", 13.0, W::S, p.sub) }); }
+                for (v, id, seed, text, ch) in found.into_iter().take(4) {
+                    let (r, resp) = row(ui, 42.0, false, &text);
+                    art::paint_avatar(ui.painter(), r.left_center() + vec2(24.0, 0.0), 12.0, seed, 0, false);
+                    text_l(ui.painter(), r.left_center() + vec2(48.0, 0.0), &text, font(14.0, W::R), p.text, r.width() - 200.0);
+                    let g = line(ui.painter(), &format!("#{ch}"), font(13.0, W::R), p.sub, 130.0);
+                    ui.painter().galley(pos2(r.right() - 14.0 - g.size().x, r.center().y - g.size().y * 0.5), g, p.sub);
+                    if resp.clicked() { go = Some(v); self.flash = Some((id, ui.input(|i| i.time) + 0.03)) }
+                }
+            }
+            if n == 0 { empty(ui, i::MAGNIFYING_GLASS, "Nothing by that name", "Try part of a channel, a person or a community.") }
+            *self.i("sw") = sel;
+            *self.s("switch") = q;
+            if let Some(v) = go { self.go(v); done = true }
+        });
+        done || r.should_close()
+    }
+
+    fn create(&mut self, ctx: &Context) -> bool {
+        let p = pal();
+        let step = *self.i("create");
+        let (title, sub) = match step { 0 => ("Start a community", "You can change everything later."), 1 => ("Bring a server with you", "Paste a server template link. Channels, categories and roles come along. Messages and members do not."), _ => ("Give it a name", "") };
+        modal(ctx, "create", 500.0, title, sub, |ui| match step {
+            0 => {
+                for (k, s) in STARTERS.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(500.0, 66.0), Sense::click());
+                    let resp = named(resp, Role::Button, s.0).on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(r, 13.0, if resp.hovered() { p.active } else { p.raised });
+                    let t0 = Rect::from_center_size(r.left_center() + vec2(36.0, 0.0), vec2(40.0, 45.0));
+                    ui.painter().rect_filled(t0, art::arch(40.0), hex(s.3));
+                    ui.painter().text(t0.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, s.2, ico_fill(21.0), Color32::WHITE);
+                    text_l(ui.painter(), r.left_center() + vec2(70.0, -10.0), s.0, font(16.0, W::B), p.text, 380.0);
+                    text_l(ui.painter(), r.left_center() + vec2(70.0, 12.0), s.1, font(14.0, W::R), p.sub, 390.0);
+                    ui.painter().text(r.right_center() - vec2(22.0, 0.0), Align2::CENTER_CENTER, i::CARET_RIGHT, ico(16.0), p.faint);
+                    if resp.clicked() { *self.i("tmpl") = k; *self.i("create") = 2; self.s("cname").clear() }
+                }
+                ui.add_space(8.0);
+                if btn_ex(ui, Kind::Soft, Some(i::DOWNLOAD_SIMPLE), "Import from a server template", 500.0, 40.0, true).clicked() { *self.i("create") = 1; self.s("import").clear() }
+                false
+            }
+            1 => {
+                field(ui, "import", self.s("import"), "Template link", Some(i::LINK), 500.0);
+                let ok = self.s("import").trim().len() > 12 && self.s("import").contains('/');
+                ui.add_space(6.0);
+                if ok {
+                    label(ui, "What will be set up", 14.0, W::S, p.sub);
+                    Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(14)).show(ui, |ui| { ui.set_width(472.0); ui.horizontal_top(|ui| for (g, cs) in [("Information", ["rules", "news"]), ("Chat", ["general", "off-topic"]), ("Voice", ["Lounge", "Gaming"])] { ui.vertical(|ui| { ui.set_width(146.0); ui.spacing_mut().item_spacing.y = 5.0; label(ui, g, 13.5, W::S, p.sub); for c in cs { ui.horizontal(|ui| { ui.label(ic(if g == "Voice" { i::SPEAKER_HIGH } else { i::HASH }, 16.0, p.faint)); label(ui, c, 14.5, W::M, p.text) }); } }); }) });
+                    label(ui, "This is a sample layout. Reading the real template needs a server.", 13.5, W::R, p.sub);
+                } else { label(ui, "You'll find the link in your server settings, under Server Template.", 14.0, W::R, p.sub); }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| { if btn(ui, Kind::Ghost, Some(i::ARROW_LEFT), "Back").clicked() { *self.i("create") = 0 } ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Import", 100.0, 38.0, ok).clicked() { *self.i("tmpl") = 9; *self.s("cname") = "My imported server".into(); *self.i("create") = 2 }) });
+                false
+            }
+            _ => {
+                let k = *self.i("tmpl");
+                let s = STARTERS.get(k).copied().unwrap_or(("Imported", "", i::DOOR_OPEN, 0x34608A, 1, &[("Information", &[("rules", false), ("news", false)]), ("Chat", &[("general", false), ("off-topic", false)]), ("Voice", &[("Lounge", true), ("Gaming", true)])]));
+                let (r, _) = ui.allocate_exact_size(vec2(500.0, 120.0), Sense::hover());
+                art::paint_scene(ui.painter(), r, s.4, 14);
+                let t0 = Rect::from_center_size(r.center(), vec2(66.0, 74.0));
+                ui.painter().rect_filled(t0.expand(4.0), art::arch(74.0), p.main);
+                ui.painter().rect_filled(t0, art::arch(66.0), hex(s.3));
+                ui.painter().text(t0.center() + vec2(0.0, 3.0), Align2::CENTER_CENTER, s.2, ico_fill(34.0), Color32::WHITE);
+                ui.add_space(6.0);
+                field(ui, "cname", self.s("cname"), "The Sunday Table", None, 500.0);
+                ui.add_space(8.0);
+                let ok = !self.s("cname").trim().is_empty();
+                ui.horizontal(|ui| {
+                    if btn(ui, Kind::Ghost, Some(i::ARROW_LEFT), "Back").clicked() { *self.i("create") = if k == 9 { 1 } else { 0 } }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let go = btn_ex(ui, Kind::Primary, None, "Create", 100.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter));
+                        if go { let n = std::mem::take(self.s("cname")); let c = starter(n.trim(), s.2, hex(s.3), s.4, s.5, &mut self.d.next); self.d.comms.push(c); let k = self.d.comms.len() - 1; self.go_comm(k); self.modal = Modal_::Invite(k) }
+                    });
+                });
+                false
+            }
+        })
+    }
+
+    pub fn welcome(&mut self, ui: &mut Ui) {
+        let p = pal();
+        CentralPanel::no_frame().show(ui, |ui| {
+            let r = ui.max_rect();
+            art::paint_scene(ui.painter(), r, 0, 0);
+            art::animate(ui.ctx());
+            let now = if p.motion { art::now(ui.ctx()) } else { 0.0 };
+            for k in 0..26 { // fireflies
+                let f = k as f32;
+                let q = pos2(r.left() + r.width() * ((f * 0.618).fract() + 0.02 * (now * 0.35 + f).sin()), r.top() + r.height() * (0.55 + 0.4 * (f * 0.377).fract() + 0.03 * (now * 0.5 + f * 2.0).cos()));
+                let a = (0.5 + 0.5 * (now * 1.3 + f * 1.9).sin()).powi(2);
+                ui.painter().circle_filled(q, 7.0, alpha(DUSK.accent, 0.10 * a));
+                ui.painter().circle_filled(q, 2.2, alpha(DUSK.accent, 0.85 * a));
+            }
+            let wide = r.width() > 1000.0;
+            if wide {
+                let x = r.left() + r.width() * 0.07;
+                let y = r.center().y - 110.0;
+                art::paint_mark(ui.painter(), Rect::from_min_size(pos2(x, y - 92.0), vec2(60.0, 67.0)), true);
+                for (k, s) in ["Come sit", "with your people"].iter().enumerate() { ui.painter().text(pos2(x, y + 28.0 + k as f32 * 66.0), Align2::LEFT_CENTER, *s, font(62.0, W::D), Color32::WHITE); }
+                for (k, s) in ["Text, voice and shared tools in one window,", "for groups that make things, play things or just talk."].iter().enumerate() { ui.painter().text(pos2(x, y + 148.0 + k as f32 * 27.0), Align2::LEFT_CENTER, *s, font(19.0, W::M), Color32::from_rgb(255, 240, 226)); }
+            }
+            let w = 384.0;
+            let cr = Rect::from_center_size(if wide { pos2(r.right() - r.width() * 0.07 - w * 0.5, r.center().y) } else { r.center() }, vec2(w, 470.0));
+            ui.painter().add(Shadow { offset: [0, 18], blur: 60, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(cr, 22));
+            ui.painter().rect_filled(cr, 22.0, p.main);
+            at(ui, UiBuilder::new().max_rect(cr.shrink(30.0)), |ui| {
+                let iw = w - 60.0;
+                let mut mode = *self.i("auth");
+                if !wide { art::paint_mark(ui.painter(), Rect::from_min_size(ui.cursor().min, vec2(34.0, 38.0)), true); ui.add_space(46.0) }
+                label(ui, if mode == 0 { "Welcome back" } else { "Make an account" }, 28.0, W::D, p.text);
+                ui.add_space(8.0);
+                seg(ui, "auth", &mut mode, &["Sign in", "New here"]);
+                *self.i("auth") = mode;
+                ui.add_space(8.0);
+                if mode == 1 { label(ui, "What should people call you?", 13.5, W::S, p.sub); field(ui, "a_n", self.s("a_n"), "Wren", None, iw); }
+                label(ui, "Email", 13.5, W::S, p.sub);
+                field(ui, "a_e", self.s("a_e"), "you@example.com", None, iw);
+                if mode == 0 {
+                    label(ui, "Password", 13.5, W::S, p.sub);
+                    let mut pw = std::mem::take(self.s("a_p"));
+                    Frame::new().fill(if p.dark { p.rail } else { p.raised }).stroke(Stroke::new(1.0, p.line)).corner_radius(9).inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| ui.horizontal(|ui| { ui.set_height(34.0); ui.add(TextEdit::singleline(&mut pw).password(true).frame(Frame::NONE).desired_width(iw - 20.0).font(font(14.0, W::R)).text_color(p.text)) }));
+                    *self.s("a_p") = pw;
+                }
+                ui.add_space(12.0);
+                if btn_ex(ui, Kind::Primary, None, if mode == 0 { "Sign in" } else { "Come in" }, iw, 44.0, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let n = std::mem::take(self.s("a_n"));
+                    if mode == 1 && !n.trim().is_empty() { self.d.users[ME].name = n.trim().into() }
+                    self.s("a_p").clear();
+                    self.page = Page::App;
+                    self.scroll_down = true;
+                }
+                ui.add_space(8.0);
+                ui.add(Label::new(t("This is a demo of the interface. Nothing you type here is checked or sent anywhere.", 13.5, W::R, p.sub)).wrap());
+            });
+        });
+    }
+}
+
+fn opt_line(ui: &mut Ui, s: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| { ui.set_height(34.0); label(ui, s, 14.5, W::M, pal().text); ui.with_layout(Layout::right_to_left(Align::Center), add) });
+}

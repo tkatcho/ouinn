@@ -1,0 +1,84 @@
+//! Screenshot tour for checking the interface without clicking through it.
+//! Run with `PORCHLIGHT_SHOTS=some/folder cargo run` and it saves one PNG per screen.
+use crate::app::*;
+use eframe::egui::{Context, ViewportCommand, pos2, vec2};
+use std::path::PathBuf;
+
+pub struct Shots { dir: PathBuf, k: usize, wait: u32, only: Option<String> }
+
+type Setup = fn(&mut App, &Context);
+const TOUR: &[(&str, Setup)] = &[
+    ("welcome", |a, _| a.page = Page::Welcome),
+    ("chat", |a, _| { a.page = Page::App; let v = a.tabs[0]; a.go(v); a.scroll_down = true }),
+    ("thread", |a, _| { let v = a.view(); let id = a.msgs(v).iter().find(|m| !m.thread.is_empty()).unwrap().id; a.side = Side::Thread(id); a.flash = None }),
+    ("dm", |a, _| { a.side = Side::Members; a.go(View::Dm(0)) }),
+    ("friends", |a, _| a.go(View::Friends)),
+    ("call_share", |a, c| { let v = a.d.comms[1].groups[2].chans[0].id; a.go(View::Chan(1, v)); a.join(c, View::Chan(1, v)); a.call.as_mut().unwrap().tool = 1 }),
+    ("call_grid", |a, _| { let c = a.call.as_mut().unwrap(); c.watching = None; c.cam = true }),
+    ("boards", |a, _| { let v = a.d.comms[0].groups[1].chans[0].id; a.go(View::Chan(0, v)) }),
+    ("muster", |a, _| { a.call = None; let v = a.d.comms[1].groups[1].chans[0].id; a.go(View::Chan(1, v)) }),
+    ("keepside", |a, _| { let v = a.d.comms[1].groups[1].chans[1].id; a.go(View::Chan(1, v)) }),
+    ("pages", |a, _| { let v = a.d.comms[0].groups[1].chans[1].id; a.go(View::Chan(0, v)) }),
+    ("jukebox", |a, _| { let v = a.d.comms[2].groups[0].chans[1].id; a.go(View::Chan(2, v)) }),
+    ("store", |a, _| a.go(View::Store(None))),
+    ("store_app", |a, _| a.go(View::Store(Some(1)))),
+    ("discover", |a, _| a.go(View::Discover)),
+    ("plus", |a, _| a.go(View::Plus)),
+    ("blank", |a, _| a.open_tab(View::Blank)),
+    ("switcher", |a, _| a.modal = Modal_::Switcher),
+    ("create", |a, _| a.modal = Modal_::Create),
+    ("import", |a, _| { *a.i("create") = 1; *a.s("import") = "https://discord.new/abc123".into() }),
+    ("invite", |a, _| a.modal = Modal_::Invite(0)),
+    ("lumens", |a, _| a.modal = Modal_::Lumens(0)),
+    ("sharepick", |a, _| a.modal = Modal_::ShareScreen),
+    ("install", |a, _| a.modal = Modal_::Install(1)),
+    ("newevent", |a, _| a.modal = Modal_::NewEvent),
+    ("profile", |a, c| { a.modal = Modal_::None; let v = a.tabs[0]; a.go(v); let porch = a.d.comms[0].groups[0].chans[1].id; a.go(View::Chan(0, porch)); a.side = Side::Members; a.show_profile(c, 5, pos2(420.0, 200.0)) }),
+    ("watch", |a, _| { a.profile = None; a.go(View::Mod(0)) }),
+    ("watch_drill", |a, c| a.practice = Some(c.input(|i| i.time) - 14.0)),
+    ("set_account", |a, _| { a.practice = None; a.page = Page::Settings; *a.i("set") = 0 }),
+    ("set_profile", |a, _| *a.i("set") = 1),
+    ("set_look", |a, _| *a.i("set") = 2),
+    ("set_voice", |a, _| *a.i("set") = 3),
+    ("set_notify", |a, _| *a.i("set") = 4),
+    ("set_privacy", |a, _| *a.i("set") = 6),
+    ("set_keys", |a, _| *a.i("set") = 8),
+    ("set_stream", |a, _| *a.i("set") = 9),
+    ("set_lang", |a, _| *a.i("set") = 11),
+    ("c_overview", |a, _| { a.page = Page::Community(0); *a.i("cset") = 0 }),
+    ("c_roles", |a, _| *a.i("cset") = 1),
+    ("c_channels", |a, _| *a.i("cset") = 2),
+    ("c_members", |a, _| *a.i("cset") = 3),
+    ("c_emoji", |a, _| *a.i("cset") = 4),
+    ("c_apps", |a, _| *a.i("cset") = 5),
+    ("c_safety", |a, _| *a.i("cset") = 6),
+    ("c_log", |a, _| *a.i("cset") = 7),
+    ("light_chat", |a, _| { a.page = Page::App; a.prefs.theme = 1; let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v); a.side = Side::Members }),
+    ("light_boards", |a, _| { let v = a.d.comms[0].groups[1].chans[0].id; a.go(View::Chan(0, v)) }),
+    ("harbor_chat", |a, _| { a.prefs.theme = 4; let v = a.d.comms[1].groups[0].chans[0].id; a.go(View::Chan(1, v)) }),
+    ("small", |a, c| { a.prefs.theme = 0; c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(920.0, 600.0))); let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v) }),
+];
+
+impl Shots {
+    pub fn from_env() -> Option<Self> {
+        let dir = PathBuf::from(std::env::var_os("PORCHLIGHT_SHOTS")?);
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(Self { dir, k: 0, wait: 0, only: std::env::var("PORCHLIGHT_ONLY").ok() })
+    }
+    pub fn tick(&mut self, ctx: &Context, app: &mut App) {
+        ctx.request_repaint();
+        let Some((name, setup)) = TOUR.get(self.k) else { ctx.send_viewport_cmd(ViewportCommand::Close); return };
+        let skip = self.only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == *name));
+        if self.wait == 0 { setup(app, ctx) }
+        self.wait += 1;
+        if skip { if self.wait > 2 { self.k += 1; self.wait = 0 } return }
+        if self.wait == 14 {
+            let path = self.dir.join(format!("{:02}_{name}.png", self.k));
+            ctx.request_screenshot(move |img| {
+                let raw: Vec<u8> = img.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b(), 255]).collect();
+                let _ = image::save_buffer(path, &raw, img.width() as u32, img.height() as u32, image::ColorType::Rgba8);
+            });
+        }
+        if self.wait > 17 { self.k += 1; self.wait = 0 }
+    }
+}
