@@ -3,6 +3,7 @@
 mod app;
 mod art;
 mod audio;
+mod clean;
 mod data;
 mod emoji_table;
 #[allow(dead_code)]

@@ -149,18 +149,39 @@ impl App {
             }
             3 => {
                 head(ui, "Voice and video", "");
-                opt(ui, "Microphone", "System default", |ui| { slider(ui, &mut self.prefs.input, 0.0..=1.0, 190.0, "Microphone volume"); });
-                opt(ui, "Speakers", "System default", |ui| { slider(ui, &mut self.prefs.output, 0.0..=1.0, 190.0, "Speaker volume"); });
-                opt(ui, "Try your microphone", "Speak and watch the bar move", |ui| {
-                    if btn_s(ui, if self.prefs.mic_test { Kind::Primary } else { Kind::Soft }, None, if self.prefs.mic_test { "Stop" } else { "Start" }).clicked() { self.prefs.mic_test = !self.prefs.mic_test }
-                    let (r, _) = ui.allocate_exact_size(vec2(170.0, 18.0), Sense::hover());
-                    let now = art::now(ui.ctx());
-                    let lv = if self.prefs.mic_test { ui.ctx().request_repaint(); self.prefs.input * (0.35 + 0.5 * ((now * 7.0).sin() * (now * 3.1).cos()).abs()) } else { 0.0 };
-                    for k in 0..24 { let f = k as f32 / 24.0; ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(k as f32 * 7.1, 0.0), vec2(4.6, 18.0)), 2.0, if f < lv { if f > 0.8 { p.rose } else { p.leaf } } else { p.active }); }
+                // Look again every few seconds, so something just plugged in shows up.
+                let key = Id::unique("looked");
+                let now = ui.input(|i| i.time);
+                if ui.data(|d| d.get_temp::<f64>(key)).is_none_or(|t| now - t > 3.0) { self.audio.look(); ui.data_mut(|d| d.insert_temp(key, now)); }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                let (mics, outs) = self.audio.found();
+                let pick = |ui: &mut Ui, id: &str, list: &[String], cur: &mut String| {
+                    let gone = !cur.is_empty() && !list.is_empty() && !list.contains(cur);
+                    ComboBox::from_id_salt(id).width(250.0).truncate().selected_text(if cur.is_empty() { "System default".to_owned() } else if gone { format!("{cur} (unplugged)") } else { cur.clone() }).show_ui(ui, |ui| {
+                        ui.selectable_value(cur, String::new(), "System default");
+                        for n in list { ui.selectable_value(cur, n.clone(), n); }
+                    });
+                };
+                opt(ui, "Microphone", "What people hear you through", |ui| pick(ui, "dev_in", &mics, &mut self.prefs.mic));
+                opt(ui, "Microphone volume", "", |ui| { slider(ui, &mut self.prefs.input, 0.0..=1.0, 250.0, "Microphone volume"); });
+                opt(ui, "Speakers", "Where sound comes out", |ui| pick(ui, "dev_out", &outs, &mut self.prefs.speaker));
+                opt(ui, "Speaker volume", "", |ui| { slider(ui, &mut self.prefs.output, 0.0..=1.0, 250.0, "Speaker volume"); });
+                self.test_seen = true;
+                let on = self.audio.testing();
+                // It stopped by itself, because the microphone could not be opened.
+                if !on && self.before_test.is_some() { self.mic_test(false) }
+                opt(ui, "Try your microphone", if on && self.call.is_some() { "Testing. You are deafened in your call until you stop" } else { "Speak and listen to how you sound to others" }, |ui| {
+                    if btn_s(ui, if on { Kind::Primary } else { Kind::Soft }, None, if on { "Stop" } else { "Start" }).clicked() { self.mic_test(!on) }
+                    let (r, _) = ui.allocate_exact_size(vec2(190.0, 18.0), Sense::hover());
+                    let (lv, talk) = if on { ui.ctx().request_repaint(); self.audio.mic() } else { (0.0, false) };
+                    for k in 0..27 { let f = k as f32 / 27.0; ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(k as f32 * 7.1, 0.0), vec2(4.6, 18.0)), 2.0, if f < lv { if f > 0.92 { p.rose } else if talk { p.leaf } else { p.faint } } else { p.active }); }
                 });
-                opt(ui, "Talk when", "Push to talk uses the key you set in Shortcuts", |ui| { let mut k = self.prefs.ptt as usize; seg(ui, "ptt", &mut k, &["I speak", "I hold a key"]); self.prefs.ptt = k == 1 });
+                opt(ui, "Hear yourself while testing", "Wear headphones, or turn this off if it squeals", |ui| { toggle(ui, &mut self.prefs.monitor, "Hear yourself while testing"); });
+                sub_head(ui, "Cleaner sound");
                 opt(ui, "Remove background noise", "Fans, keyboards and kettles", |ui| { toggle(ui, &mut self.prefs.noise, "Remove background noise"); });
-                opt(ui, "Cancel echo", "Turn this off if you always wear headphones", |ui| { toggle(ui, &mut self.prefs.echo, "Cancel echo"); });
+                opt(ui, "Remove echo", "Takes out what your speakers play. Turn off if you always wear headphones", |ui| { toggle(ui, &mut self.prefs.echo, "Remove echo"); });
+                opt(ui, "Keep my volume even", "Lifts a quiet voice and tames a loud one", |ui| { toggle(ui, &mut self.prefs.even, "Keep my volume even"); });
+                opt(ui, "Talk when", "Push to talk uses the key you set in Shortcuts", |ui| { let mut k = self.prefs.ptt as usize; seg(ui, "ptt", &mut k, &["I speak", "I hold a key"]); self.prefs.ptt = k == 1 });
                 sub_head(ui, "Camera");
                 let w = ui.available_width();
                 let (r, _) = ui.allocate_exact_size(vec2(w, 230.0), Sense::hover());

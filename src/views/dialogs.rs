@@ -280,7 +280,7 @@ impl App {
                         let access = std::mem::take(&mut self.new_access);
                         self.d.comms[*c].note(i::HASH, format!("added **{n}**"));
                         if self.d.comms[*c].groups.is_empty() { self.d.comms[*c].groups.push(Group { name: "Channels".into(), open: true, chans: vec![] }) }
-                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: kinds[k].0, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, access, writers: vec![], muted: false, msgs: vec![], voice: vec![] });
+                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: kinds[k].0, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, access, writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] });
                         self.go(View::Chan(*c, id));
                         true
                     } else { false }).inner
@@ -383,7 +383,7 @@ impl App {
                             self.d.next += 1;
                             let id = self.d.next;
                             if self.d.comms[sel].groups.is_empty() { self.d.comms[sel].groups.push(Group { name: "Apps".into(), open: true, chans: vec![] }) }
-                            self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], muted: false, msgs: vec![], voice: vec![] });
+                            self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] });
                             self.go(View::Chan(sel, id));
                         }
                         true

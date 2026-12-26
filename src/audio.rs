@@ -2,6 +2,8 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use crate::clean::{BLOCK, Cleaner, Wish};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -12,6 +14,8 @@ pub struct Voice { pub rate: u32, pub secs: f32, /// How tall each bar of the wa
 
 const BARS: usize = 42;
 pub const RAIN: u32 = 0;
+/// Samples a second once the microphone has been cleaned.
+const RATE: u32 = 48000;
 /// Samples a second in short sounds.
 const FX: f32 = 48000.0;
 /// Longest recording, in seconds.
@@ -75,6 +79,16 @@ impl Voice {
     }
 }
 
+/// What the person chose. An empty device name means whatever the system uses.
+#[derive(Clone, PartialEq)]
+pub struct Choice { pub mic: String, pub speaker: String, pub wish: Wish, pub mic_gain: f32, /// Play the microphone back during a test.
+    pub monitor: bool }
+impl Default for Choice { fn default() -> Self { Self { mic: String::new(), speaker: String::new(), wish: Wish { echo: true, noise: true, even: true }, mic_gain: 1.0, monitor: true } } }
+
+/// The microphone right now: loudness from 0 to 1, and how sure it is that somebody is speaking.
+#[derive(Default, Clone, Copy)]
+struct Live { level: f32, voice: f32 }
+
 #[derive(Default)]
 struct Take { on: bool, rate: u32, pcm: Vec<f32>, levels: Vec<f32>, sum: f32, n: u32 }
 
@@ -83,11 +97,18 @@ struct Playing { id: usize, voice: Arc<Voice>, at: f64, paused: bool, gain: f32 
 #[derive(Default)]
 struct Shared { /// Short sounds on their way out, and how far along each one is.
     fx: Mutex<Vec<(Vec<f32>, f64)>>, /// Keep the speakers open, so sounds during a call start at once.
-    keep: AtomicBool, take: Mutex<Take>, play: Mutex<Option<Playing>>, err: Mutex<Option<String>> }
+    keep: AtomicBool, /// Listening for a call, and for a microphone test.
+    call: AtomicBool, test: AtomicBool,
+    choice: Mutex<Choice>, live: Mutex<Live>, /// Microphones and speakers found, by name.
+    found: Mutex<(Vec<String>, Vec<String>)>,
+    /// What the speakers are playing, for echo removal, and the microphone on its way back to the ears.
+    heard: Mutex<VecDeque<f32>>, back: Mutex<VecDeque<f32>>, take: Mutex<Take>, play: Mutex<Option<Playing>>, err: Mutex<Option<String>> }
 
 fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
-enum Cmd { Record, Stop, Play }
+enum Cmd { /// Open or close the microphone to match what is wanted.
+    Mic, /// Another device was chosen.
+    Swap(bool), Play, Look }
 
 #[derive(Default)]
 pub struct Audio { sh: Arc<Shared>, tx: OnceLock<Sender<Cmd>> }
@@ -99,17 +120,32 @@ impl Audio {
             let sh = self.sh.clone();
             std::thread::spawn(move || {
                 let (mut mic, mut out) = (None, None);
+                let want = |sh: &Shared| hold(&sh.take).on || sh.call.load(Ordering::Relaxed) || sh.test.load(Ordering::Relaxed);
                 loop {
+                    let mut tune = false;
                     match rx.recv_timeout(Duration::from_millis(250)) {
-                        Ok(Cmd::Record) => { drop(mic.take()); match open_mic(&sh) { Ok(s) => mic = Some(s), Err(e) => fail(&sh, &e, true) } }
-                        Ok(Cmd::Stop) => drop(mic.take()),
+                        Ok(Cmd::Mic) => tune = true,
+                        Ok(Cmd::Swap(true)) => { drop(mic.take()); tune = true }
+                        Ok(Cmd::Swap(false)) => if out.take().is_some() { match open_speaker(&sh) { Ok(s) => out = Some(s), Err(e) => fail(&sh, &e, false) } },
                         Ok(Cmd::Play) => if out.is_none() { match open_speaker(&sh) { Ok(s) => out = Some(s), Err(e) => fail(&sh, &e, false) } },
+                        Ok(Cmd::Look) => {
+                            let host = cpal::default_host();
+                            let name = |d: cpal::Device| d.description().ok().map(|d| d.name().to_owned());
+                            let list = |v: Vec<Option<String>>| { let mut v: Vec<String> = v.into_iter().flatten().collect(); v.dedup(); v };
+                            let a = host.input_devices().map(|d| list(d.map(name).collect())).unwrap_or_default();
+                            let b = host.output_devices().map(|d| list(d.map(name).collect())).unwrap_or_default();
+                            *hold(&sh.found) = (a, b);
+                        }
                         Err(RecvTimeoutError::Timeout) => {
                             // Give the devices back as soon as they are not needed.
-                            if out.is_some() && !sh.keep.load(Ordering::Relaxed) && hold(&sh.play).as_ref().is_none_or(|p| p.paused) && hold(&sh.fx).is_empty() { drop(out.take()) }
-                            if mic.is_some() && !hold(&sh.take).on { drop(mic.take()) }
+                            if out.is_some() && !sh.keep.load(Ordering::Relaxed) && !sh.test.load(Ordering::Relaxed) && hold(&sh.play).as_ref().is_none_or(|p| p.paused) && hold(&sh.fx).is_empty() { drop(out.take()) }
+                            if mic.is_some() && !want(&sh) { drop(mic.take()) }
                         }
                         Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                    if tune {
+                        if !want(&sh) { drop(mic.take()); *hold(&sh.live) = Live::default() }
+                        else if mic.is_none() { match open_mic(&sh) { Ok(s) => mic = Some(s), Err(e) => fail(&sh, &e, true) } }
                     }
                 }
             });
@@ -122,11 +158,11 @@ impl Audio {
 
     pub fn record(&self) {
         self.pause();
-        *hold(&self.sh.take) = Take { on: true, ..Default::default() };
-        self.send(Cmd::Record);
+        *hold(&self.sh.take) = Take { on: true, rate: RATE, ..Default::default() };
+        self.send(Cmd::Mic);
     }
     /// Stop listening but keep what was said so far.
-    pub fn stop(&self) { let mut t = hold(&self.sh.take); if t.on { t.on = false; drop(t); self.send(Cmd::Stop) } }
+    pub fn stop(&self) { let mut t = hold(&self.sh.take); if t.on { t.on = false; drop(t); self.send(Cmd::Mic) } }
     pub fn discard(&self) { self.stop(); *hold(&self.sh.take) = Take::default(); }
     pub fn finish(&self) -> Option<Arc<Voice>> {
         self.stop();
@@ -153,6 +189,30 @@ impl Audio {
     pub fn current(&self) -> Option<usize> { hold(&self.sh.play).as_ref().filter(|p| !p.paused).map(|p| p.id) }
 
     pub fn in_call(&self, on: bool) { if self.sh.keep.swap(on, Ordering::Relaxed) != on && on { self.send(Cmd::Play) } }
+    /// Listen for speech during a call. Off while muted, so the microphone really is off.
+    pub fn listen(&self, on: bool) { if self.sh.call.swap(on, Ordering::Relaxed) != on { self.send(Cmd::Mic) } }
+    pub fn testing(&self) -> bool { self.sh.test.load(Ordering::Relaxed) }
+    pub fn test(&self, on: bool) {
+        if self.sh.test.swap(on, Ordering::Relaxed) == on { return }
+        hold(&self.sh.back).clear();
+        if on { self.pause() }
+        self.send(Cmd::Mic);
+        if on { self.send(Cmd::Play) }
+    }
+    /// Loudness from 0 to 1, and whether somebody is speaking.
+    pub fn mic(&self) -> (f32, bool) { let l = *hold(&self.sh.live); (l.level, l.voice > 0.6 && l.level > 0.12) }
+    pub fn look(&self) { self.send(Cmd::Look) }
+    pub fn found(&self) -> (Vec<String>, Vec<String>) { hold(&self.sh.found).clone() }
+    pub fn choose(&self, c: Choice) {
+        let mut now = hold(&self.sh.choice);
+        if *now == c { return }
+        let (a, b) = (now.mic != c.mic, now.speaker != c.speaker);
+        *now = c;
+        drop(now);
+        if a { self.send(Cmd::Swap(true)) }
+        if b { self.send(Cmd::Swap(false)) }
+    }
+
     /// A short tune made of (pitch, start) notes, like a small wooden bell.
     pub fn chime(&self, notes: &[(f32, f32)], gain: f32) {
         let n = ((notes.iter().fold(0.0f32, |a, x| a.max(x.1)) + 0.5) * FX) as usize;
@@ -181,7 +241,7 @@ fn fail(sh: &Shared, e: &cpal::Error, mic: bool) {
         ErrorKind::DeviceBusy => format!("Another app is using your {what}"),
         _ => format!("Couldn't use your {what}: {e}"),
     });
-    if mic { hold(&sh.take).on = false } else { *hold(&sh.play) = None }
+    if mic { hold(&sh.take).on = false; sh.test.store(false, Ordering::Relaxed) } else { *hold(&sh.play) = None }
 }
 
 /// Short hiccups are not worth stopping for.
@@ -189,10 +249,28 @@ fn trouble(sh: Arc<Shared>, mic: bool) -> impl FnMut(cpal::Error) + Send + 'stat
     move |e| if !matches!(e.kind(), ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged) { fail(&sh, &e, mic) }
 }
 
+fn named(list: Option<impl Iterator<Item = cpal::Device>>, want: &str) -> Option<cpal::Device> {
+    if want.is_empty() { return None }
+    list?.find(|d| d.description().is_ok_and(|d| d.name() == want))
+}
+
+/// Steady steps from one sample rate to another.
+struct Step { at: f64, by: f64, last: f32 }
+impl Step {
+    fn new(from: u32, to: u32) -> Self { Self { at: 0.0, by: from.max(1) as f64 / to as f64, last: 0.0 } }
+    fn feed(&mut self, s: f32, mut out: impl FnMut(f32)) {
+        while self.at < 1.0 { out(self.last + (s - self.last) * self.at as f32); self.at += self.by }
+        self.at -= 1.0;
+        self.last = s;
+    }
+}
+
 fn open_mic(sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
-    let dev = cpal::default_host().default_input_device().ok_or(ErrorKind::DeviceNotAvailable)?;
+    let host = cpal::default_host();
+    let want = hold(&sh.choice).mic.clone();
+    // A device that was unplugged falls back to the usual one.
+    let dev = named(host.input_devices().ok(), &want).or_else(|| host.default_input_device()).ok_or(ErrorKind::DeviceNotAvailable)?;
     let c = dev.default_input_config()?;
-    hold(&sh.take).rate = c.sample_rate();
     let (f, cfg) = (c.sample_format(), StreamConfig::from(c));
     let s = match f {
         SampleFormat::F32 => listen::<f32>(&dev, cfg, sh),
@@ -208,31 +286,52 @@ fn open_mic(sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
 
 fn listen<T: SizedSample>(dev: &cpal::Device, cfg: StreamConfig, sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> where f32: FromSample<T> {
     let (ch, me) = (cfg.channels.max(1) as usize, sh.clone());
+    let (mut step, mut clean, mut buf) = (Step::new(cfg.sample_rate, RATE), Cleaner::new(), Vec::with_capacity(BLOCK));
+    hold(&sh.heard).clear();
     dev.build_input_stream(cfg, move |data: &[T], _: &_| {
-        let mut t = hold(&me.take);
-        if !t.on { return }
         for f in data.chunks_exact(ch) {
             let s = f.iter().map(|x| f32::from_sample_(*x)).sum::<f32>() / ch as f32;
-            t.pcm.push(s);
-            t.sum += s * s;
-            t.n += 1;
-            if t.n >= t.rate / 20 {
-                // Loudness the way ears hear it, so ordinary speech fills the bars.
-                let db = 10.0 * (t.sum / t.n as f32).max(1e-9).log10();
-                t.levels.push(((db + 55.0) / 45.0).clamp(0.0, 1.0));
-                t.sum = 0.0;
-                t.n = 0;
-            }
+            step.feed(s, |s| buf.push(s));
+            while buf.len() >= BLOCK { let mut b: Vec<f32> = buf.drain(..BLOCK).collect(); block(&me, &mut clean, &mut b) }
         }
-        if t.pcm.len() as f32 > LIMIT * t.rate as f32 { t.on = false }
     }, trouble(sh.clone(), true), None)
+}
+
+/// Ten milliseconds of microphone, cleaned and handed to whoever is listening.
+fn block(sh: &Shared, clean: &mut Cleaner, b: &mut [f32]) {
+    let c = hold(&sh.choice).clone();
+    let mut heard = [0.0f32; BLOCK];
+    { let mut q = hold(&sh.heard); for h in &mut heard { *h = q.pop_front().unwrap_or(0.0) } }
+    let voice = clean.run(c.wish, &heard, b);
+    let mut sum = 0.0;
+    for s in b.iter_mut() { *s = (*s * c.mic_gain).clamp(-1.0, 1.0); sum += *s * *s }
+    // Loudness the way ears hear it, so ordinary speech fills the bars.
+    let level = |mean: f32| ((10.0 * mean.max(1e-9).log10() + 55.0) / 45.0).clamp(0.0, 1.0);
+    { let mut l = hold(&sh.live); let now = level(sum / BLOCK as f32); *l = Live { level: if now > l.level { now } else { l.level * 0.88 + now * 0.12 }, voice } }
+    let mut t = hold(&sh.take);
+    if t.on {
+        t.pcm.extend_from_slice(b);
+        t.sum += sum;
+        t.n += BLOCK as u32;
+        if t.n >= RATE / 20 { let l = level(t.sum / t.n as f32); t.levels.push(l); t.sum = 0.0; t.n = 0 }
+        if t.pcm.len() as f32 > LIMIT * RATE as f32 { t.on = false }
+    }
+    drop(t);
+    if c.monitor && sh.test.load(Ordering::Relaxed) {
+        let mut q = hold(&sh.back);
+        q.extend(b.iter());
+        // Never let the delay build up.
+        while q.len() > RATE as usize / 6 { q.pop_front(); }
+    }
 }
 
 fn open_speaker(sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
     // Build the sound before the device starts asking for it.
     let v = hold(&sh.play).as_ref().map(|p| p.voice.clone());
     if let Some(v) = v { v.samples(); }
-    let dev = cpal::default_host().default_output_device().ok_or(ErrorKind::DeviceNotAvailable)?;
+    let host = cpal::default_host();
+    let want = hold(&sh.choice).speaker.clone();
+    let dev = named(host.output_devices().ok(), &want).or_else(|| host.default_output_device()).ok_or(ErrorKind::DeviceNotAvailable)?;
     let c = dev.default_output_config()?;
     let (f, cfg) = (c.sample_format(), StreamConfig::from(c));
     let s = match f {
@@ -249,10 +348,17 @@ fn open_speaker(sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
 
 fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig, sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
     let (ch, rate, me) = (cfg.channels.max(1) as usize, cfg.sample_rate as f64, sh.clone());
+    let (mut down, mut played, mut from, mut mon, mut ready) = (Step::new(cfg.sample_rate, RATE), Vec::<f32>::new(), Step::new(RATE, cfg.sample_rate), VecDeque::<f32>::new(), false);
     dev.build_output_stream(cfg, move |out: &mut [T], _: &_| {
         let mut g = hold(&me.play);
         let mut fx = hold(&me.fx);
         let mut over = false;
+        {
+            let mut q = hold(&me.back);
+            // Wait for a little to gather first, so it does not crackle.
+            if q.len() > RATE as usize / 25 { ready = true } else if q.is_empty() { ready = false }
+            if ready { let need = (out.len() / ch) as f64 * RATE as f64 / rate; for _ in 0..need as usize + 2 { if mon.len() > out.len() / ch { break } let Some(s) = q.pop_front() else { break }; from.feed(s, |s| mon.push_back(s)) } }
+        }
         for f in out.chunks_mut(ch) {
             let mut s = 0.0;
             if let Some(p) = g.as_mut().filter(|p| !p.paused) {
@@ -265,8 +371,12 @@ fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig
                 } else { over = true }
             }
             for (b, at) in fx.iter_mut() { s += b.get(*at as usize).copied().unwrap_or(0.0); *at += FX as f64 / rate }
+            // The test voice is left out of what echo removal hears, or it would remove the voice itself.
+            down.feed(s, |s| played.push(s));
+            s += mon.pop_front().unwrap_or(0.0);
             f.fill(T::from_sample_(s.clamp(-1.0, 1.0)));
         }
+        { let mut q = hold(&me.heard); q.extend(played.drain(..)); while q.len() > RATE as usize / 5 { q.pop_front(); } }
         if over { *g = None }
         fx.retain(|x| (x.1 as usize) < x.0.len());
     }, trouble(sh.clone(), false), None)

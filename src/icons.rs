@@ -115,6 +115,8 @@ pub const HAND_POINTING: &str = "\u{e29a}";
 pub const HAND_WAVING: &str = "\u{e580}";
 pub const HARD_DRIVES: &str = "\u{e2a0}";
 pub const HASH: &str = "\u{e2a2}";
+/// Not part of Phosphor: its headphones, crossed out to match the other muted icons.
+pub const HEADPHONES_SLASH: &str = "\u{f8f0}";
 pub const HEADPHONES: &str = "\u{e2a6}";
 pub const HEART: &str = "\u{e2a8}";
 pub const HIGHLIGHTER: &str = "\u{ec76}";

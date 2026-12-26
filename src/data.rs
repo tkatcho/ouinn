@@ -92,6 +92,8 @@ pub struct Channel {
     pub access: Vec<usize>,
     /// Roles that can post in it, by id. Empty means everyone who can see it.
     pub writers: Vec<usize>,
+    /// A voice channel for being away: everyone is deafened on the way in.
+    pub away: bool,
     pub muted: bool,
     pub msgs: Vec<Msg>,
     pub voice: Vec<usize>,
@@ -171,7 +173,7 @@ pub const PERMS: [(&str, &[(&str, &str)]); 5] = [
     ("Community", &[("Manage community", "Edit the name and banner"), ("Manage roles", "Create roles and hand them out"), ("Manage channels", "Add, edit, move and remove channels"), ("See the activity log", "Read who changed what")]),
     ("Members", &[("Invite people", "Create invite links"), ("Remove members", "Members can rejoin with a new invite"), ("Ban members", "Removes them and blocks rejoining")]),
     ("Text channels", &[("Send messages", "Post in channels they can see"), ("Post link previews", "Links expand into cards"), ("Attach files", "Images, video and documents"), ("Pin and remove messages", "Applies to everyone's messages")]),
-    ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody")]),
+    ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody"), ("Move people", "Take people from one voice channel to another")]),
     ("Apps", &[("Use apps", "Open and interact with app channels"), ("Manage apps", "Add, configure and remove apps")]),
 ];
 
@@ -224,7 +226,7 @@ impl B {
     }
     fn ch(&mut self, name: &str, icon: &'static str, kind: ChanKind, topic: &str) -> Channel {
         self.next += 1;
-        Channel { id: self.next, name: name.into(), icon, kind, topic: topic.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], muted: false, msgs: vec![], voice: vec![] }
+        Channel { id: self.next, name: name.into(), icon, kind, topic: topic.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] }
     }
 }
 impl Msg {
@@ -238,7 +240,7 @@ impl Msg {
 pub fn default_perms(level: u8) -> Vec<u8> {
     // 0 = no, 1 = inherit, 2 = yes
     let n: usize = PERMS.iter().map(|p| p.1.len()).sum();
-    (0..n).map(|k| match level { 2 => 2, 1 => if k < 2 { 1 } else { 2 }, _ => if [4, 7, 8, 9, 11, 12, 13, 14, 16].contains(&k) { 2 } else { 1 } }).collect()
+    (0..n).map(|k| match level { 2 => 2, 1 => if k < 2 { 1 } else { 2 }, _ => if [4, 7, 8, 9, 11, 12, 13, 14, 17].contains(&k) { 2 } else { 1 } }).collect()
 }
 
 fn role(name: &str, c: u32, lvl: u8, m: &[usize]) -> Rank {
@@ -334,7 +336,8 @@ impl Data {
         let mut v1 = b.ch("Workroom", i::SPEAKER_HIGH, ChanKind::Voice, "Quiet company while you make things");
         v1.voice = vec![3, 13, 5];
         v1.msgs = vec![b.m(13, T, "11:30 AM", "Kiln timer goes off at noon, sorry in advance"), b.m(5, T, "11:31 AM", "We will be brave")];
-        let v2 = b.ch("Tea break", i::COFFEE, ChanKind::Voice, "");
+        let mut v2 = b.ch("Tea break", i::COFFEE, ChanKind::Voice, "Away for a bit");
+        v2.away = true;
         let bench = Community {
             name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212,
             groups: vec![Group { name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { name: "Keepers".into(), open: true, chans: vec![keepers] }],

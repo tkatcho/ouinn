@@ -23,7 +23,8 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 | `src/art.rs` | Generated avatars, scenes, frames and loops |
 | `src/views/chat.rs` | Messages, composer, threads, search, pins |
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
-| `src/audio.rs` | Recording and playing voice messages |
+| `src/audio.rs` | Microphone and speakers: voice messages, call sounds, microphone test, choosing devices |
+| `src/clean.rs` | Echo removal, noise removal and an even level |
 | `src/views/roles.rs` | What roles allow, private channels, handing over ownership |
 | `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity until there is a network |
 | `src/views/find.rs` | Search panel |

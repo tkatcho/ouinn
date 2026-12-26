@@ -13,11 +13,16 @@ const REACTS: [&str; 6] = ["clap", "joy", "heart", "scream", "fire", "eyes"];
 
 impl App {
     pub fn join(&mut self, ctx: &Context, v: View) {
+        self.mic_test(false);
+        // Muting and deafening come along from one call to the next.
+        let (mut muted, mut deaf, mut was) = self.call.as_ref().map(|c| (c.muted, c.deaf, c.was_muted)).unwrap_or_default();
+        let away = matches!(v, View::Chan(c, ch) if self.d.comms[c].chan(ch).is_some_and(|x| x.away));
+        if away && !deaf { was = muted; muted = true; deaf = true }
         self.leave_call();
         self.side = if matches!(v, View::Chan(..)) { Side::Members } else { self.side };
         let watch = self.people(v).contains(&10).then_some(10);
-        self.call = Some(Call { at: v, since: ctx.input(|i| i.time), muted: false, deaf: false, cam: false, sharing: None, watching: watch, full: false, undone: vec![], live: false, live_on: 0, split: None, last: None, focus: self.people(v).first().copied().unwrap_or(ME), tool: 1, ink: 0, thick: 4.0, strokes: if watch.is_some() { demo_ink() } else { vec![] }, pings: vec![], floaters: vec![], noise: true });
-        self.say(ctx, "You're in");
+        self.call = Some(Call { at: v, since: ctx.input(|i| i.time), muted, deaf, was_muted: was, cam: false, sharing: None, watching: watch, full: false, undone: vec![], live: false, live_on: 0, split: None, last: None, focus: self.people(v).first().copied().unwrap_or(ME), tool: 1, ink: 0, thick: 4.0, strokes: if watch.is_some() { demo_ink() } else { vec![] }, pings: vec![], floaters: vec![] });
+        self.say(ctx, if away { "You're away. Undeafen when you're back" } else { "You're in" });
     }
     pub fn leave_call(&mut self) { self.call = None }
 
@@ -43,7 +48,7 @@ impl App {
         if self.call.as_ref().is_none_or(|c| c.at != v || c.deaf) { return false }
         if !pal().motion { return u == 1 || u == 3 }
         if u != ME && self.mic_off(u) { return false }
-        if u == ME { return self.call.as_ref().is_some_and(|c| c.at == v && !c.muted && (now * 0.31).sin() > 0.86) }
+        if u == ME { return self.call.as_ref().is_some_and(|c| c.at == v && !c.muted) && self.audio.mic().1 }
         let n = self.people(v).len().max(1) as f32;
         let slot = self.people(v).iter().position(|x| *x == u).unwrap_or(0) as f32;
         let turn = (now * 0.22 + slot / n).fract();
@@ -159,11 +164,12 @@ impl App {
         avatar(&q, c, rad, &us, None);
         if talk { ui.painter().rect_stroke(r, cr, Stroke::new(2.5, p.leaf), StrokeKind::Inside); } else if resp.hovered() { ui.painter().rect_stroke(r, cr, Stroke::new(1.0, p.faint), StrokeKind::Inside); }
         let fs = if small { 12.0 } else { 13.5 };
-        let g = line(ui.painter(), &us.name, font(fs, W::S), Color32::WHITE, r.width() - 50.0);
-        let tag = Rect::from_min_size(pos2(r.left() + 8.0, r.bottom() - fs - 18.0), vec2(g.size().x + if muted { 34.0 } else { 16.0 }, fs + 10.0));
+        let marks = [muted, self.deaf(u), self.quiet.contains(&u)].iter().filter(|x| **x).count() as f32 * (fs + 5.0);
+        let g = line(ui.painter(), &us.name, font(fs, W::S), Color32::WHITE, r.width() - 30.0 - marks);
+        let tag = Rect::from_min_size(pos2(r.left() + 8.0, r.bottom() - fs - 18.0), vec2(g.size().x + 16.0 + marks, fs + 10.0));
         ui.painter().rect_filled(tag, 8.0, Color32::from_black_alpha(140));
-        if muted { ui.painter().text(tag.left_center() + vec2(12.0, 0.0), Align2::CENTER_CENTER, i::MICROPHONE_SLASH, ico_fill(fs + 1.0), Color32::from_rgb(255, 150, 160)); }
-        ui.painter().galley(pos2(tag.left() + if muted { 25.0 } else { 8.0 }, tag.center().y - g.size().y * 0.5), g, Color32::WHITE);
+        self.voice_marks(ui.painter(), pos2(tag.left() + marks - 1.0, tag.center().y), u, fs + 1.0);
+        ui.painter().galley(pos2(tag.left() + marks + 8.0, tag.center().y - g.size().y * 0.5), g, Color32::WHITE);
         if sharing && !small { let b = Rect::from_min_size(r.right_top() + vec2(-86.0, 10.0), vec2(76.0, 24.0)); ui.painter().rect_filled(b, 8.0, p.rose); ui.painter().text(b.center(), Align2::CENTER_CENTER, "Sharing", font(12.5, W::B), ink_on(p.rose)); }
         if small && sharing { ui.painter().text(r.right_top() + vec2(-15.0, 14.0), Align2::CENTER_CENTER, i::MONITOR_PLAY, ico_fill(17.0), p.rose); }
         if resp.clicked() { if sharing { let c = self.call.as_mut().unwrap(); if c.split.is_some() && c.watching != Some(u) { c.split = Some(u) } else { c.watching = Some(u) } } else { self.show_profile(ui.ctx(), u, r.center()) } }
@@ -370,9 +376,12 @@ impl App {
             at(ui, UiBuilder::new().max_rect(foot).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 leave = icon_btn_ex(ui, i::PHONE_DISCONNECT, 32.0, "Leave call", false, Some(p.rose)).clicked();
-                let c = self.call.as_mut().unwrap();
-                if icon_btn_ex(ui, if c.deaf { i::SPEAKER_SLASH } else { i::HEADPHONES }, 32.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, if c.deaf { Some(p.rose) } else { None }).clicked() { c.deaf = !c.deaf; if c.deaf { c.muted = true } }
-                if icon_btn_ex(ui, if c.muted { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if c.muted { "Unmute" } else { "Mute" }, false, if c.muted { Some(p.rose) } else { None }).clicked() { c.muted = !c.muted }
+                let (mut mute, mut deafen) = (false, false);
+                let c = self.call.as_ref().unwrap();
+                if icon_btn_ex(ui, if c.deaf { i::HEADPHONES_SLASH } else { i::HEADPHONES }, 32.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, None).clicked() { deafen = true }
+                if icon_btn_ex(ui, if c.muted { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if c.muted { "Unmute" } else { "Mute" }, false, None).clicked() { mute = true }
+                if mute { self.toggle_mute() }
+                if deafen { self.toggle_deaf() }
             });
             if resp.dragged() { self.pip = Some(pos + resp.drag_delta()) }
             // Let go and it settles into the nearest corner.
@@ -397,9 +406,12 @@ impl App {
             let gap = ((bar.width() - 20.0 - 7.0 * 42.0 - 56.0) / 7.0).max(0.0);
             ui.spacing_mut().item_spacing.x = gap;
             let c = self.call.as_mut().unwrap();
-            let off = Some(p.rose);
-            if icon_btn_ex(ui, if c.muted { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 42.0, if c.muted { "Unmute" } else { "Mute" }, false, if c.muted { off } else { Some(p.text) }).clicked() { c.muted = !c.muted }
-            if icon_btn_ex(ui, if c.deaf { i::SPEAKER_SLASH } else { i::HEADPHONES }, 42.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, if c.deaf { off } else { Some(p.text) }).clicked() { c.deaf = !c.deaf; if c.deaf { c.muted = true } }
+            let (mut mute, mut deafen) = (false, false);
+            if icon_btn_ex(ui, if c.muted { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 42.0, if c.muted { "Unmute" } else { "Mute" }, false, Some(p.text)).clicked() { mute = true }
+            if icon_btn_ex(ui, if c.deaf { i::HEADPHONES_SLASH } else { i::HEADPHONES }, 42.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, Some(p.text)).clicked() { deafen = true }
+            if mute { self.toggle_mute() }
+            if deafen { self.toggle_deaf() }
+            let c = self.call.as_mut().unwrap();
             if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 42.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { c.cam = !c.cam }
             if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 42.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { if c.sharing.is_some() { c.sharing = None; if c.watching == Some(ME) { c.watching = None } } else { self.modal = Modal_::ShareScreen } }
             let b = icon_btn_ex(ui, i::SMILEY, 42.0, "Send a reaction", false, None);
@@ -416,7 +428,7 @@ impl App {
             }));
             let b = icon_btn_ex(ui, i::DOTS_THREE, 42.0, "Call options", false, None);
             Popup::menu(&b).align(RectAlign::TOP).width(236.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                ui.horizontal(|ui| { let c = self.call.as_mut().unwrap(); label(ui, "Remove background noise", 14.0, W::M, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, &mut c.noise, "Remove background noise")) });
+                ui.horizontal(|ui| { label(ui, "Remove background noise", 14.0, W::M, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, &mut self.prefs.noise, "Remove background noise")) });
                 label(ui, "Your microphone", 12.5, W::S, p.sub);
                 slider(ui, &mut self.prefs.input, 0.0..=1.0, 220.0, "Microphone volume");
                 label(ui, "Everyone else", 12.5, W::S, p.sub);

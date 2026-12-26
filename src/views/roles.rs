@@ -57,11 +57,13 @@ impl App {
     pub fn access_modal(&mut self, ctx: &Context, c: usize, ch: usize) -> bool {
         let Some(x) = self.d.comms[c].chan(ch) else { return true };
         let (mut see, mut post, name, text) = (x.access.clone(), x.writers.clone(), x.name.clone(), matches!(x.kind, ChanKind::Text | ChanKind::News));
+        let (voice, mut away) = (x.kind == ChanKind::Voice, x.away);
         let p = pal();
         let close = modal(ctx, "access", 480.0, &format!("Who can use {name}"), "Pick one role or several. People who manage channels always can.", |ui| {
             label(ui, "Can see it", 14.0, W::S, p.sub);
             role_chips(ui, &self.d.comms[c], &mut see);
             if text { ui.add_space(10.0); label(ui, "Can post in it", 14.0, W::S, p.sub); role_chips(ui, &self.d.comms[c], &mut post) }
+            if voice { ui.add_space(10.0); crate::views::settings::opt(ui, "A room for being away", "People are deafened when they come in, until they undeafen themselves", |ui| { toggle(ui, &mut away, "A room for being away"); }) }
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| btn_ex(ui, Kind::Primary, None, "Done", 100.0, 38.0, true).clicked()).inner
         });
@@ -70,6 +72,7 @@ impl App {
         let changed = x.access != see;
         x.access = see;
         x.writers = post;
+        x.away = away;
         // One line in the log for the whole visit, however many roles were tried.
         let key = Id::unique("access_was");
         if changed { ctx.data_mut(|d| d.insert_temp(key, true)); }

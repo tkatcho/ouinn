@@ -1107,11 +1107,9 @@ impl App {
                 if talk { ui.painter().circle_stroke(at, 17.0, Stroke::new(2.0, p.leaf)); }
                 avatar(ui.painter(), at, 14.0, &us, None);
                 fancy(ui.painter(), r.left_center() + vec2(47.0, 0.0), &us.name, 14.5, &us.look, if talk { p.text } else { self.name_color(Some(c), u) }, r.width() - 80.0);
-                let hushed = self.quiet.contains(&u);
-                let quiet = self.mic_off(u) || hushed;
-                if quiet { ui.painter().text(r.right_center() - vec2(16.0, 0.0), Align2::CENTER_CENTER, if hushed { i::SPEAKER_SLASH } else { i::MICROPHONE_SLASH }, ico_fill(15.0), if hushed || self.silenced.contains(&u) { p.rose } else { p.faint }); }
+                let quiet = self.mic_off(u) || self.quiet.contains(&u);
+                self.voice_marks(ui.painter(), r.right_center() - vec2(16.0, 0.0), u, 15.0);
                 if resp.clicked() { self.show_profile(ui.ctx(), u, r.left_top() - vec2(330.0, 0.0)) }
-                if self.deaf(u) { ui.painter().text(r.right_center() - vec2(if quiet { 35.0 } else { 16.0 }, 0.0), Align2::CENTER_CENTER, i::HEADPHONES, ico(15.0), p.faint); }
                 self.person_menu(&resp, u, Some(c));
                 seen.push(u);
                 if !mine { continue }
@@ -1123,7 +1121,7 @@ impl App {
                     let s = slider(ui, vol, 0.0..=max, w, &format!("Volume of {}", us.name)).on_hover_text(if u == ME { "Your microphone" } else { "How loud they are for you" });
                     let (vol, pct) = (*vol, *vol * 100.0);
                     label(ui, format!("{pct:.0}%"), 12.0, W::M, p.sub);
-                    let lv = if talk && !quiet { (0.35 + 0.55 * ((now * 8.0 + u as f32).sin() * (now * 5.1).cos()).abs()) * (vol / max).sqrt() } else { 0.0 };
+                    let lv = if u == ME { if talk { self.audio.mic().0 } else { 0.0 } } else if talk && !quiet { (0.35 + 0.55 * ((now * 8.0 + u as f32).sin() * (now * 5.1).cos()).abs()) * (vol / max).sqrt() } else { 0.0 };
                     let b = Rect::from_min_size(s.rect.left_bottom() + vec2(0.0, -1.0), vec2(w, 3.0));
                     ui.painter().rect_filled(b, 1.5, alpha(p.active, 0.6));
                     if lv > 0.0 { ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(w * lv.min(1.0), 3.0)), 1.5, p.leaf); }

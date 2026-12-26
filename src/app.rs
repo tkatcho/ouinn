@@ -33,6 +33,10 @@ pub enum Page { App, Welcome, Settings, Community(usize) }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spot { pub page: Page, pub view: View, pub sub: usize }
 
+/// Someone being dragged to another voice channel: community and person.
+#[derive(Clone, Copy)]
+pub struct Moving(pub usize, pub usize);
+
 /// Text just selected in a conversation: where, whose message it began in, and what it says.
 pub struct Picked { pub v: View, pub salt: u8, pub msg: usize, pub by: usize, pub text: String, pub at: Pos2 }
 
@@ -65,6 +69,8 @@ pub struct Call {
     pub since: f64,
     pub muted: bool,
     pub deaf: bool,
+    /// Muted before deafening, so undeafening puts it back.
+    pub was_muted: bool,
     pub cam: bool,
     pub sharing: Option<u8>,
     pub watching: Option<usize>,
@@ -85,13 +91,12 @@ pub struct Call {
     pub focus: usize,
     pub pings: Vec<Ping>,
     pub floaters: Vec<Floater>,
-    pub noise: bool,
 }
 
 pub struct Prefs {
     pub theme: usize, pub custom_bg: [u8; 3], pub custom_accent: [u8; 3], pub zoom: f32, pub compact: bool, pub reduce_motion: bool, pub lite: bool, pub role_colors: usize, pub gap: f32,
     pub input: f32, pub output: f32, /// How loud clips and voice messages are.
-    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: bool, pub echo: bool, pub quality: usize, pub mic_test: bool, pub mirror: bool,
+    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: bool, pub echo: bool, pub quality: usize, pub even: bool, pub monitor: bool, pub mic: String, pub speaker: String, pub mirror: bool,
     pub notify: usize, pub sounds: bool, pub flash: bool, pub quiet_on: bool, pub preview_text: bool,
     pub previews: bool, pub autoplay: bool, pub send_enter: usize, pub spell: bool,
     pub dm_who: usize, pub friend_who: usize, pub activity: bool, pub typing: bool, pub receipts: bool,
@@ -189,6 +194,11 @@ pub struct App {
     /// People who muted or deafened themselves, and people who stepped out of a call.
     pub hush: HashSet<usize>,
     pub deafs: HashSet<usize>,
+    /// Deafened by someone who runs the place.
+    pub shut: HashSet<usize>,
+    /// Muted and deafened before a microphone test began.
+    pub before_test: Option<(bool, bool)>,
+    pub test_seen: bool,
     pub away: Vec<(View, usize)>,
     pub heard: Option<crate::views::voice::Heard>,
     pub next_act: (f64, usize),
@@ -225,11 +235,11 @@ impl App {
         let mut a = Self {
             page: Page::Welcome, tabs: vec![View::Chan(0, porch), View::Chan(1, den), View::Dm(0)], cur: 0, popped: vec![], back: vec![], fwd: vec![], last_chan: HashMap::new(), side: Side::Members, modal: Modal_::None,
             drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, volumes: HashMap::new(),
-            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: true, echo: true, quality: 1, mic_test: false, mirror: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
+            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: true, echo: true, quality: 1, even: true, monitor: true, mic: String::new(), speaker: String::new(), mirror: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d,
+            playing: (true, 0.0), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d,
         };
         a.last_chan.insert(0, porch);
         a
@@ -466,7 +476,7 @@ impl App {
         if new { let v = self.view(); self.pop_out(v) }
         if comma { self.page = Page::Settings }
         if self.trash.is_some() && ctx.memory(|m| m.focused().is_none()) && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) { self.undo_remove() }
-        if let Some(c) = &mut self.call { if mute { c.muted = !c.muted } if deaf { c.deaf = !c.deaf } }
+        if mute { self.toggle_mute() } if deaf { self.toggle_deaf() }
         if self.page == Page::App && matches!(self.modal, Modal_::None | Modal_::Find | Modal_::Switcher) && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) { self.open_find() }
         if esc && self.modal == Modal_::None && !Popup::is_any_open(ctx) {
             if self.profile.is_some() { self.profile = None } else if self.call.as_ref().is_some_and(|c| c.full) { self.call.as_mut().unwrap().full = false } else if matches!(self.page, Page::Settings | Page::Community(_)) { self.page = Page::App }
@@ -484,7 +494,8 @@ impl App {
         self.keys(&ctx);
         self.paste_to = None;
         set_people(self.d.users.iter().map(|u| u.handle.clone()));
-        if let Some(e) = self.audio.error() { self.rec = None; self.no_sound = true; self.say(&ctx, e) }
+        if let Some(e) = self.audio.error() { if e.contains("speakers") { self.no_sound = true } else { self.rec = None } self.say(&ctx, e) }
+        self.audio.choose(crate::audio::Choice { mic: self.prefs.mic.clone(), speaker: self.prefs.speaker.clone(), wish: crate::clean::Wish { echo: self.prefs.echo, noise: self.prefs.noise, even: self.prefs.even }, mic_gain: self.prefs.input * 1.25, monitor: self.prefs.monitor });
         self.selecting(&ctx);
         self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
@@ -519,6 +530,7 @@ impl App {
         self.track(ctx.input(|i| i.time));
         self.pop_windows(&ctx);
         self.pip(&ctx);
+        if !std::mem::take(&mut self.test_seen) && self.before_test.is_some() { self.mic_test(false) }
         self.voice_rules(&ctx);
         self.call_sounds(&ctx);
         self.overlays(&ctx);
@@ -983,6 +995,7 @@ impl App {
                 let now = art::now(ui.ctx());
                 let manage = self.can(c, "Manage channels");
                 let (mut act, mut open, mut join, mut fold, mut del, mut drop_to) = (None, None, None, None, None, None);
+                let mut moved: Option<(usize, usize)> = None;
                 for g in 0..self.d.comms[c].groups.len() {
                     if !manage && !self.d.comms[c].groups[g].chans.iter().any(|x| self.sees(c, x.id)) { continue }
                     let (gname, gopen) = { let g = &self.d.comms[c].groups[g]; (g.name.clone(), g.open) };
@@ -1021,6 +1034,12 @@ impl App {
                         else if !ch.access.is_empty() { ui.painter().text(pos2(r.right() - 17.0, r.center().y), Align2::CENTER_CENTER, i::LOCK_SIMPLE, ico(14.0), p.faint); }
                         else if is_app { ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, "app", font(11.0, W::S), p.faint); }
                         let voice = ch.kind == ChanKind::Voice;
+                        let mut over_voice = None;
+                        if voice {
+                            if resp.dnd_hover_payload::<Moving>().is_some_and(|m| m.0 == c) { over_voice = Some(id) }
+                            if let Some(m) = resp.dnd_release_payload::<Moving>() { moved = Some((m.1, id)) }
+                        }
+                        let top = r;
                         if resp.clicked() { open = Some((View::Chan(c, id), false)); if voice { join = Some(View::Chan(c, id)) } }
                         if resp.middle_clicked() { open = Some((View::Chan(c, id), true)) }
                         if let Some(d) = resp.dnd_release_payload::<usize>() { drop_to = Some((*d, g, x)) }
@@ -1053,14 +1072,29 @@ impl App {
                                 text_l(ui.painter(), pos2(r.left() + 63.0, r.center().y), &nm, font(13.5, W::M), if talk { p.text } else { p.sub }, r.width() - 110.0);
                                 let mut x = r.right() - 14.0;
                                 if sharing { ui.painter().text(pos2(x, r.center().y), Align2::CENTER_CENTER, i::MONITOR_PLAY, ico_fill(15.0), p.rose); x -= 19.0 }
-                                if self.deaf(w) { ui.painter().text(pos2(x, r.center().y), Align2::CENTER_CENTER, i::SPEAKER_SLASH, ico(14.0), p.faint); x -= 18.0 }
-                                if self.mic_off(w) { ui.painter().text(pos2(x, r.center().y), Align2::CENTER_CENTER, i::MICROPHONE_SLASH, ico(14.0), p.faint); }
+                                self.voice_marks(ui.painter(), pos2(x, r.center().y), w, 15.0);
+                                if w == ME || self.can(c, "Move people") { let resp = resp.interact(Sense::click_and_drag()); resp.dnd_set_drag_payload(Moving(c, w)); }
+                                if resp.dnd_hover_payload::<Moving>().is_some_and(|m| m.0 == c) { over_voice = Some(id) }
+                                if let Some(m) = resp.dnd_release_payload::<Moving>() { moved = Some((m.1, id)) }
                                 if resp.clicked() { self.show_profile(ui.ctx(), w, r.right_top()) }
                                 self.person_menu(&resp, w, Some(c));
                             }
+                            if over_voice == Some(id) { let r = Rect::from_min_max(top.min, pos2(top.right(), ui.min_rect().bottom())); ui.painter().rect_stroke(r, 9.0, Stroke::new(2.0, p.accent), StrokeKind::Inside); ui.painter().rect_filled(r, 9.0, alpha(p.accent, 0.10)); }
                         }
                     }
                     ui.add_space(6.0);
+                }
+                if let Some((u, to)) = moved { self.move_person(ui.ctx(), c, u, to) }
+                // The person being moved follows the pointer.
+                if let Some(m) = DragAndDrop::payload::<Moving>(ui.ctx()) && let Some(q) = ui.ctx().pointer_interact_pos() {
+                    let l = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, Id::unique("moving")));
+                    let g = l.layout_no_wrap(self.user(m.1).name.clone(), font(13.5, W::S), p.text);
+                    let r = Rect::from_min_size(q + vec2(10.0, -16.0), vec2(g.size().x + 44.0, 32.0));
+                    l.rect_filled(r, 10.0, p.raised);
+                    l.rect_stroke(r, 10.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+                    art::paint_avatar(&l, r.left_center() + vec2(18.0, 0.0), 11.0, self.user(m.1).seed, 0, false);
+                    l.galley(pos2(r.left() + 35.0, r.center().y - g.size().y * 0.5), g, p.text);
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
                 if let Some(g) = fold { let g = &mut self.d.comms[c].groups[g]; g.open = !g.open }
                 if let Some(v) = join && self.call.as_ref().is_none_or(|k| k.at != v) { self.join(ui.ctx(), v) }
@@ -1101,8 +1135,8 @@ impl App {
                     let c = self.call.as_mut().unwrap();
                     if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 30.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { c.cam = !c.cam }
                     if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 30.0, "Share your screen", c.sharing.is_some(), None).clicked() { if c.sharing.is_some() { c.sharing = None; c.watching = None } else { self.modal = Modal_::ShareScreen } }
-                    let c = self.call.as_mut().unwrap();
-                    if icon_btn_ex(ui, i::WAVEFORM, 30.0, "Background noise removal", c.noise, None).clicked() { c.noise = !c.noise }
+
+                    if icon_btn_ex(ui, i::WAVEFORM, 30.0, "Background noise removal", self.prefs.noise, None).clicked() { self.prefs.noise = !self.prefs.noise }
                 });
             });
             if leave { self.leave_call() }
@@ -1136,8 +1170,8 @@ impl App {
                     if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
                 });
                 let (m, d) = self.call.as_ref().map(|c| (c.muted, c.deaf)).unwrap_or_default();
-                if icon_btn_ex(ui, if m { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if m { "Unmute" } else { "Mute" }, false, if m { Some(p.rose) } else { None }).clicked() { if let Some(c) = &mut self.call { c.muted = !m } else { self.say(ui.ctx(), "Join a voice channel first") } }
-                if icon_btn_ex(ui, if d { i::SPEAKER_SLASH } else { i::HEADPHONES }, 32.0, if d { "Undeafen" } else { "Deafen" }, false, if d { Some(p.rose) } else { None }).clicked() { if let Some(c) = &mut self.call { c.deaf = !d } else { self.say(ui.ctx(), "Join a voice channel first") } }
+                if icon_btn_ex(ui, if m { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if m { "Unmute" } else { "Mute" }, false, None).clicked() { if self.call.is_some() { self.toggle_mute() } else { self.say(ui.ctx(), "Join a voice channel first") } }
+                if icon_btn_ex(ui, if d { i::HEADPHONES_SLASH } else { i::HEADPHONES }, 32.0, if d { "Undeafen" } else { "Deafen" }, false, None).clicked() { if self.call.is_some() { self.toggle_deaf() } else { self.say(ui.ctx(), "Join a voice channel first") } }
                 if icon_btn(ui, i::GEAR_SIX, "Settings").clicked() { self.page = Page::Settings }
             });
         });
@@ -1149,6 +1183,7 @@ impl App {
         resp.context_menu(|ui| {
             label(ui, self.user(u).name.clone(), 13.0, W::S, pal().sub);
             if menu_item(ui, i::USER_CIRCLE, "View profile", "", false).clicked() { self.show_profile(ui.ctx(), u, resp.rect.right_top()) }
+            if u == ME && let Some(c) = c { self.move_menu(ui, c, u) }
             if u != ME {
                 if matches!(self.view(), View::Chan(..) | View::Dm(_)) && menu_item(ui, i::AT, "Mention", "", false).clicked() { let key = format!("{:?}", self.view()); let h = self.user(u).handle.clone(); let d = self.drafts.entry(key).or_default(); if !d.is_empty() && !d.ends_with(' ') { d.push(' ') } d.push_str(&format!("@{h} ")) }
                 if menu_item(ui, i::CHAT_CIRCLE, "Message", "", false).clicked() { self.dm_with(u) }
@@ -1167,7 +1202,11 @@ impl App {
                     if self.can(c, "Mute others") && self.d.comms[c].groups.iter().flat_map(|g| &g.chans).any(|x| x.voice.contains(&u)) {
                         let q = self.silenced.contains(&u);
                         if menu_item(ui, if q { i::MICROPHONE } else { i::MICROPHONE_SLASH }, if q { "Unmute for everyone" } else { "Mute for everyone" }, "", !q).clicked() { if q { self.silenced.remove(&u); } else { self.silenced.insert(u); } let n = self.user(u).name.clone(); self.say(ui.ctx(), if q { format!("{n} can talk again") } else { format!("{n} is muted for everyone") }) }
+                        let q = self.shut.contains(&u);
+                        if menu_item(ui, if q { i::HEADPHONES } else { i::HEADPHONES_SLASH }, if q { "Undeafen for everyone" } else { "Deafen for everyone" }, "", !q).clicked() { if q { self.shut.remove(&u); } else { self.shut.insert(u); } let n = self.user(u).name.clone(); self.say(ui.ctx(), if q { format!("{n} can hear again") } else { format!("{n} is deafened for everyone") }) }
+                        if self.deafs.contains(&u) { ui.add(Label::new(t("They deafened themselves, so only they can undo it.", 12.5, W::R, pal().sub)).wrap()); }
                     }
+                    if self.can(c, "Move people") { self.move_menu(ui, c, u) }
                     let (kick, ban) = (self.can(c, "Remove members") && self.outranks(c, u), self.can(c, "Ban members") && self.outranks(c, u));
                     if kick || ban { menu_sep(ui) }
                     if kick && menu_item(ui, i::BOOT, "Remove from community", "", true).clicked() { let n = self.user(u).name.clone(); self.modal = Modal_::Confirm(format!("Remove {n}?"), "They can come back with a new invite.".into(), Act::Kick(c, u)) }
