@@ -287,3 +287,40 @@ fn a_server_of_three_where_two_are_strangers() {
     a.c().line(&[kb]);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// The number of a private chat can be worked out by anyone who knows both codes. Inviting someone to it "as a server"
+/// must not hand it over, whether it has been used yet or not, and whatever they answer.
+#[test]
+fn a_private_chat_cannot_pass_for_a_server() {
+    let d = place("pry");
+    let (mut a, mut b, mut m) = (Pal::new(&d, "Ann"), Pal::new(&d, "Ben"), Pal::new(&d, "Mal"));
+    let (ka, kb, km) = (a.c().me(), b.c().me(), m.c().me());
+    friends(&mut a, &mut b);
+    friends(&mut a, &mut m);
+    a.c().write(&kb, &say("a secret")).unwrap();
+    b.wait("the secret", |c, _| c.messages(&ka).len() == 1);
+    let later = SecretKey::generate();
+    let kl = *later.public().as_bytes();
+    // One with Ben, and one with somebody Ann does not know yet.
+    for (c, k) in [(talk(ka, kb), kb), (talk(ka, kl), kl)] {
+        let junk = Entry::new(&SecretKey::generate(), c, 1, 5, 5, &say("junk"));
+        for _ in 0..2 {
+            m.c().net.pry(ka, c, vec![junk.clone()]);
+            std::thread::sleep(Duration::from_millis(400));
+            a.c().answer(&c, true);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        // A friend made afterwards, with the yes still standing.
+        if k == kl { a.c().store.put_friend(&Friend { key: kl, bond: Bond::Friends, name: "Lou".into(), profile: vec![], place: vec![] }).unwrap(); }
+        a.c().write(&k, &say("another secret")).unwrap();
+        m.c().net.pry(ka, c, vec![junk]);
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!net::TAP.lock().unwrap().contains(&(km, c)), "nothing of it reaches Mal");
+        assert!(a.c().entries(&c).iter().all(|e| e.head.by == ka || e.head.by == k), "and Mal gets nothing in");
+        assert!(a.c().messages(&k).iter().all(|e| e.head.by == ka || e.head.by == k));
+    }
+    assert!(!a.c().stays().iter().any(|s| s.conv == talk(ka, kb)), "Ann is not even asked");
+    assert_eq!(a.c().messages(&km).len(), 0);
+    b.wait("both", |c, _| c.messages(&ka).len() == 2);
+    let _ = std::fs::remove_dir_all(d);
+}

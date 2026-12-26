@@ -66,6 +66,15 @@ pub struct Entry { pub head: Head, pub sig: Vec<u8>, pub body: Option<Vec<u8>> }
 pub const MAX_BODY: usize = 64 * 1024;
 const DOMAIN: &[u8] = b"porchlight entry 1";
 
+/// Whether something said in a room is itself something said in a room. Nobody writes that, and thousands of them inside
+/// each other would use up the stack while being read. So this looks at the first few bytes only, before anything else does.
+fn nested(b: &[u8]) -> bool {
+    const AT: u32 = 8;
+    let Ok((AT, b)) = postcard::take_from_bytes::<u32>(b) else { return false };
+    let Ok((_, b)) = postcard::take_from_bytes::<u64>(b) else { return false };
+    matches!(postcard::take_from_bytes::<u32>(b), Ok((AT, _)))
+}
+
 fn signed(h: &Head) -> Vec<u8> { let mut v = DOMAIN.to_vec(); v.extend(postcard::to_stdvec(h).unwrap_or_default()); v }
 
 impl Entry {
@@ -78,12 +87,12 @@ impl Entry {
     pub fn key(&self) -> Ref { Ref { by: self.head.by, n: self.head.n } }
     pub fn genuine(&self) -> bool {
         let (Ok(k), Ok(s)) = (PublicKey::from_bytes(&self.head.by), <[u8; 64]>::try_from(self.sig.as_slice())) else { return false };
-        self.head.n > 0 && self.head.order > 0
+        self.head.n > 0 && self.head.order > 0 && !self.body.as_deref().is_some_and(nested)
             && self.body.as_ref().is_none_or(|b| b.len() <= MAX_BODY && *blake3::hash(b).as_bytes() == self.head.body)
             && k.verify(&signed(&self.head), &Signature::from_bytes(&s)).is_ok()
     }
     /// `None` when it was removed, or comes from a newer version.
-    pub fn what(&self) -> Option<What> { postcard::from_bytes(self.body.as_deref()?).ok() }
+    pub fn what(&self) -> Option<What> { self.body.as_deref().filter(|b| !nested(b)).and_then(|b| postcard::from_bytes(b).ok()) }
     /// The room it belongs to, 0 outside of servers, and what happened there.
     pub fn inner(&self) -> Option<(u64, What)> { match self.what()? { What::At { room, what } => Some((room, *what)), w => Some((0, w)) } }
     /// Whether it is something to read, rather than a change to something else.
@@ -193,5 +202,23 @@ mod tests {
         let mut x = e;
         x.body = None;
         assert!(x.genuine() && x.what().is_none(), "a removed body leaves a place that still counts");
+    }
+
+    #[test]
+    fn a_room_inside_a_room_is_not_read() {
+        let a = SecretKey::generate();
+        let at = |w: What| What::At { room: 9, what: Box::new(w) };
+        let fine = Entry::new(&a, [1; 32], 1, 5, 5, &at(say("hi")));
+        assert!(fine.genuine() && matches!(fine.inner(), Some((9, What::Say { .. }))));
+        let raw = |body: Vec<u8>| { let head = Head { conv: [1; 32], by: *a.public().as_bytes(), n: 1, order: 5, at: 5, body: *blake3::hash(&body).as_bytes() }; Entry { sig: a.sign(&signed(&head)).to_bytes().to_vec(), head, body: Some(body) } };
+        let twice = Entry::new(&a, [1; 32], 1, 5, 5, &at(at(say("hi"))));
+        // As many as fit, written the short way and a longer way that means the same.
+        for e in [twice, raw(vec![8, 0].repeat(32_000)), raw(vec![0x88, 0, 0].repeat(21_000)), raw(vec![8, 0x80, 0, 0x88, 0].repeat(12_000))] {
+            assert!(!e.genuine() && e.what().is_none() && e.inner().is_none() && !e.is_talk());
+            assert!(read(std::slice::from_ref(&e)).is_empty());
+            crate::space::Space::of(&[1; 32], &[e]);
+        }
+        // Cut off anywhere, it is still only a message that cannot be read.
+        for n in 0..6 { let _ = raw(vec![8, 0x80, 0, 8, 0, 8][..n].to_vec()).what(); }
     }
 }

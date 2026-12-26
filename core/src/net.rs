@@ -53,6 +53,9 @@ pub struct Net {
 pub(crate) fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 pub fn had(k: &Key) -> String { format!("had {}", data_encoding::HEXLOWER.encode(k)) }
 fn hex(k: &Key) -> String { data_encoding::HEXLOWER.encode(k) }
+/// What came over the line about servers, and to whom, for tests.
+#[cfg(test)]
+pub(crate) static TAP: Mutex<Vec<(Key, Conv)>> = Mutex::new(vec![]);
 fn cut(s: &str, n: usize) -> String { s.chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_owned() }
 
 fn name_in(s: &Space) -> String { s.things.get("info/name").and_then(|v| postcard::from_bytes(v).ok()).unwrap_or_default() }
@@ -210,6 +213,8 @@ impl Net {
 
     /// Deal with one frame. `false` ends the connection.
     fn got(self: &Arc<Self>, who: Key, f: Frame, out: &mpsc::Sender<Frame>) -> bool {
+        #[cfg(test)]
+        match &f { Frame::SpaceEntries(c, l) if !l.is_empty() => hold(&TAP).push((self.me, *c)), Frame::SpaceHave(c, l) if !l.is_empty() => hold(&TAP).push((self.me, *c)), _ => {} }
         let friend = self.store.friend(&who);
         let bond = friend.as_ref().map(|f| f.bond);
         let friends = bond == Some(Bond::Friends);
@@ -262,9 +267,9 @@ impl Net {
             }
             Frame::Entries(list) if friends => {
                 let c = talk(self.me, who);
-                let Ok((new, _)) = self.store.take(&c, &[self.me, who], list) else { return false };
+                let Ok((new, _, no)) = self.store.take(&c, &[self.me, who], list) else { return false };
                 // Answering says what arrived, and asks for anything still missing.
-                let _ = out.try_send(self.have(&who));
+                if !no || !new.is_empty() { let _ = out.try_send(self.have(&who)); }
                 if !new.is_empty() { self.want(who, &new); self.tell(News::Said(who, new)) }
             }
             Frame::Look { name, profile, status } if friend.is_some() => {
@@ -279,6 +284,8 @@ impl Net {
             Frame::Extra(b) if (friends || hold(&self.line).contains(&who)) && b.len() <= 256 << 10 => self.tell(News::Extra(who, b)),
             Frame::Seen(k, n) => if let Some(s) = hold(&self.shows).get(&k) { s.seen(&who, n) },
             Frame::Afresh(k) if hold(&self.line).contains(&who) => if let Some(s) = hold(&self.shows).get(&k) { s.afresh() },
+            // The number of a private chat can be worked out from two codes. Joining one as if it were a server would hand it over.
+            Frame::Invite { conv, .. } if friends && self.private(&conv) => {}
             Frame::Invite { conv, name, again } if friends => {
                 let mut v = hold(&self.stays);
                 let many = v.iter().filter(|s| s.state == Step::Asked).count() >= 50;
@@ -301,7 +308,7 @@ impl Net {
             Frame::SpaceHave(conv, _) if hold(&self.spaces).get(&conv).is_some_and(|s| s.founder.is_some() && !s.members.contains_key(&who)) => { let _ = out.try_send(Frame::Out(conv)); }
             // Only from someone who could have done it.
             Frame::Out(conv) if hold(&self.spaces).get(&conv).is_some_and(|s| s.allows(&who, crate::space::may::REMOVE)) => { self.stay(&conv, Step::Gone); self.tell(News::Space(conv, vec![])) }
-            Frame::SpaceEntries(conv, list) if self.together_in(&who, &conv) => {
+            Frame::SpaceEntries(conv, list) if self.together_in(&who, &conv) || self.waiting_for(&who, &conv) => {
                 let to = self.around(&conv);
                 let new = self.take_in(conv, list);
                 if new.is_empty() { return true }
@@ -376,27 +383,39 @@ impl Net {
 
     // ---------------------------------------------------------------- servers
     fn shares<'a>(&'a self, who: &'a Key) -> impl Iterator<Item = Conv> + 'a { let v: Vec<Conv> = hold(&self.stays).iter().filter(|s| s.state == Step::Said(true)).map(|s| s.conv).collect(); v.into_iter().filter(move |c| self.together_in(who, c)) }
-    /// Whether both of us belong there. Until the first of it has arrived, whoever invited me does.
+    /// Whether both of us belong there. Only then is anything given out.
     fn together_in(&self, who: &Key, c: &Conv) -> bool {
-        let from = { let v = hold(&self.stays); let Some(s) = v.iter().find(|s| s.conv == *c && s.state == Step::Said(true)) else { return false }; s.from };
-        hold(&self.spaces).get(c).is_some_and(|s| s.members.contains_key(who) || s.founder.is_none() && from == Some(*who)) 
+        hold(&self.stays).iter().any(|s| s.conv == *c && s.state == Step::Said(true)) && hold(&self.spaces).get(c).is_some_and(|s| s.founder.is_some() && s.members.contains_key(who))
+    }
+    /// I said yes to their invitation, and nothing has come yet. They may send, but get nothing from me.
+    fn waiting_for(&self, who: &Key, c: &Conv) -> bool {
+        hold(&self.stays).iter().any(|s| s.conv == *c && s.state == Step::Said(true) && s.from == Some(*who)) && hold(&self.spaces).get(c).is_some_and(|s| s.founder.is_none())
+    }
+    /// Whether this is the number of a chat between two people, or of anything else here that is no server.
+    fn private(&self, c: &Conv) -> bool {
+        self.store.friends().iter().any(|f| talk(self.me, f.key) == *c) || !self.store.tops(c).is_empty() && hold(&self.spaces).get(c).is_none_or(|s| s.founder.is_none()) && Space::of(c, &self.store.all(c)).founder.is_none()
     }
     /// Members who are connected.
     pub fn around(&self, c: &Conv) -> Vec<Key> { let m: Vec<Key> = hold(&self.spaces).get(c).map(|s| s.members.keys().copied().collect()).unwrap_or_default(); let p = hold(&self.peers); m.into_iter().filter(|k| p.contains_key(k)).collect() }
     /// Newly connected: swap what is missing in every server we share, and pass on invitations they may not have had.
     fn meet_up(&self, who: Key, out: &mpsc::Sender<Frame>) {
         for c in self.shares(&who) { let _ = out.try_send(Frame::SpaceHave(c, self.store.tops(&c))); }
+        let wait: Vec<Conv> = hold(&self.stays).iter().filter(|s| s.state == Step::Said(true) && s.from == Some(who)).map(|s| s.conv).collect();
+        for c in wait { if self.waiting_for(&who, &c) { let _ = out.try_send(Frame::SpaceHave(c, vec![])); } }
         let mut ask = vec![];
         for (c, s) in hold(&self.spaces).iter() { if s.members.get(&who) == Some(&self.me) && !s.things.contains_key(&format!("who/{}", hex(&who))) { ask.push((*c, name_in(s))) } }
         for (conv, name) in ask { let _ = out.try_send(Frame::Invite { conv, name, again: false }); }
     }
     fn take_in(&self, c: Conv, list: Vec<Entry>) -> Vec<Entry> {
+        // It starts with its founder, and only they can have made its number. Until that has come, it could be anything.
+        let known = hold(&self.spaces).get(&c).is_some_and(|s| s.founder.is_some());
+        if !known && !list.iter().any(|e| matches!(e.what(), Some(What::Found { salt }) if e.head.conv == c && crate::space::number(&e.head.by, &salt) == c && e.genuine())) { return vec![] }
         // Anyone who was ever let in may have written something, also those who are gone by now.
         let mut people: HashSet<Key> = self.store.tops(&c).into_iter().map(|t| t.0).collect();
         if let Some(s) = hold(&self.spaces).get(&c) { people.extend(s.members.keys()) }
         for e in &list { match e.what() { Some(What::Admit { who }) => { people.insert(who); } Some(What::Found { salt }) if crate::space::number(&e.head.by, &salt) == c => { people.insert(e.head.by); } _ => {} } }
         let people: Vec<Key> = people.into_iter().collect();
-        let Ok((new, _)) = self.store.take(&c, &people, list) else { return vec![] };
+        let Ok((new, ..)) = self.store.take(&c, &people, list) else { return vec![] };
         if !new.is_empty() { self.grow(&c, &new) }
         new
     }
@@ -429,16 +448,20 @@ impl Net {
         Ok(e)
     }
     pub fn answer(self: &Arc<Self>, c: &Conv, yes: bool) {
+        let yes = yes && !self.private(c);
         self.stay(c, Step::Said(yes));
         if !yes { return }
         let s = Space::of(c, &self.store.all(c));
         hold(&self.spaces).insert(*c, s);
         let from = hold(&self.stays).iter().find(|s| s.conv == *c).and_then(|s| s.from);
         let here: Vec<Key> = hold(&self.peers).keys().copied().collect();
-        for k in here { if Some(k) == from || self.together_in(&k, c) { self.send(&k, Frame::SpaceHave(*c, self.store.tops(c))); } }
+        for k in here { if self.together_in(&k, c) { self.send(&k, Frame::SpaceHave(*c, self.store.tops(c))); } else if Some(k) == from && self.waiting_for(&k, c) { self.send(&k, Frame::SpaceHave(*c, vec![])); } }
         self.poke.notify_one();
     }
     pub fn invite(&self, c: &Conv, who: Key) { let name = hold(&self.spaces).get(c).map(name_in).unwrap_or_default(); self.send(&who, Frame::Invite { conv: *c, name, again: true }); hold(&self.dials).remove(&who); }
+    /// What somebody with a changed copy of the app could send.
+    #[cfg(test)]
+    pub(crate) fn pry(&self, who: Key, c: Conv, list: Vec<Entry>) { self.send(&who, Frame::Invite { conv: c, name: "Movie night".into(), again: true }); self.send(&who, Frame::SpaceHave(c, vec![])); self.send(&who, Frame::SpaceEntries(c, list)); }
     pub fn typing_in(&self, c: &Conv, room: u64) { for k in self.around(c) { self.send(&k, Frame::TypingIn(*c, room)); } }
     /// Look for attachments in a server that are still missing.
     pub fn fill(self: &Arc<Self>, c: &Conv) { let all = self.store.all(c); for k in self.around(c) { self.want(k, &all) } }

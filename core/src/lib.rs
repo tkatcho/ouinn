@@ -101,6 +101,8 @@ impl Core {
             (None, Some(s)) => { let k = SecretKey::from_bytes(&unspell(SECRET, s).ok_or("That isn't a recovery text")?); save_key(&store, &k)?; k }
             (None, None) => { let k = SecretKey::generate(); save_key(&store, &k)?; k }
         };
+        // Numbers stay the same, so that answers and reactions still find what they are about.
+        for e in store.mend()? { if e.head.by == *me.public().as_bytes() { store.write(&me, e.head.conv, e.head.at, &e.what().unwrap_or(What::Edit { of: Ref { by: e.head.by, n: 0 }, text: String::new() }))?; } }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("porchlight-net").enable_all().build().map_err(|e| e.to_string())?;
         let (tx, news) = std::sync::mpsc::channel();
         let net = net::Net::start(&rt, store.clone(), me.clone(), opts, tx, Box::new(wake));
@@ -146,7 +148,7 @@ impl Core {
         Ok(())
     }
 
-    pub fn messages(&self, k: &Key) -> Vec<Entry> { self.store.all(&talk(self.me(), *k)) }
+    pub fn messages(&self, k: &Key) -> Vec<Entry> { let me = self.me(); self.store.all(&talk(me, *k)).into_iter().filter(|e| e.head.by == me || e.head.by == *k).collect() }
     /// Say or change something in the conversation with a friend. It is kept here first, and reaches them when it can.
     pub fn write(&self, k: &Key, what: &What) -> Res<Entry> { let e = self.store.write(&self.me, talk(self.me(), *k), now(), what)?; self.net.wrote(*k, e.clone()); Ok(e) }
     /// How many of my entries they are known to have.

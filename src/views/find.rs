@@ -141,7 +141,7 @@ fn marked(s: &str, words: &[String], w: f32) -> text::LayoutJob {
     if low.len() == s.len() { for x in words { let mut at = 0; while let Some(k) = low[at..].find(x.as_str()) { on[at + k..at + k + x.len()].fill(true); at += k + x.len() } } }
     // Start near the first match, so it is always in view.
     let first = on.iter().position(|x| *x).unwrap_or(0);
-    let start = if first > 60 { s[..first - 40].rfind(' ').map_or(0, |k| k + 1) } else { 0 };
+    let start = if first > 60 { s[..s.floor_char_boundary(first - 40)].rfind(' ').map_or(0, |k| k + 1) } else { 0 };
     let mut job = text::LayoutJob::default();
     job.wrap = text::TextWrapping { max_width: w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let plain = text::TextFormat::simple(font(13.5, W::R), p.sub);
@@ -150,4 +150,13 @@ fn marked(s: &str, words: &[String], w: f32) -> text::LayoutJob {
     let mut a = start;
     for (k, _) in s.char_indices().filter(|(k, _)| *k > start).chain([(s.len(), ' ')]) { if k == s.len() || on[k] != on[a] { job.append(&s[a..k], 0.0, if on[a] { lit.clone() } else { plain.clone() }); a = k } }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    /// The words before a match can hold letters of any length.
+    #[test]
+    fn matches_far_into_accented_text() {
+        for pad in ["ü", "你", "\u{1F642}", "aü ", "e"] { for n in 0..90 { let _ = super::marked(&format!("{}needle ü", pad.repeat(n)), &["needle".into()], 300.0); } }
+    }
 }

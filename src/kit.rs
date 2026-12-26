@@ -418,6 +418,9 @@ pub fn pickable(ui: &Ui, r: &Response, at: Pos2, g: Arc<Galley>, col: Color32) {
     if r.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Default) }
 }
 
+/// Where the first word of a text ends. Its first letter always belongs to it.
+fn word_end(s: &str) -> usize { let n = s.chars().next().map_or(0, |c| c.len_utf8()); s[n..].find([' ', '\n', '*', '~', '`']).map_or(s.len(), |e| e + n) }
+
 /// A whole message: quoted lines, numbered lines and plain ones. `quotes` says which message each
 /// quoted passage came from. Clicking one returns "jump:" and that message's number.
 pub fn body(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str, quotes: &[(String, usize)]) -> Option<String> {
@@ -517,14 +520,14 @@ fn rich_r(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> (Option<St
             rest = &r[e + 1..];
             continue;
         }
-        let end = rest[1.min(rest.len())..].find([' ', '\n', '*', '~', '`']).map(|e| e + 1).filter(|e| rest.is_char_boundary(*e)).unwrap_or(rest.len());
         let first = rest.chars().next().unwrap();
+        // Letters can be up to four bytes long.
+        let end = word_end(rest);
         if first.is_whitespace() {
             push(&mut job, &mut chars, &rest[..first.len_utf8()], bold, ital, strike);
             rest = &rest[first.len_utf8()..];
             continue;
         }
-        let end = if rest.is_char_boundary(end) { end } else { rest.len() };
         let word = &rest[..end];
         let core = word.trim_end_matches([',', '.', '!', '?', ')']);
         if let Some(n) = emoji_name(core) {
@@ -669,4 +672,18 @@ pub fn at<R>(ui: &mut Ui, b: UiBuilder, add: impl FnOnce(&mut Ui) -> R) -> Inner
     let mut c = ui.new_child(b);
     let inner = add(&mut c);
     InnerResponse { inner, response: c.response() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// What anybody may write must never end the app. Some of these did.
+    #[test]
+    fn any_text_can_be_drawn() {
+        let texts = ["über cool", "hello über", "é", "\u{1F642} hi", "hi \u{1F642}", "**é** ~~ü~~ *ñ*", "> é", "- ñ\n- 你好 世界", "1. ß", "`ü` `", "\u{202E}abc", "\u{200B}", "—", "“quoted”", "@ü #é httpé", "", "**", "*`~~", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family", "\u{A0}x", "e\u{301}"];
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        for _ in 0..2 { let _ = ctx.run_ui(Default::default(), |ui| for t in texts { body(ui, t, 15.0, Color32::WHITE, "me", &[("quote".into(), 3)]); }); }
+        for t in texts { let mut r = t; while !r.is_empty() { let e = word_end(r); assert!(e > 0 && r.is_char_boundary(e)); r = &r[e..] } }
+    }
 }

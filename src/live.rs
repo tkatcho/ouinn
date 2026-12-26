@@ -37,9 +37,12 @@ pub struct Live {
 /// Where everything is kept.
 pub fn home() -> PathBuf { std::env::var_os("PORCHLIGHT_HOME").map(PathBuf::from).unwrap_or_else(|| dirs::data_local_dir().or_else(dirs::home_dir).unwrap_or_default().join("Porchlight")) }
 
+/// When something was written, for showing. The date is whatever the writer's computer said, so it is brought back to one
+/// that can be: not before 2000, and not in the future.
 fn stamp(ms: i64) -> (String, &'static str) {
     use chrono::{Datelike, Local, TimeZone};
-    let Some(t) = Local.timestamp_millis_opt(ms).single() else { return ("?".into(), "Some day") };
+    let ms = ms.clamp(946_771_200_000, core::now().max(946_771_200_000));
+    let Some(t) = Local.timestamp_millis_opt(ms).earliest() else { return ("?".into(), "Some day") };
     let days = Local::now().date_naive().signed_duration_since(t.date_naive()).num_days();
     let day = match days { ..=0 => "Today".to_owned(), 1 => "Yesterday".into(), 2..=6 => t.format("%A").to_string(), _ if t.year() == Local::now().year() => t.format("%A, %B %-d").to_string(), _ => t.format("%B %-d, %Y").to_string() };
     (t.format("%-I:%M %p").to_string(), fixed(&day))
@@ -672,7 +675,7 @@ pub struct Ink { color: [u8; 4], w: f32, pts: Vec<(u16, u16)>, on: Option<Key>, 
 
 fn closes(until: i64, now: i64) -> String {
     if until == 0 { return String::new() }
-    let m = (until - now + 30_000) / 60_000;
+    let m = until.saturating_sub(now).saturating_add(30_000) / 60_000;
     if until <= now { return "closed".into() }
     let (n, s) = if m >= 2160 { ((m + 720) / 1440, "days") } else if m >= 1410 { (1, "day") } else if m >= 120 { ((m + 30) / 60, "hours") } else if m >= 60 { (1, "hour") } else if m >= 2 { (m, "minutes") } else { return "closes in a minute".into() };
     format!("closes in {n} {s}")
@@ -681,3 +684,19 @@ fn closes(until: i64, now: i64) -> String {
 pub fn lived_in() -> bool { core::lived_in(Path::new(&home())) }
 #[allow(dead_code)]
 fn _is_send(a: Arc<Voice>) -> impl Send { a }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A date comes from someone else's computer and can be anything. Two of these used to end the app at every start.
+    #[test]
+    fn any_date_can_be_shown() {
+        for ms in [i64::MIN, -8_334_601_228_800_000, -1, 0, 1, 951_826_800_000, core::now(), core::now() + 86_400_000 * 400, 8_210_266_876_799_999, i64::MAX] {
+            let (at, day) = stamp(ms);
+            assert!(at.ends_with("AM") || at.ends_with("PM"), "{ms}: {at}");
+            assert!(day == "Today" || day.ends_with("2000") || day.contains(','), "{ms}: {day}");
+            let _ = closes(ms, core::now());
+        }
+        assert_eq!(stamp(i64::MAX).1, "Today");
+    }
+}
