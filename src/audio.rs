@@ -81,9 +81,8 @@ impl Voice {
 
 /// What the person chose. An empty device name means whatever the system uses.
 #[derive(Clone, PartialEq)]
-pub struct Choice { pub mic: String, pub speaker: String, pub wish: Wish, pub mic_gain: f32, /// Play the microphone back at once during a test, rather than after talking.
-    pub monitor: bool }
-impl Default for Choice { fn default() -> Self { Self { mic: String::new(), speaker: String::new(), wish: Wish { echo: true, noise: Noise::Strong, even: true }, mic_gain: 1.0, monitor: false } } }
+pub struct Choice { pub mic: String, pub speaker: String, pub wish: Wish, pub mic_gain: f32 }
+impl Default for Choice { fn default() -> Self { Self { mic: String::new(), speaker: String::new(), wish: Wish { echo: true, noise: Noise::Strong, even: true }, mic_gain: 1.0 } } }
 
 /// The microphone right now: loudness from 0 to 1, and how sure it is that somebody is speaking.
 #[derive(Default, Clone, Copy)]
@@ -91,14 +90,6 @@ struct Live { level: f32, voice: f32 }
 
 #[derive(Default)]
 struct Take { on: bool, rate: u32, pcm: Vec<f32>, levels: Vec<f32>, sum: f32, n: u32 }
-
-/// Hearing myself the way others would. Played back afterwards, since a voice that comes straight back out of the
-/// speakers goes into the microphone again and sounds like an echo that nobody else would hear.
-#[derive(Default)]
-struct Trial { clean: Vec<f32>, raw: Vec<f32>, spoke: u32, quiet: u32, playing: bool, done: Option<(Arc<Voice>, Arc<Voice>)> }
-pub const TRIAL: usize = usize::MAX;
-/// A test stops by itself after this many blocks.
-const TRIAL_MAX: usize = 1000;
 
 struct Playing { id: usize, voice: Arc<Voice>, at: f64, paused: bool, gain: f32 }
 
@@ -108,7 +99,7 @@ struct Shared { /// Short sounds on their way out, and how far along each one is
     keep: AtomicBool, /// Listening for a call, and for a microphone test.
     call: AtomicBool, test: AtomicBool,
     choice: Mutex<Choice>, live: Mutex<Live>, /// Microphones and speakers found, by name.
-    found: Mutex<(Vec<String>, Vec<String>)>, trial: Mutex<Trial>, /// The thread that cleans, and the microphone it is working for.
+    found: Mutex<(Vec<String>, Vec<String>)>, /// The thread that cleans, and the microphone it is working for.
     wash: OnceLock<Sender<Wash>>,
     /// What the speakers are about to play, for echo removal, and the microphone on its way back to the ears.
     heard: Mutex<VecDeque<f32>>, back: Mutex<VecDeque<f32>>, take: Mutex<Take>, play: Mutex<Option<Playing>>, err: Mutex<Option<String>> }
@@ -131,7 +122,7 @@ impl Audio {
             let sh = self.sh.clone();
             std::thread::spawn(move || {
                 let (mut mic, mut out) = (None, None);
-                let want = |sh: &Shared| hold(&sh.take).on || sh.call.load(Ordering::Relaxed) || sh.test.load(Ordering::Relaxed) && !hold(&sh.trial).playing;
+                let want = |sh: &Shared| hold(&sh.take).on || sh.call.load(Ordering::Relaxed) || sh.test.load(Ordering::Relaxed);
                 loop {
                     let mut tune = false;
                     match rx.recv_timeout(Duration::from_millis(250)) {
@@ -206,15 +197,10 @@ impl Audio {
     pub fn test(&self, on: bool) {
         if self.sh.test.swap(on, Ordering::Relaxed) == on { return }
         hold(&self.sh.back).clear();
-        { let mut t = hold(&self.sh.trial); *t = Trial { done: t.done.take(), ..Default::default() } }
-        if on { self.pause() } else if self.current() == Some(TRIAL) { self.pause() }
+        if on { self.pause() }
         self.send(Cmd::Mic);
         if on { self.send(Cmd::Play) }
     }
-    /// Whether the test is playing back what was said.
-    pub fn replaying(&self) -> bool { hold(&self.sh.trial).playing }
-    /// The last test, cleaned and as it came in.
-    pub fn tried(&self) -> Option<(Arc<Voice>, Arc<Voice>)> { hold(&self.sh.trial).done.clone() }
     /// Loudness from 0 to 1, and whether somebody is speaking.
     pub fn mic(&self) -> (f32, bool) { let l = *hold(&self.sh.live); (l.level, l.voice > 0.6 && l.level > 0.12) }
     pub fn look(&self) { self.send(Cmd::Look) }
@@ -359,7 +345,6 @@ fn washer(sh: &Arc<Shared>) -> Sender<Wash> {
 fn block(sh: &Shared, clean: &mut Cleaner, b: &mut [f32]) {
     let c = hold(&sh.choice).clone();
     let testing = sh.test.load(Ordering::Relaxed);
-    let raw = (testing && !c.monitor).then(|| b.to_vec());
     let voice = clean.run(c.wish, b);
     let mut sum = 0.0;
     for s in b.iter_mut() { *s = (*s * c.mic_gain).clamp(-1.0, 1.0); sum += *s * *s }
@@ -375,23 +360,7 @@ fn block(sh: &Shared, clean: &mut Cleaner, b: &mut [f32]) {
         if t.pcm.len() as f32 > LIMIT * RATE as f32 { t.on = false }
     }
     drop(t);
-    if let Some(raw) = raw {
-        let mut t = hold(&sh.trial);
-        if t.playing { return }
-        t.clean.extend_from_slice(b);
-        t.raw.extend(raw.iter().map(|x| x * c.mic_gain));
-        if voice > 0.6 { t.spoke += 1; t.quiet = 0 } else { t.quiet += 1 }
-        // Done once they have said something and then paused.
-        if t.spoke > 40 && t.quiet > 120 || t.clean.len() > TRIAL_MAX * BLOCK {
-            let v = |pcm: Vec<f32>| Arc::new(Voice { rate: RATE, secs: pcm.len() as f32 / RATE as f32, bars: vec![], pcm: OnceLock::from(pcm.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect::<Vec<i16>>()), seed: 0 });
-            let (a, b) = (v(std::mem::take(&mut t.clean)), v(std::mem::take(&mut t.raw)));
-            t.done = Some((a.clone(), b));
-            // The sound first. Whoever sees "playing" with nothing to play takes it for finished.
-            *hold(&sh.play) = Some(Playing { id: TRIAL, voice: a, at: 0.0, paused: false, gain: 1.0 });
-            t.playing = true;
-        }
-    }
-    if c.monitor && testing {
+    if testing {
         let mut q = hold(&sh.back);
         q.extend(b.iter());
         // Never let the delay build up.

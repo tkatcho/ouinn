@@ -85,7 +85,7 @@ impl App {
         self.eyes.cam_err = Some(why.clone());
         if let Some(c) = &mut self.call && c.cam { c.cam = false; self.say(ctx, why) }
     }
-    pub fn stop_share(&mut self) { if let Some(c) = &mut self.call { c.sharing = None; if c.watching == Some(ME) { c.watching = None } if c.split == Some(ME) { c.split = None } } }
+    pub fn stop_share(&mut self) { if let Some(c) = &mut self.call { c.sharing = None; if c.watching == Some(ME) { c.watching = None } c.split.retain(|w| *w != ME); c.out.retain(|w| *w != ME); } }
     pub fn share_button(&mut self) { if self.call.as_ref().is_some_and(|c| c.sharing.is_some()) { self.stop_share() } else { self.modal = Modal_::ShareScreen } }
 
     /// My camera, if it is on and has sent something. Everyone else sees it the right way around.
@@ -212,8 +212,8 @@ impl App {
         let new = self.eyes.share.as_ref().is_none_or(|f| f.from.key != s.key);
         if new { c.strokes.retain(|x| x.on != ME); self.eyes.share_tex = None }
         c.sharing = Some(2);
-        c.watching = Some(ME);
-        c.split = None;
+        // Changing the quality leaves the view alone.
+        if new && !c.out.contains(&ME) { c.watching = Some(ME); c.split.clear() }
         if new || self.eyes.share.as_ref().is_some_and(|f| f.quality != q || f.cursor != self.prefs.pointer) { self.eyes.share = Some(Feed::open(ctx, &s, q, self.prefs.pointer)) }
         if self.eyes.tap.as_ref().is_none_or(|t| t.from != self.eyes.sound) { self.eyes.tap = Some(Tap::open(&self.eyes.sound)) }
     }

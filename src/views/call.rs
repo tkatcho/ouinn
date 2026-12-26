@@ -11,6 +11,29 @@ use eframe::egui::emath::Rot2;
 pub const INKS: [u32; 6] = [0xFFC145, 0xF2808E, 0x83B8EB, 0x92CE92, 0xFFFFFF, 0x1B161D];
 const REACTS: [&str; 6] = ["clap", "joy", "heart", "scream", "fire", "eyes"];
 
+/// Streams side by side at most.
+const MOST: usize = 4;
+fn stream_id(who: usize) -> ViewportId { ViewportId::from_hash_of(("stream", who)) }
+
+/// Places for a few wide pictures, as large as they can all be. A row that is not full sits in the middle.
+fn tiles(area: Rect, n: usize) -> Vec<Rect> {
+    let gap = 10.0;
+    let size = |cols: usize| { let rows = n.div_ceil(cols); vec2((area.width() - gap * (cols as f32 - 1.0)) / cols as f32, (area.height() - gap * (rows as f32 - 1.0)) / rows as f32) };
+    let wide = |s: Vec2| s.x.min(s.y * 16.0 / 9.0);
+    let cols = (1..=n.max(1)).rev().max_by(|a, b| wide(size(*a)).total_cmp(&wide(size(*b)))).unwrap_or(1);
+    let mut s = size(cols);
+    // Tall leftovers go around the group, not between the pictures.
+    if n > 1 { s = vec2(s.x.min(s.y * 16.0 / 9.0), s.y.min(s.x / 1.6)) }
+    let rows = n.div_ceil(cols) as f32;
+    let top = area.center().y - (rows * s.y + (rows - 1.0) * gap) * 0.5;
+    (0..n).map(|k| {
+        let row = k / cols;
+        let here = if (row + 1) * cols > n { n - row * cols } else { cols };
+        let x = area.center().x - (here as f32 * s.x + (here as f32 - 1.0) * gap) * 0.5 + (k % cols) as f32 * (s.x + gap);
+        Rect::from_min_size(pos2(x, top + row as f32 * (s.y + gap)), s)
+    }).collect()
+}
+
 impl App {
     pub fn join(&mut self, ctx: &Context, v: View) {
         self.mic_test(false);
@@ -21,7 +44,7 @@ impl App {
         self.leave_call();
         self.side = if matches!(v, View::Chan(..)) { Side::Members } else { self.side };
         let watch = self.people(v).contains(&10).then_some(10);
-        self.call = Some(Call { at: v, since: ctx.input(|i| i.time), muted, deaf, was_muted: was, cam: false, sharing: None, watching: watch, full: false, undone: vec![], live: false, live_on: 0, split: None, last: None, focus: self.people(v).first().copied().unwrap_or(ME), tool: 1, ink: 0, thick: 4.0, strokes: if watch.is_some() { demo_ink() } else { vec![] }, pings: vec![], floaters: vec![] });
+        self.call = Some(Call { at: v, since: ctx.input(|i| i.time), muted, deaf, was_muted: was, cam: false, sharing: None, watching: watch, full: false, undone: vec![], live: false, live_on: 0, split: vec![], out: vec![], last: None, focus: self.people(v).first().copied().unwrap_or(ME), tool: 1, ink: 0, thick: 4.0, strokes: if watch.is_some() { demo_ink() } else { vec![] }, pings: vec![], floaters: vec![] });
         self.say(ctx, if away { "You're away. Undeafen when you're back" } else { "You're in" });
     }
     pub fn leave_call(&mut self) { self.call = None }
@@ -33,12 +56,12 @@ impl App {
     /// Everyone sharing a screen in this call.
     pub fn sharers(&self, v: View) -> Vec<usize> {
         let who = self.people(v);
-        let mut out: Vec<usize> = if who.contains(&10) { [10, 1].into_iter().filter(|u| who.contains(u)).collect() } else { vec![] };
+        let mut out: Vec<usize> = if who.contains(&10) { [10, 1, 8].into_iter().filter(|u| who.contains(u)).collect() } else { vec![] };
         if self.call.as_ref().is_some_and(|c| c.at == v && c.sharing.is_some()) { out.push(ME) }
         out
     }
     pub fn stream_scene(&self, who: usize) -> u8 {
-        match who { ME => self.call.as_ref().and_then(|c| c.sharing).unwrap_or(2), 10 => 7, _ => 3 }
+        match who { ME => self.call.as_ref().and_then(|c| c.sharing).unwrap_or(2), 10 => 7, 8 => 5, _ => 3 }
     }
     pub fn mic_off(&self, u: usize) -> bool { self.hush.contains(&u) || self.deafs.contains(&u) || self.silenced.contains(&u) || (u == ME && self.call.as_ref().is_some_and(|c| c.muted)) }
 
@@ -67,23 +90,30 @@ impl App {
 
         let dock_h = 78.0;
         let area = Rect::from_min_max(full.min + vec2(14.0, 14.0), full.max - vec2(14.0, dock_h));
-        let live = self.sharers(v);
-        {
+        let all = self.sharers(v);
+        let live: Vec<usize> = {
             let c = self.call.as_mut().unwrap();
-            c.watching = c.watching.filter(|w| live.contains(w)).or(c.split.filter(|w| live.contains(w)));
-            c.split = c.split.filter(|w| live.contains(w) && c.watching != Some(*w));
-        }
-        let watching = self.call.as_ref().and_then(|c| c.watching);
-        if let Some(w) = watching {
-            let strip = if area.height() > 330.0 { 104.0 } else { 0.0 };
+            c.out.retain(|w| all.contains(w));
+            let live: Vec<usize> = all.iter().copied().filter(|w| !c.out.contains(w)).collect();
+            let mut show: Vec<usize> = c.watching.into_iter().chain(c.split.iter().copied()).filter(|w| live.contains(w)).collect();
+            show.truncate(MOST);
+            c.watching = (!show.is_empty()).then(|| show.remove(0));
+            c.split = show;
+            live
+        };
+        let show: Vec<usize> = { let c = self.call.as_ref().unwrap(); c.watching.into_iter().chain(c.split.iter().copied()).collect() };
+        if !show.is_empty() {
+            let shelf = self.prefs.shelf;
+            let strip = if shelf && area.height() > 330.0 { 104.0 } else { 0.0 };
             let screen = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip));
-            let pic = screen.with_max_y(screen.bottom() - 56.0);
-            match self.call.as_ref().and_then(|c| c.split) {
-                Some(o) if pic.width() > pic.height() * 1.25 => { let (a, b) = pic.split_left_right_at_fraction(0.5); self.share(ui, a.with_max_x(a.right() - 5.0), w, v); self.share(ui, b.with_min_x(b.left() + 5.0), o, v) }
-                Some(o) => { let (a, b) = pic.split_top_bottom_at_fraction(0.5); self.share(ui, a.with_max_y(a.bottom() - 5.0), w, v); self.share(ui, b.with_min_y(b.top() + 5.0), o, v) }
-                None => self.share(ui, pic, w, v),
-            }
-            self.ink_bar(ui, Rect::from_min_max(pos2(screen.left(), pic.bottom() + 6.0), screen.max));
+            let pic = screen.with_max_y(screen.bottom() - if shelf { 68.0 } else { 14.0 });
+            // Without the tools in reach, a click on the picture should not draw.
+            let tool = self.call.as_ref().unwrap().tool;
+            if !shelf { self.call.as_mut().unwrap().tool = 0 }
+            for (who, r) in show.iter().zip(tiles(pic, show.len())) { self.share(ui, r, *who, v, None); }
+            if !shelf { self.call.as_mut().unwrap().tool = tool }
+            self.shelf_handle(ui, pos2(pic.center().x, pic.bottom() + 8.0));
+            if shelf { self.ink_bar(ui, Rect::from_min_max(pos2(screen.left(), pic.bottom() + 18.0), screen.max)) }
             if strip > 0.0 {
                 let n = who.len() as f32;
                 let tw = ((area.width() - (n - 1.0) * 8.0) / n).min(168.0);
@@ -173,19 +203,76 @@ impl App {
         ui.painter().galley(pos2(tag.left() + marks + 8.0, tag.center().y - g.size().y * 0.5), g, Color32::WHITE);
         if sharing && !small { let b = Rect::from_min_size(r.right_top() + vec2(-86.0, 10.0), vec2(76.0, 24.0)); ui.painter().rect_filled(b, 8.0, p.rose); ui.painter().text(b.center(), Align2::CENTER_CENTER, "Sharing", font(12.5, W::B), ink_on(p.rose)); }
         if small && sharing { ui.painter().text(r.right_top() + vec2(-15.0, 14.0), Align2::CENTER_CENTER, i::MONITOR_PLAY, ico_fill(17.0), p.rose); }
-        if resp.clicked() { if sharing { let c = self.call.as_mut().unwrap(); if c.split.is_some() && c.watching != Some(u) { c.split = Some(u) } else { c.watching = Some(u) } } else { self.show_profile(ui.ctx(), u, r.center()) } }
+        if resp.clicked() { if sharing { self.pick_stream(ui.ctx(), u) } else { self.show_profile(ui.ctx(), u, r.center()) } }
         self.person_menu(&resp, u, Self::comm_of(v));
     }
 
-    /// A shared screen with ink, pings and floating reactions on top.
-    fn share(&mut self, ui: &mut Ui, area: Rect, who: usize, v: View) {
+    /// Someone's stream was picked from the row of people. In split view it joins the others, or leaves them.
+    fn pick_stream(&mut self, ctx: &Context, u: usize) {
+        let c = self.call.as_mut().unwrap();
+        if c.out.contains(&u) { return ctx.send_viewport_cmd_to(stream_id(u), ViewportCommand::Focus) }
+        if c.split.is_empty() || c.watching.is_none() { c.watching = Some(u); return }
+        if c.watching == Some(u) { c.watching = Some(c.split.remove(0)) }
+        else if let Some(k) = c.split.iter().position(|w| *w == u) { c.split.remove(k); }
+        else { c.split.truncate(MOST - 2); c.split.push(u) }
+    }
+
+    /// A small tab that folds the tools and people away, and brings them back.
+    fn shelf_handle(&mut self, ui: &mut Ui, at: Pos2) {
+        let p = pal();
+        let up = !self.prefs.shelf;
+        let tip = if up { "Show tools and people" } else { "Hide tools and people" };
+        let hit = named(ui.interact(Rect::from_center_size(at, vec2(96.0, 18.0)), ui.scope_id().with("shelf"), Sense::click_and_drag()), Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
+        let r = Rect::from_center_size(at, vec2(52.0, 14.0));
+        ui.painter().rect_filled(r, 7.0, if hit.hovered() || hit.dragged() { p.active } else { p.raised });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, if up { i::CARET_UP } else { i::CARET_DOWN }, ico(12.0), if hit.hovered() { p.text } else { p.sub });
+        // Pulling it the right way does the same as a click.
+        let pull = if hit.dragged() { hit.interact_pointer_pos().map_or(0.0, |q| q.y - at.y) } else { 0.0 };
+        if hit.clicked() || pull > 22.0 && !up || pull < -22.0 && up { self.prefs.shelf = up }
+        hit.on_hover_text(tip);
+    }
+
+    /// Streams that were moved out, each in a window that can be any size and on any screen.
+    pub fn stream_windows(&mut self, ctx: &Context) {
+        let Some((v, out)) = self.call.as_ref().map(|c| (c.at, c.out.clone())) else { return };
+        let live = self.sharers(v);
+        for who in out {
+            if !live.contains(&who) { if let Some(c) = &mut self.call { c.out.retain(|w| *w != who) } continue }
+            let name = if who == ME { "Your stream".to_owned() } else { format!("{}'s stream", self.user(who).name.split(' ').next().unwrap()) };
+            let mut back = false;
+            ctx.show_viewport_immediate(stream_id(who), ViewportBuilder::default().with_title(format!("{name} · Porchlight")).with_inner_size([1120.0, 630.0]).with_min_inner_size([360.0, 220.0]), |ui, _| {
+                let all = ui.max_rect();
+                ui.painter().rect_filled(all, 0.0, Color32::BLACK);
+                let (still, busy, full, esc, f11, shut) = ui.input(|i| (i.pointer.time_since_last_movement(), i.pointer.any_down(), i.viewport().fullscreen.unwrap_or(false), i.key_pressed(Key::Escape), i.key_pressed(Key::F11), i.viewport().close_requested()));
+                art::animate(ui.ctx());
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
+                // Everything on top of the picture goes away while the mouse rests.
+                let show = ui.ctx().pointer_hover_pos().is_some() && (still < 2.2 || busy);
+                let act = self.share(ui, all, who, v, Some(show));
+                let drawing = self.call.as_ref().is_some_and(|c| c.live);
+                if show && !drawing && all.height() > 260.0 { self.ink_bar(ui, Rect::from_min_max(pos2(all.left() + 10.0, all.bottom() - 60.0), all.max - vec2(10.0, 10.0))) }
+                if act == Some(5) || f11 || esc && full { ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full)) }
+                back = act == Some(6) || shut;
+            });
+            if back && let Some(c) = &mut self.call {
+                c.out.retain(|w| *w != who);
+                // It goes back to where it came from, next to whatever is being watched now.
+                if c.watching.is_none() { c.watching = Some(who) } else if c.split.len() + 1 < MOST { c.split.push(who) }
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// A shared screen with ink, pings and floating reactions on top. In a window of its own, `alone` says whether to
+    /// show the buttons, and the button that was pressed comes back.
+    fn share(&mut self, ui: &mut Ui, area: Rect, who: usize, v: View, alone: Option<bool>) -> Option<u8> {
         let p = pal();
         let asp = if who == ME { self.my_shape().unwrap_or(16.0 / 9.0) } else { 16.0 / 9.0 };
         let w = area.width().min(area.height() * asp);
         let r = Rect::from_center_size(area.center(), vec2(w, w / asp));
         let now = art::now(ui.ctx());
         let scene = self.stream_scene(who);
-        self.paint_share(ui.painter(), r, who, 14);
+        self.paint_share(ui.painter(), r, who, if alone.is_some() { 0 } else { 14 });
         if scene == 7 && who != ME { game_hud(ui.painter(), r, now, self) }
         let resp = ui.interact(r, ui.scope_id().with(("ink", who)), Sense::click_and_drag());
         let names: Vec<(usize, String, Color32)> = self.people(self.call.as_ref().unwrap().at).iter().chain(&[ME]).map(|u| (*u, self.user(*u).name.split(' ').next().unwrap().to_owned(), self.user(*u).look.c1)).collect();
@@ -261,29 +348,50 @@ impl App {
         }
         if c.tool > 0 && resp.contains_pointer() { ui.ctx().set_cursor_icon(if c.tool == 6 { CursorIcon::Cell } else { CursorIcon::Crosshair }) }
 
+        if alone == Some(false) { return None }
         // top bar
         let first = names.iter().find(|n| n.0 == who).map(|n| n.1.clone()).unwrap_or_default();
         let mine = if who == ME { self.my_share() } else { None };
-        let s = if let Some((n, ..)) = &mine { format!("You are sharing {}", if n.chars().count() > 22 { n.chars().take(21).collect::<String>() + "…" } else { n.clone() }) } else if who == ME { "You are sharing".to_owned() } else { format!("{first}'s screen") };
-        let split = self.call.as_ref().unwrap().split.is_some();
-        let live = self.sharers(v);
-        let small = r.width() < 560.0;
+        let short = |s: &str, n: usize| if s.chars().count() > n { s.chars().take(n - 1).collect::<String>() + "…" } else { s.to_owned() };
+        let s = if let Some((n, ..)) = &mine { format!("You are sharing {}", short(n, 22)) } else if who == ME { "You are sharing".to_owned() } else { format!("{first}'s screen") };
+        let c = self.call.as_ref().unwrap();
+        let split = !c.split.is_empty();
+        let others: Vec<usize> = self.sharers(v).into_iter().filter(|w| *w != who && !c.out.contains(w)).collect();
+        let all = self.sharers(v);
+        let at = all.iter().position(|w| *w == who).unwrap_or(0);
+        let after = (1..all.len()).map(|k| all[(at + k) % all.len()]).find(|w| others.contains(w));
+        // From the right edge inward.
         let mut btns: Vec<(u8, &str, &str)> = vec![];
-        if who == ME { btns.push((4, i::SLIDERS_HORIZONTAL, "Change")) }
-        if split { btns.push((0, i::FRAME_CORNERS, "Only this one")) } else {
+        if alone.is_some() {
+            let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            btns.push((6, i::ARROWS_IN, "Put back"));
+            btns.push((5, i::FRAME_CORNERS, if full { "Leave full screen" } else { "Full screen" }));
+        } else if split {
+            btns.push((7, i::X, "Take out"));
+            btns.push((8, i::ARROW_SQUARE_OUT, "Own window"));
+            btns.push((0, i::FRAME_CORNERS, "Only this one"));
+        } else {
             btns.push((1, i::X, "Back to everyone"));
-            if live.len() > 1 { btns.push((2, i::COLUMNS, "Split view")); btns.push((3, i::ARROW_RIGHT, "Next stream")) }
+            btns.push((8, i::ARROW_SQUARE_OUT, "Own window"));
+            if !others.is_empty() { btns.push((2, i::SQUARES_FOUR, "Split view")); btns.push((3, i::ARROW_RIGHT, "Next stream")) }
         }
+        if who == ME && alone.is_none() { btns.push((4, i::SLIDERS_HORIZONTAL, "Change")) }
+        let word = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font(13.0, W::S), Color32::WHITE).size().x + 46.0;
         let g = ui.painter().layout_no_wrap(s, font(13.5, W::S), Color32::WHITE);
-        let b = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(g.size().x + if small { 38.0 } else { 108.0 }, 30.0));
-        ui.painter().rect_filled(b, 10.0, Color32::from_black_alpha(165));
-        ui.painter().circle_filled(b.left_center() + vec2(15.0, 0.0), 4.0, p.rose);
-        ui.painter().galley(pos2(b.left() + 26.0, b.center().y - g.size().y * 0.5), g, Color32::WHITE);
-        if !small { ui.painter().text(b.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, mine.as_ref().map_or("1080p 60", |m| &m.1), font(12.5, W::M), Color32::from_gray(200)); }
-        if let Some((_, _, real)) = &mine { ui.interact(b, ui.scope_id().with("sending"), Sense::hover()).on_hover_text(real); }
+        // Words when they all fit, only icons when they do not, and the name goes last.
+        let small = 24.0 + g.size().x + 114.0 + btns.iter().map(|b| word(b.2)).sum::<f32>() > r.width();
+        let bare = 24.0 + g.size().x + 44.0 + btns.len() as f32 * 38.0 > r.width();
+        let b = Rect::from_min_size(r.min + vec2(12.0, 12.0), if bare { Vec2::ZERO } else { vec2(g.size().x + if small { 38.0 } else { 108.0 }, 30.0) });
+        if !bare {
+            ui.painter().rect_filled(b, 10.0, Color32::from_black_alpha(165));
+            ui.painter().circle_filled(b.left_center() + vec2(15.0, 0.0), 4.0, p.rose);
+            ui.painter().galley(pos2(b.left() + 26.0, b.center().y - g.size().y * 0.5), g, Color32::WHITE);
+            if !small { ui.painter().text(b.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, mine.as_ref().map_or("1080p 60", |m| &m.1), font(12.5, W::M), Color32::from_gray(200)); }
+            if let Some((_, _, real)) = &mine { ui.interact(b, ui.scope_id().with("sending"), Sense::hover()).on_hover_text(real); }
+        }
         // The sound that goes along, moving when there is any.
         if who == ME && let Some((name, level)) = self.my_sound() {
-            let s = Rect::from_min_size(pos2(b.left(), b.bottom() + 6.0), vec2(82.0, 26.0));
+            let s = Rect::from_min_size(pos2(r.left() + 12.0, r.top() + 48.0), vec2(82.0, 26.0));
             ui.painter().rect_filled(s, 10.0, Color32::from_black_alpha(165));
             ui.painter().text(s.left_center() + vec2(15.0, 0.0), Align2::CENTER_CENTER, i::SPEAKER_HIGH, ico(14.0), Color32::WHITE);
             for k in 0..7 { ui.painter().rect_filled(Rect::from_min_size(pos2(s.left() + 28.0 + k as f32 * 7.0, s.center().y - 5.0), vec2(4.5, 10.0)), 2.0, if (k as f32) < level * 7.0 { p.leaf } else { Color32::from_white_alpha(45) }); }
@@ -301,10 +409,20 @@ impl App {
             if !small { ui.painter().galley(pos2(xr.left() + 29.0, xr.center().y - g.size().y * 0.5), g, Color32::WHITE); }
             if xb.on_hover_text(text).clicked() {
                 let c = self.call.as_mut().unwrap();
-                let next = live[(live.iter().position(|u| *u == who).unwrap_or(0) + 1) % live.len()];
-                match k { 0 => { c.watching = Some(who); c.split = None } 1 => { c.last = Some((who, None)); c.watching = None } 4 => self.modal = Modal_::ShareScreen, 2 => c.split = Some(next), _ => c.watching = Some(next) }
+                match k {
+                    0 => { c.watching = Some(who); c.split.clear() }
+                    1 => { c.last = Some((who, vec![])); c.watching = None }
+                    // Everyone who is sharing, as many as fit.
+                    2 => c.split = others.iter().copied().take(MOST - 1).collect(),
+                    3 => c.watching = after,
+                    4 => self.modal = Modal_::ShareScreen,
+                    7 => { if c.watching == Some(who) { c.watching = Some(c.split.remove(0)) } else { c.split.retain(|w| *w != who) } }
+                    8 => { c.out.push(who); if c.watching == Some(who) { c.watching = if c.split.is_empty() { None } else { Some(c.split.remove(0)) } } else { c.split.retain(|w| *w != who) } }
+                    _ => return Some(k),
+                }
             }
         }
+        None
     }
 
     fn ink_bar(&mut self, ui: &mut Ui, area: Rect) {
@@ -524,5 +642,23 @@ fn game_hud(p: &Painter, r: Rect, now: f32, app: &App) {
         let s = Rect::from_min_size(q.min + vec2(6.0 + n as f32 * 44.8, 5.0) * k, vec2(40.0, 36.0) * k);
         p.rect_filled(s, 8.0 * k, if n == 3 { hex(0xFFC145) } else { Color32::from_white_alpha(28) });
         p.text(s.center(), Align2::CENTER_CENTER, ic, ico_fill(20.0 * k), if n == 3 { hex(0x2B1C06) } else { Color32::from_gray(225) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn four_streams_make_a_square() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1010.0, 610.0));
+        for n in 1..=4 {
+            let t = tiles(area, n);
+            assert_eq!(t.len(), n);
+            assert!(t.iter().all(|r| area.expand(0.1).contains_rect(*r)));
+            for a in 0..n { for b in 0..a { assert!(!t[a].shrink(1.0).intersects(t[b])) } }
+        }
+        let t = tiles(area, 4);
+        assert_eq!((t[0].size(), t[3].min), (vec2(500.0, 300.0), pos2(510.0, 310.0)));
+        assert_eq!(tiles(area, 3)[2].center().x, area.center().x);
     }
 }

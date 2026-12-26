@@ -83,10 +83,12 @@ pub struct Call {
     /// A stroke is being drawn right now.
     pub live: bool,
     pub live_on: usize,
-    /// A second stream shown next to `watching`.
-    pub split: Option<usize>,
+    /// More streams shown next to `watching`, up to three.
+    pub split: Vec<usize>,
+    /// Streams in windows of their own.
+    pub out: Vec<usize>,
     /// What was on before going back, so forward can return to it.
-    pub last: Option<(usize, Option<usize>)>,
+    pub last: Option<(usize, Vec<usize>)>,
     /// Whoever spoke most recently.
     pub focus: usize,
     pub pings: Vec<Ping>,
@@ -96,7 +98,8 @@ pub struct Call {
 pub struct Prefs {
     pub theme: usize, pub custom_bg: [u8; 3], pub custom_accent: [u8; 3], pub zoom: f32, pub compact: bool, pub reduce_motion: bool, pub lite: bool, pub role_colors: usize, pub gap: f32,
     pub input: f32, pub output: f32, /// How loud clips and voice messages are.
-    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub monitor: bool, pub mic: String, pub speaker: String, pub mirror: bool,
+    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub mic: String, pub speaker: String, pub mirror: bool, /// Drawing tools and people under a stream.
+    pub shelf: bool,
     pub notify: usize, pub sounds: bool, pub flash: bool, pub quiet_on: bool, pub preview_text: bool,
     pub previews: bool, pub autoplay: bool, pub send_enter: usize, pub spell: bool,
     pub dm_who: usize, pub friend_who: usize, pub activity: bool, pub typing: bool, pub receipts: bool,
@@ -236,7 +239,7 @@ impl App {
         let mut a = Self {
             page: Page::Welcome, tabs: vec![View::Chan(0, porch), View::Chan(1, den), View::Dm(0)], cur: 0, popped: vec![], back: vec![], fwd: vec![], last_chan: HashMap::new(), side: Side::Members, modal: Modal_::None,
             drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, eyes: Default::default(), volumes: HashMap::new(),
-            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, monitor: false, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
+            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
@@ -345,7 +348,7 @@ impl App {
         } else {
             if self.modal != Modal_::None || self.profile.is_some() { return "Close".into() }
             if self.over_messages.is_some() { return "All messages".into() }
-            if let Some(c) = c { if c.full { return "Leave full screen".into() } if c.split.is_some() { return "One stream".into() } if c.watching.is_some() { return "Everyone".into() } }
+            if let Some(c) = c { if c.full { return "Leave full screen".into() } if !c.split.is_empty() { return "One stream".into() } if c.watching.is_some() { return "Everyone".into() } }
         }
         self.nav_target(forward).map(|v| self.spot_name(v)).unwrap_or(if forward { "Nothing ahead".into() } else { "Nothing to go back to".into() })
     }
@@ -358,7 +361,7 @@ impl App {
         if let Some(c) = self.call.as_mut().filter(|c| app && c.at == v) {
             if forward && c.watching.is_none() && let Some((a, b)) = c.last.take() { c.watching = Some(a); c.split = b; return }
             if !forward && c.full { c.full = false; return }
-            if !forward && let Some(w) = c.watching { if c.split.is_some() { c.split = None } else { c.last = Some((w, None)); c.watching = None } return }
+            if !forward && let Some(w) = c.watching { if !c.split.is_empty() { c.split.clear() } else { c.last = Some((w, vec![])); c.watching = None } return }
         }
         self.nav(forward);
     }
@@ -496,7 +499,7 @@ impl App {
         self.paste_to = None;
         set_people(self.d.users.iter().map(|u| u.handle.clone()));
         if let Some(e) = self.audio.error() { if e.contains("speakers") { self.no_sound = true } else { self.rec = None } self.say(&ctx, e) }
-        self.audio.choose(crate::audio::Choice { mic: self.prefs.mic.clone(), speaker: self.prefs.speaker.clone(), wish: crate::clean::Wish { echo: self.prefs.echo, noise: [crate::clean::Noise::Off, crate::clean::Noise::Light, crate::clean::Noise::Strong][self.prefs.noise], even: self.prefs.even }, mic_gain: self.prefs.input * 1.25, monitor: self.prefs.monitor });
+        self.audio.choose(crate::audio::Choice { mic: self.prefs.mic.clone(), speaker: self.prefs.speaker.clone(), wish: crate::clean::Wish { echo: self.prefs.echo, noise: [crate::clean::Noise::Off, crate::clean::Noise::Light, crate::clean::Noise::Strong][self.prefs.noise], even: self.prefs.even }, mic_gain: self.prefs.input * 1.25 });
         self.eyes(&ctx);
         self.selecting(&ctx);
         self.rec_seen = false;
@@ -531,6 +534,7 @@ impl App {
         }
         self.track(ctx.input(|i| i.time));
         self.pop_windows(&ctx);
+        self.stream_windows(&ctx);
         self.pip(&ctx);
         if !std::mem::take(&mut self.test_seen) && self.before_test.is_some() { self.mic_test(false) }
         self.voice_rules(&ctx);
@@ -540,7 +544,7 @@ impl App {
         self.take_input_files(&ctx);
         self.glide_mark(&ctx);
         if self.page != Page::Welcome { self.side_buttons(&ctx) }
-        if !std::mem::take(&mut self.clip_seen) && self.audio.current().is_some_and(|x| if x >= crate::audio::TRIAL - 2 { self.page != Page::Settings } else { x >= crate::views::chat::CLIP }) { self.audio.pause() }
+        if !std::mem::take(&mut self.clip_seen) && self.audio.current().is_some_and(|x| x >= crate::views::chat::CLIP) { self.audio.pause() }
         if self.picked.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) { self.picked = None }
         if let Some((_, n)) = &mut self.jump_to { if *n == 0 { self.jump_to = None } else { *n -= 1; ctx.request_repaint() } }
         // Never keep listening once the message box is out of sight. What was said so far is kept.

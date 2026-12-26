@@ -54,7 +54,7 @@ impl App {
             ChanKind::Voice => {
                 let chat = popped || self.side == Side::Chat;
                 if (popped && ui.available_width() > 680.0) || (!popped && self.side != Side::None) {
-                    Panel::right(("vside", popped, chat)).default_size(if chat { 336.0 } else { 268.0 }).size_range(if chat { 326.0 } else { 220.0 }..=460.0).resizable(true).frame(Frame::new().fill(if chat { pal().main } else { pal().side })).show(ui, |ui| if chat { self.chat_column(ui, v, true) } else { self.member_list(ui, v) });
+                    Panel::right(("vside", popped, chat)).default_size(if chat { 336.0 } else { 268.0 }).size_range(if chat { 326.0 } else { 220.0 }..=720.0).resizable(true).frame(Frame::new().fill(if chat { pal().main } else { pal().side })).show(ui, |ui| if chat { self.chat_column(ui, v, true) } else { self.member_list(ui, v) });
                 }
                 CentralPanel::no_frame().frame(Frame::new().fill(pal().rail)).show(ui, |ui| self.stage(ui, v));
             }
