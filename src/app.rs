@@ -19,7 +19,7 @@ pub enum Side { None, Members, Pins, Search, Thread(usize), Chat }
 
 #[derive(Clone, PartialEq)]
 pub enum Modal_ {
-    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize),
+    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), ShareEvent(usize),
 }
 #[derive(Clone, PartialEq)]
 pub struct Att0 { pub what: Med, pub caption: String }
@@ -32,6 +32,27 @@ pub enum Page { App, Welcome, Settings, Community(usize) }
 /// One place you can be, down to the section or item open on it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spot { pub page: Page, pub view: View, pub sub: usize }
+
+/// Text just selected in a conversation: where, whose message it began in, and what it says.
+pub struct Picked { pub v: View, pub salt: u8, pub msg: usize, pub by: usize, pub text: String, pub at: Pos2 }
+
+/// Catches selected and copied text on its way out, to put emoji names back and to offer quoting.
+#[derive(Default)]
+pub struct Selected { pub text: Option<String>, /// A selection is being dragged in a conversation.
+    pub live: bool }
+impl Plugin for Selected {
+    fn debug_name(&self) -> &'static str { "porchlight-selected" }
+    fn output_hook(&mut self, ctx: &Context, out: &mut FullOutput) {
+        for c in &mut out.platform_output.commands {
+            match c {
+                OutputCommand::CopyText(s) => *s = plain(s),
+                OutputCommand::TextSelectionSettled(s) => { *s = plain(s); self.text = Some(s.clone()); ctx.request_repaint() }
+                _ => {}
+            }
+        }
+        if self.live && out.platform_output.cursor_icon == CursorIcon::Text { out.platform_output.cursor_icon = CursorIcon::Default }
+    }
+}
 
 pub struct Stroke_ { pub color: Color32, pub w: f32, pub pts: Vec<Pos2>, pub who: usize, /// Whose stream it is drawn on.
     pub on: usize, /// Straight corners, for boxes and arrows.
@@ -113,7 +134,8 @@ pub struct App {
     pub shots: Option<crate::shots::Shots>,
     pub started: bool,
     pub next_pop: u64,
-    pub scroll_down: bool,
+    /// This conversation should show its end, for a few more frames.
+    pub bottom: Option<(View, u8)>,
     pub rail_w: f32,
     pub msg_w: f32,
     /// Set while drawing the floating chat so its widget ids differ from the main view's.
@@ -141,7 +163,15 @@ pub struct App {
     pub pip: Option<Pos2>,
     /// Open the picker of this message box on the next frame.
     pub open_pick: Option<(String, u8)>,
-    pub rec: Option<(String, u8, f64)>,
+    /// The message box a voice message is being recorded in.
+    pub rec: Option<(String, u8)>,
+    pub rec_seen: bool,
+    pub audio: crate::audio::Audio,
+    /// Where the pointer went down in a conversation: view, copy of it, message and author.
+    pub sel_from: Option<(View, u8, usize, usize)>,
+    pub picked: Option<Picked>,
+    /// The last message removed, so it can be put back.
+    pub trash: Option<(View, usize, Msg, f64)>,
     glide: Option<Glide>,
     pasted: bool,
     pub paste_files: bool,
@@ -164,6 +194,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         install_fonts(&cc.egui_ctx);
+        cc.egui_ctx.add_plugin(Selected::default());
         apply(&cc.egui_ctx, DUSK);
         let d = Data::demo();
         let porch = d.comms[0].groups[0].chans[1].id;
@@ -175,7 +206,7 @@ impl App {
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, scroll_down: true, rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, glide: None, pasted: false, paste_files: false, paste_to: None, d,
+            playing: (true, 0.0), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, glide: None, pasted: false, paste_files: false, paste_to: None, d,
         };
         a.last_chan.insert(0, porch);
         a
@@ -187,12 +218,13 @@ impl App {
     pub fn s(&mut self, k: &'static str) -> &mut String { self.q.entry(k).or_default() }
     pub fn i(&mut self, k: &'static str) -> &mut usize { self.n.entry(k).or_default() }
 
+    pub fn to_end(&mut self, v: View) { self.bottom = Some((v, 3)) }
     pub fn go(&mut self, v: View) {
         if let View::Person(u) = v { return self.dm_with(u) }
         self.page = Page::App;
         let old = self.view();
         if old == v { return; }
-        self.scroll_down = true;
+        self.to_end(v);
         self.side = match (self.side, v) {
             (Side::None, _) => Side::None,
             _ => Side::Members,
@@ -203,7 +235,7 @@ impl App {
     pub fn open_tab(&mut self, v: View) {
         self.page = Page::App;
         if let Some(k) = self.tabs.iter().position(|t| *t == v) { self.cur = k } else { self.tabs.push(v); self.cur = self.tabs.len() - 1 }
-        self.scroll_down = true;
+        self.to_end(v);
         self.seen(v);
     }
     /// Which remembered number says what is open on this page, if any.
@@ -397,9 +429,11 @@ impl App {
         if k { self.modal = if self.modal == Modal_::Switcher { Modal_::None } else { self.s("switch").clear(); Modal_::Switcher } }
         if tab { self.open_tab(View::Blank) }
         if close { let c = self.cur; self.close_tab(c) }
-        if st || stb { let n = self.tabs.len(); self.cur = if stb { (self.cur + n - 1) % n } else { (self.cur + 1) % n }; self.scroll_down = true }
+        if st || stb { let n = self.tabs.len(); self.cur = if stb { (self.cur + n - 1) % n } else { (self.cur + 1) % n }; let v = self.view(); self.to_end(v) }
         if new { let v = self.view(); self.pop_out(v) }
         if comma { self.page = Page::Settings }
+        if self.trash.is_some() && ctx.memory(|m| m.focused().is_none()) && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) { self.undo_remove() }
+        if esc { self.picked = None }
         if let Some(c) = &mut self.call { if mute { c.muted = !c.muted } if deaf { c.deaf = !c.deaf } }
         if esc && self.modal == Modal_::None {
             if self.profile.is_some() { self.profile = None } else if self.call.as_ref().is_some_and(|c| c.full) { self.call.as_mut().unwrap().full = false } else if matches!(self.page, Page::Settings | Page::Community(_)) { self.page = Page::App }
@@ -414,6 +448,10 @@ impl App {
         if (ctx.zoom_factor() - self.prefs.zoom).abs() > 0.001 { ctx.set_zoom_factor(self.prefs.zoom) }
         self.keys(&ctx);
         self.paste_to = None;
+        set_people(self.d.users.iter().map(|u| u.handle.clone()));
+        if let Some(e) = self.audio.error() { self.rec = None; self.say(&ctx, e) }
+        self.selecting(&ctx);
+        self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
             match b { Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s) }
         }
@@ -451,7 +489,49 @@ impl App {
         self.take_input_files(&ctx);
         self.glide_mark(&ctx);
         if self.page != Page::Welcome { self.side_buttons(&ctx) }
+        // Never keep listening once the message box is out of sight. What was said so far is kept.
+        if self.rec.is_some() && !self.rec_seen { self.audio.stop() }
+        if let Some((_, n)) = &mut self.bottom { if *n == 0 { self.bottom = None } else { *n -= 1; ctx.request_repaint() } }
         if let Some(mut s) = self.shots.take() { s.tick(&ctx, self); self.shots = Some(s) }
+    }
+
+    /// Follow text selection in conversations.
+    fn selecting(&mut self, ctx: &Context) {
+        let sel = ctx.plugin::<Selected>();
+        let done = sel.lock().text.take();
+        if ctx.input(|i| i.pointer.primary_pressed()) { self.sel_from = None }
+        if let Some(text) = done && let Some((v, salt, msg, by)) = self.sel_from && !text.trim().is_empty() {
+            let at = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+            self.picked = Some(Picked { v, salt, msg, by, text, at });
+        }
+        sel.lock().live = self.sel_from.is_some() && ctx.input(|i| i.pointer.primary_down());
+    }
+
+    /// Put words into the message box as a quote, ready to be answered.
+    pub fn quote(&mut self, ctx: &Context, v: View, by: usize, text: &str) {
+        let name = self.user(by).name.clone();
+        let mut q = format!("> **{name}**\n");
+        // Picking up the name along with the words should not say it twice.
+        for l in text.lines().map(str::trim).filter(|l| !l.is_empty() && *l != name) { q += &format!("> {}\n", l.trim_start_matches("> ")) }
+        let key = format!("{v:?}");
+        let d = self.drafts.entry(key.clone()).or_default();
+        d.insert_str(0, &q);
+        let n = d.chars().count();
+        self.picked = None;
+        let id = Id::unique(("draft", key, self.salt));
+        caret(ctx, id, n);
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    /// Keepers can remove other people's messages. Everyone can remove their own.
+    pub fn may_remove(&self, c: Option<usize>, m: &Msg) -> bool {
+        m.by == ME || c.is_some_and(|c| { let k = perm("Pin and remove messages"); self.d.comms[c].roles.iter().any(|r| r.members.contains(&ME) && r.perms.get(k) == Some(&2)) })
+    }
+    pub fn remove_msg(&mut self, ctx: &Context, v: View, id: usize) {
+        if let Some(k) = self.msgs(v).iter().position(|m| m.id == id) { let m = self.msgs_mut(v).remove(k); self.trash = Some((v, k, m, ctx.input(|i| i.time))) }
+    }
+    pub fn undo_remove(&mut self) {
+        if let Some((v, k, m, _)) = self.trash.take() { let l = self.msgs_mut(v); l.insert(k.min(l.len()), m) }
     }
 
     /// The marker shown where a middle-button scroll began.
@@ -612,7 +692,7 @@ impl App {
             at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(ax, area.top() + 2.0), Vec2::splat(30.0))), |ui| {
                 if icon_btn_ex(ui, i::PLUS, 29.0, "New tab", false, None).clicked() { self.open_tab(View::Blank) }
             });
-            if let Some(k) = select && k < self.tabs.len() && self.cur != k { self.cur = k; self.scroll_down = true; let v = self.view(); self.seen(v); if self.side == Side::Chat { self.side = Side::Members } }
+            if let Some(k) = select && k < self.tabs.len() && self.cur != k { self.cur = k; let v = self.view(); self.to_end(v); self.seen(v); if self.side == Side::Chat { self.side = Side::Members } }
             if let Some((a, b)) = swap { self.tabs.swap(a, b); self.cur = b; ui.ctx().set_dragged_id(Id::unique(("tab", b))) }
             if let Some(k) = close { self.close_tab(k) }
             if let Some(v) = pop { self.pop_out(v) }
@@ -684,7 +764,7 @@ impl App {
                     if resp.clicked() { self.float.kept = Some(k); self.go(View::Dm(k)) }
                     if resp.middle_clicked() { self.open_tab(View::Dm(k)) }
                     resp.context_menu(|ui| {
-                        if menu_item(ui, i::SIDEBAR_SIMPLE, "Open in side panel", "", false).clicked() { self.float.open = true; self.float.bubble = false; self.float.dm = Some(k); self.scroll_down = true }
+                        if menu_item(ui, i::SIDEBAR_SIMPLE, "Open in side panel", "", false).clicked() { self.float.open = true; self.float.bubble = false; self.float.dm = Some(k); self.to_end(View::Dm(k)) }
                         if menu_item(ui, i::CHECKS, "Mark as read", "", false).clicked() { self.d.dms[k].unread = 0 }
                     });
                     if !named_rail { resp.on_hover_text(name); }
@@ -775,7 +855,7 @@ impl App {
             avatar(ui.painter(), pos2(r.left() + 31.0, r.center().y + 5.0), 11.0, self.user(dm.with[1]), None);
         } else { avatar(ui.painter(), pos2(r.left() + 26.0, r.center().y), 17.0, self.user(dm.with[0]), Some(bg)) }
         let last = dm.msgs.last();
-        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), _ => "Sent a file".into() } }).unwrap_or_default();
+        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::Event(_)) => "Shared an event".into(), _ => "Sent a file".into() } }).unwrap_or_default();
         let x = r.left() + 52.0;
         let w = r.width() - 52.0 - if dm.unread > 0 { 34.0 } else { 12.0 };
         let strong = on || dm.unread > 0;

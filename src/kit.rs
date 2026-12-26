@@ -335,12 +335,17 @@ pub fn avatar(p: &Painter, c: Pos2, r: f32, u: &User, ring: Option<Color32>) {
 
 pub const EFFECTS: [&str; 6] = ["None", "Gradient", "Lamp glow", "Wave", "Shimmer", "Flicker"];
 
+/// The lettering someone picked for their name.
+pub fn name_font(size: f32, l: &Cosmetics) -> FontId {
+    let (_, family) = NAME_FONTS[l.font as usize % NAME_FONTS.len()];
+    FontId::new(match l.font { 2 => size * 0.95, 3 => size * 0.82, 4 => size * 1.18, 5 => size * 0.80, _ => size }, fam(family))
+}
+
 /// Display name with the person's own font, colors and effect. Returns the width used.
 pub fn fancy(p: &Painter, at: Pos2, s: &str, size: f32, l: &Cosmetics, base: Color32, max_w: f32) -> f32 {
     let pl = pal();
-    let (_, family) = NAME_FONTS[l.font as usize % NAME_FONTS.len()];
-    let size = match l.font { 2 => size * 0.95, 3 => size * 0.82, 4 => size * 1.18, 5 => size * 0.80, _ => size };
-    let f = FontId::new(size, fam(family));
+    let f = name_font(size, l);
+    let size = f.size;
     if l.effect == 0 {
         return text_l(p, at, s, f, base, max_w);
     }
@@ -376,17 +381,71 @@ pub fn fancy(p: &Painter, at: Pos2, s: &str, size: f32, l: &Cosmetics, base: Col
     x - at.x
 }
 
-/// Message text with *italic*, **bold**, ~~strike~~, `code`, @mentions, #channels, links and :emoji:.
+thread_local! { static PEOPLE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) }; }
+/// Everyone who can be mentioned, so real mentions can be told from stray @ signs.
+pub fn set_people(list: impl ExactSizeIterator<Item = String>) { PEOPLE.with(|p| if p.borrow().len() != list.len() { *p.borrow_mut() = list.collect() }) }
+pub fn is_person(at: &str) -> bool { at.strip_prefix('@').is_some_and(|h| h == "everyone" || PEOPLE.with(|p| p.borrow().iter().any(|x| x.eq_ignore_ascii_case(h)))) }
+
+/// Emoji sit in the text as blank characters from here on, one per emoji.
+const EMO: u32 = 0xF0000;
+/// Selected text with those characters turned back into names.
+pub fn plain(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '\u{2009}')).fold(String::with_capacity(s.len()), |mut o, c| {
+        match (c as u32).checked_sub(EMO).and_then(|k| crate::emoji_table::EMOJI.get(k as usize)) { Some(e) => { o.push(':'); o += e.0; o.push(':') } None => o.push(c) }
+        o
+    })
+}
+
+/// Paint text that can be selected by dragging, across messages too. The pointer stays an arrow.
+pub fn pickable(ui: &Ui, r: &Response, at: Pos2, g: Arc<Galley>, col: Color32) {
+    let mut r = r.clone();
+    // Only the main button selects, so a right-click keeps what is already selected.
+    if ui.input(|i| [PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2].iter().any(|b| i.pointer.button_down(*b) || i.pointer.button_released(*b))) {
+        use eframe::egui::response::Flags as F;
+        if r.contains_pointer() { r.flags |= F::HOVERED }
+        r.flags -= F::CONTAINS_POINTER | F::IS_POINTER_BUTTON_DOWN_ON | F::CLICKED | F::DRAGGED | F::DRAG_STARTED;
+    }
+    // A press on something lying over the text, like a button, is not the start of a selection.
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        if r.is_pointer_button_down_on() { let t = ui.input(|i| i.time); ui.data_mut(|d| d.insert_temp(Id::unique("picking"), t)); }
+        else { r.flags -= eframe::egui::response::Flags::CONTAINS_POINTER }
+    }
+    eframe::egui::text_selection::LabelSelectionState::label_text_selection(ui, &r, at, g, col, Stroke::NONE);
+    if r.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Default) }
+}
+
+/// A whole message: quoted lines, numbered lines and plain ones.
+pub fn body(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<String> {
+    let p = pal();
+    let mut hit = None;
+    let mut quote: Option<Rect> = None;
+    for ln in s.split('\n') {
+        if ln.trim().is_empty() { continue }
+        if let Some(q) = ln.strip_prefix("> ") {
+            let r = ui.horizontal_top(|ui| { ui.spacing_mut().item_spacing.x = 0.0; ui.add_space(14.0); ui.vertical(|ui| { let h = rich(ui, q, size - 0.5, mix(col, p.sub, 0.55), me); hit = h.or(hit.take()) }) }).response.rect;
+            let bar = quote.map_or(r, |b| b.union(r));
+            ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), if quote.is_some() { r.top() - ui.spacing().item_spacing.y - 1.0 } else { r.top() }), pos2(r.left() + 4.0, r.bottom())), 2.0, p.faint);
+            quote = Some(bar);
+            continue;
+        }
+        quote = None;
+        let num = ln.split_once(". ").filter(|(n, _)| n.len() < 3 && n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty());
+        let h = if let Some((n, rest)) = num {
+            ui.horizontal_top(|ui| { ui.add_space(6.0); label(ui, n, size - 1.0, W::S, p.accent_text()); ui.vertical(|ui| rich(ui, rest, size, col, me)).inner }).inner
+        } else { rich(ui, ln, size, col, me) };
+        hit = h.or(hit);
+    }
+    hit
+}
+
+/// Text with *italic*, **bold**, ~~strike~~, `code`, @mentions, #channels, links and :emoji:.
 /// Returns the mention or channel that was clicked.
 pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<String> {
     let p = pal();
-    let quote = s.starts_with("> ");
-    let s = s.strip_prefix("> ").unwrap_or(s);
     let only_emoji = s.split_whitespace().count() <= 4 && !s.is_empty() && s.split_whitespace().all(|w| emoji_name(w).is_some());
     let size = if only_emoji { size * 2.4 } else { size };
     let mut job = LayoutJob::default();
-    job.wrap.max_width = ui.available_width() - if quote { 14.0 } else { 0.0 };
-    let mut slots: Vec<String> = vec![];
+    job.wrap.max_width = ui.available_width();
     let mut links: Vec<(usize, usize, String)> = vec![];
     let (mut bold, mut ital, mut strike, mut chars) = (false, false, false, 0usize);
     let lh = Some((size * 1.45).round());
@@ -418,13 +477,13 @@ pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<S
         let word = &rest[..end];
         let core = word.trim_end_matches([',', '.', '!', '?', ')']);
         if let Some(n) = emoji_name(core) {
-            slots.push(n.to_owned());
-            job.append(i::CIRCLE, 1.0, TextFormat { font_id: ico(size * 1.25), color: Color32::TRANSPARENT, line_height: lh, valign: Align::Center, ..Default::default() });
+            let k = crate::emoji_table::EMOJI.iter().position(|e| e.0 == n).unwrap_or(0) as u32;
+            job.append(&char::from_u32(EMO + k).unwrap_or(' ').to_string(), 1.0, TextFormat { font_id: ico(size * 1.25), color: Color32::TRANSPARENT, line_height: lh, valign: Align::Center, ..Default::default() });
             chars += 1;
             rest = &rest[core.len()..];
             continue;
         }
-        let special = core.len() > 1 && (first == '@' || first == '#' || core.starts_with("http"));
+        let special = core.len() > 1 && (first == '@' && is_person(core) || first == '#' || core.starts_with("http"));
         if special {
             let mine = core[1..].eq_ignore_ascii_case(me) || core == "@everyone";
             let c = if first == '@' { if mine { p.accent_text() } else { p.sky } } else { p.sky };
@@ -438,24 +497,17 @@ pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<S
         rest = &rest[end..];
     }
     let g = ui.painter().layout_job(job);
-    let off = if quote { 14.0 } else { 0.0 };
-    let (rect, r) = ui.allocate_exact_size(g.size() + vec2(off, 0.0), if links.is_empty() { Sense::hover() } else { Sense::click() });
-    let origin = rect.min + vec2(off, 0.0);
-    if quote {
-        ui.painter().rect_filled(Rect::from_min_max(rect.min, pos2(rect.left() + 4.0, rect.bottom())), 2.0, p.active);
-    }
-    let mut k = 0;
-    let mark = i::CIRCLE.chars().next().unwrap();
+    let (rect, r) = ui.allocate_exact_size(g.size(), Sense::click_and_drag());
+    let origin = rect.min;
+    pickable(ui, &r, origin, g.clone(), col);
     for pr in &g.rows {
         for gl in &pr.row.glyphs {
-            if gl.chr == mark && k < slots.len() {
+            if let Some(e) = (gl.chr as u32).checked_sub(EMO).and_then(|k| crate::emoji_table::EMOJI.get(k as usize)) {
                 let cy = origin.y + pr.pos.y + pr.row.size.y * 0.5;
-                art::paint_emoji(ui.painter(), Rect::from_center_size(pos2(origin.x + pr.pos.x + gl.pos.x + gl.advance_width * 0.5, cy), Vec2::splat(size * 1.32)), &slots[k]);
-                k += 1;
+                art::paint_emoji(ui.painter(), Rect::from_center_size(pos2(origin.x + pr.pos.x + gl.pos.x + gl.advance_width * 0.5, cy), Vec2::splat(size * 1.32)), e.0);
             }
         }
     }
-    ui.painter().galley(origin, g.clone(), col);
     let hit = r.hover_pos().and_then(|q| {
         let ch = g.cursor_from_pos(q - origin).index.0;
         links.iter().find(|l| ch >= l.0 && ch <= l.1).map(|l| l.2.clone())
@@ -470,6 +522,17 @@ fn emoji_name(w: &str) -> Option<&str> {
     let n = w.strip_prefix(':')?.strip_suffix(':')?;
     crate::emoji_table::EMOJI.iter().find(|e| e.0 == n).map(|e| e.0)
 }
+
+/// Put the text cursor of a field after its `n`th character.
+pub fn caret(ctx: &Context, id: Id, n: usize) {
+    use eframe::egui::text::{CCursor, CharIndex};
+    let mut s = TextEdit::load_state(ctx, id).unwrap_or_default();
+    s.cursor.set_char_range(Some(eframe::egui::text_selection::CCursorRange::one(CCursor::new(CharIndex(n)))));
+    s.store(ctx, id);
+}
+
+/// Seconds as 1:07.
+pub fn clock(s: f32) -> String { format!("{}:{:02}", s as u32 / 60, s as u32 % 60) }
 
 /// Modal shell with a title row. Returns true when it should close.
 pub fn modal(ctx: &Context, id: &str, w: f32, title: &str, sub: &str, add: impl FnOnce(&mut Ui) -> bool) -> bool {

@@ -208,10 +208,10 @@ impl App {
             }
             8 => {
                 head(ui, "Shortcuts", "These work anywhere in the app.");
-                for (a, k) in [("Search or jump to", "Ctrl K"), ("New tab", "Ctrl T"), ("Close tab", "Ctrl W"), ("Next tab", "Ctrl Tab"), ("Previous tab", "Ctrl Shift Tab"), ("Move tab to its own window", "Ctrl Shift O"), ("Mute or unmute", "Ctrl Shift M"), ("Deafen or undeafen", "Ctrl Shift D"), ("Settings", "Ctrl ,"), ("Edit your last message", "Up arrow")] {
+                for (a, k) in [("Search or jump to", "Ctrl K"), ("New tab", "Ctrl T"), ("Close tab", "Ctrl W"), ("Next tab", "Ctrl Tab"), ("Previous tab", "Ctrl Shift Tab"), ("Move tab to its own window", "Ctrl Shift O"), ("Mute or unmute", "Ctrl Shift M"), ("Deafen or undeafen", "Ctrl Shift D"), ("Settings", "Ctrl ,"), ("Edit your last message", "Up arrow"), ("Quick edit and delete on a message", "Hold Shift"), ("Undo a deleted message", "Ctrl Z"), ("Finish a name after @", "Tab")] {
                     opt(ui, a, "", |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        for part in if k == "Up arrow" { vec![k] } else { k.split(' ').rev().collect() } {
+                        for part in if matches!(k, "Up arrow" | "Hold Shift") { vec![k] } else { k.split(' ').rev().collect() } {
                             let g = ui.painter().layout_no_wrap(part.into(), font(13.0, W::S), p.text);
                             let (r, _) = ui.allocate_exact_size(vec2((g.size().x + 16.0).max(28.0), 28.0), Sense::hover());
                             ui.painter().rect_filled(r.translate(vec2(0.0, 2.0)), 7.0, p.line);

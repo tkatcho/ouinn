@@ -94,7 +94,7 @@ impl App {
             let mut order: Vec<usize> = (0..self.d.dms.len()).collect();
             order.sort_by_key(|k| self.d.dms[*k].unread == 0);
             for k in order {
-                if self.dm_row(ui, k, self.float.dm == Some(k), base).clicked() { self.float.dm = Some(k); self.scroll_down = true }
+                if self.dm_row(ui, k, self.float.dm == Some(k), base).clicked() { self.float.dm = Some(k); self.to_end(View::Dm(k)) }
             }
         });
     }
@@ -117,7 +117,7 @@ impl App {
             let n = self.dm_unread();
             if n > 0 { count_badge(ui.painter(), r.right_top() + vec2(-9.0, 9.0), n, p.main) }
             if resp.dragged() { self.float.at = Some(at + resp.drag_delta()) }
-            if resp.clicked() { self.float.bubble = false; self.scroll_down = true }
+            if resp.clicked() { self.float.bubble = false; if let Some(k) = self.float.dm { self.to_end(View::Dm(k)) } }
             resp.context_menu(|ui| if menu_item(ui, i::X, "Hide bubble", "", false).clicked() { self.float.open = false });
         });
     }

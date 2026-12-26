@@ -23,7 +23,8 @@ impl FileRef {
 
 /// What the full-size viewer shows.
 #[derive(Clone, PartialEq)]
-pub enum Med { Scene(u8), Video(u8), Loop(usize), Pic(Arc<Pic>) }
+pub enum Med { Scene(u8), /// A clip and how many seconds it runs.
+    Video(u8, u32), Loop(usize), Pic(Arc<Pic>) }
 
 pub enum Loaded { Pic(Arc<Pic>), Video(FileRef), File(FileRef) }
 

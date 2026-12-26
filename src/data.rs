@@ -47,7 +47,9 @@ pub enum Att {
     File(crate::media::FileRef),
     Link(String, String, String, u8),
     Video(u8, String),
-    Voice(u32),
+    Voice(std::sync::Arc<crate::audio::Voice>),
+    /// An event from the sign-ups app, by id. Always shows its current state.
+    Event(usize),
     Loop(usize),
     Sticker(usize),
     Poll(Poll),
@@ -122,7 +124,7 @@ pub struct Dm { pub with: Vec<usize>, pub title: Option<String>, pub msgs: Vec<M
 
 pub struct BoardCard { pub title: String, pub tag: usize, pub who: Vec<usize>, pub due: String, pub done: (u32, u32), pub col: usize }
 #[derive(Clone)]
-pub struct Event { pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool }
+pub struct Event { pub id: usize, pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool }
 #[derive(Clone)]
 pub struct Slot { pub name: String, pub icon: &'static str, pub max: u32 }
 pub fn slot(name: &str, icon: &'static str, max: u32) -> Slot { Slot { name: name.into(), icon, max } }
@@ -146,6 +148,22 @@ pub const PERMS: [(&str, &[(&str, &str)]); 5] = [
     ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody")]),
     ("Apps", &[("Use apps", "Open and interact with app channels"), ("Manage apps", "Add, configure and remove apps")]),
 ];
+
+/// Where a permission sits in a role's list.
+pub fn perm(name: &str) -> usize { PERMS.iter().flat_map(|g| g.1).position(|p| p.0 == name).unwrap_or(0) }
+
+impl Event {
+    pub fn when(&self) -> String { format!("{}, January {} at {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][self.day], crate::views::apps::DAYS[self.day].1, self.time) }
+    pub fn count(&self, slot: usize) -> u32 { self.signed.iter().filter(|x| x.1 == slot).count() as u32 }
+    /// Places filled and places there are.
+    pub fn filled(&self) -> (u32, u32) { ((0..self.slots.len()).map(|k| self.count(k).min(self.slots[k].max)).sum(), self.slots.iter().map(|s| s.max).sum()) }
+    /// Where things stand, in a sentence or two, ready to send.
+    pub fn status(&self) -> String {
+        let need: Vec<String> = self.slots.iter().enumerate().filter(|(k, s)| self.count(*k) < s.max).map(|(k, s)| format!("{} {}", s.max - self.count(k), s.name)).collect();
+        let day = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][self.day];
+        if need.is_empty() { format!("{} is {day} at {}. Every place is taken.", self.title, self.time) } else { format!("{} is {day} at {}. Still needed: {}.", self.title, self.time, need.join(", ")) }
+    }
+}
 
 pub fn hex(h: u32) -> Color32 { Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
 
@@ -255,7 +273,7 @@ impl Data {
         let m7 = b.m(6, T, "11:18 AM", "Found the original street plan for the block. There used to be a **canal** where the bike racks are").a(Att::Link("Harrow County Archive".into(), "Plan of the lower wharves, 1884".into(), "Hand-colored survey sheet showing the wharves, the ropeworks and the filled canal.".into(), 7)).r(&[("map", 5, false), ("eyes", 7, false)]);
         let m8 = b.m(6, T, "11:19 AM", "Typed up the notes from the back of it too").a(Att::File(crate::media::FileRef::text("lower-wharves-notes.txt", "Notes from the back of the lower wharves plan, 1884\n\n1. The canal ran where the bike racks are now.\n2. The ropeworks closed in 1891.\n3. North is not where the arrow says it is.\n")));
         let m9 = b.m(5, T, "11:40 AM", "I am absolutely printing it big :fire: :fire:").re(m7.id);
-        let m10 = b.m(2, T, "11:52 AM", "").a(Att::Voice(23)).r(&[("headphones", 4, false)]);
+        let m10 = b.m(2, T, "11:52 AM", "").a(Att::Voice(crate::audio::Voice::demo(23, 7))).r(&[("headphones", 4, false)]);
         lounge.msgs = vec![m1, m2, m3, m4, m5, m6, m7, m8, m9, m10];
         lounge.unread = 0;
         let mut show = b.ch("show-and-tell", i::PALETTE, ChanKind::Text, "Finished, half-finished and gloriously broken things");
@@ -267,7 +285,7 @@ impl Data {
         let mut help = b.ch("ask-the-bench", i::QUESTION, ChanKind::Text, "No question too small. Say what you tried.");
         help.msgs = vec![
             b.m(8, T, "11:02 AM", "How do you stop cedar from splitting when the screw is this close to the edge?"),
-            b.m(4, T, "11:05 AM", "Three things, in order:\nDrill a pilot hole, a touch narrower than the screw\nBlunt the tip with a hammer so it crushes the fibers instead of wedging them\nWax the threads"),
+            b.m(4, T, "11:05 AM", "Three things, in order:\n1. Drill a pilot hole, a touch narrower than the screw\n2. Blunt the tip with a hammer so it crushes the fibers instead of wedging them\n3. Wax the threads"),
             b.m(8, T, "11:09 AM", "@wren he is right, isn't he").r(&[("salute", 2, false)]),
         ];
         help.unread = 3;
@@ -319,7 +337,7 @@ impl Data {
 
         // ---- Slow Tides
         let mut lst = b.ch("listening-room", i::MUSIC_NOTE, ChanKind::Text, "What is in your ears?");
-        lst.msgs = vec![b.m(2, T, "10:44 AM", "New rough mix is up. Headphones if you have them, the low end is shy.").a(Att::Voice(94)).r(&[("headphones", 15, true), ("moon", 4, false)]), b.m(5, T, "10:58 AM", "The bit at 0:40 where everything drops out :melting:")];
+        lst.msgs = vec![b.m(2, T, "10:44 AM", "New rough mix is up. Headphones if you have them, the low end is shy.").a(Att::Voice(crate::audio::Voice::demo(94, 3))).r(&[("headphones", 15, true), ("moon", 4, false)]), b.m(5, T, "10:58 AM", "The bit at 0:40 where everything drops out :melting:")];
         let juke = b.ch("jukebox", i::MUSIC_NOTE, ChanKind::App(AppKind::Jukebox), "Shared queue, votes decide");
         let mut gear = b.ch("gear-talk", i::SLIDERS, ChanKind::Text, "Knobs");
         gear.msgs = vec![b.m(7, Y, "1:22 AM", "Traded two pedals for a tape machine that only works when it is cold. Perfect.")];
@@ -369,9 +387,9 @@ impl Data {
         ];
         let slots = |a, b, c, d| vec![slot("Shield", i::SHIELD, a), slot("Mender", i::FIRST_AID, b), slot("Blade", i::SWORD, c), slot("Scout", i::COMPASS, d)];
         let events = vec![
-            Event { title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into(), banner: 1, reserve: true, multi: false },
-            Event { title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into(), banner: 3, reserve: true, multi: false },
-            Event { title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false },
+            Event { id: 1, title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into(), banner: 1, reserve: true, multi: false },
+            Event { id: 2, title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into(), banner: 3, reserve: true, multi: false },
+            Event { id: 3, title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false },
         ];
         let docs = vec![
             Doc { title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },

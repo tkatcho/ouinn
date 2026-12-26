@@ -1,7 +1,8 @@
 # Porchlight
 
 A desktop community chat interface in pure Rust, built with [egui](https://github.com/emilk/egui).
-It is the interface only: no server, no network, no real audio or video. Everything runs on
+It is the interface only: no server, no network and no real calls or streams. Voice messages do record
+from your microphone and play back, and stay in memory. Everything else runs on
 in-memory demo data and resets when you close it.
 
 ## Run it
@@ -9,7 +10,7 @@ in-memory demo data and resets when you close it.
     cargo run --release
 
 Needs Rust 1.95 or newer (`rustup update stable`). On Windows, use the default MSVC toolchain.
-On Linux you may need `libxkbcommon` and OpenGL drivers.
+On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 
 ## Where things are
 
@@ -22,6 +23,7 @@ On Linux you may need `libxkbcommon` and OpenGL drivers.
 | `src/art.rs` | Generated avatars, scenes, frames and loops |
 | `src/views/chat.rs` | Messages, composer, threads, search, pins |
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
+| `src/audio.rs` | Recording and playing voice messages |
 | `src/media.rs`, `src/views/files.rs` | Loading, pasting, saving and copying files, plus polls |
 | `src/views/float.rs` | Docked messages panel and bubble |
 | `src/views/apps.rs` | Boards, sign-ups, pages, game server console, jukebox |

@@ -9,7 +9,7 @@ pub struct Shots { dir: PathBuf, k: usize, wait: u32, only: Option<String> }
 type Setup = fn(&mut App, &Context);
 const TOUR: &[(&str, Setup)] = &[
     ("welcome", |a, _| a.page = Page::Welcome),
-    ("chat", |a, _| { a.page = Page::App; let v = a.tabs[0]; a.go(v); a.scroll_down = true }),
+    ("chat", |a, _| { a.page = Page::App; let v = a.tabs[0]; a.go(v); a.to_end(v) }),
     ("thread", |a, _| { let v = a.view(); let id = a.msgs(v).iter().find(|m| !m.thread.is_empty()).unwrap().id; a.side = Side::Thread(id); a.flash = None }),
     ("dm", |a, _| { a.side = Side::Members; a.go(View::Dm(0)) }),
     ("friends", |a, _| a.go(View::Friends)),

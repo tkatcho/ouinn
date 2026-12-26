@@ -381,6 +381,14 @@ pub fn paint_scene(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>) 
     p.add(RectShape::filled(rect, cr, Color32::WHITE).with_texture(id, uv));
 }
 
+/// A scene with a slow camera move, for clips that are playing.
+pub fn paint_moving(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>, t: f32) {
+    let id = tex(p.ctx(), Key::Scene(k % SCENES.len() as u8, 1));
+    let z = 0.80 + 0.06 * (t * 0.31).cos();
+    let c = vec2(0.5 + (0.5 - z * 0.5) * (t * 0.22).sin(), 0.5 + (0.5 - z * 0.5) * (t * 0.17 + 1.0).sin());
+    p.add(RectShape::filled(rect, cr, Color32::WHITE).with_texture(id, Rect::from_center_size(c.to_pos2(), Vec2::splat(z))));
+}
+
 pub fn paint_emoji(p: &Painter, rect: Rect, name: &str) {
     let Some(i) = EMOJI.iter().position(|e| e.0 == name) else { return };
     let (x, y) = ((i % COLS) as f32, (i / COLS) as f32);

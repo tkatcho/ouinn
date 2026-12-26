@@ -13,6 +13,7 @@ rfd = "0.18"
 dirs = "7"
 open = "5"
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+cpal = "0.18"
 
 [profile.dev]
 opt-level = 1

@@ -18,6 +18,7 @@ const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, bool)])]); 4] = [
 impl App {
     pub fn overlays(&mut self, ctx: &Context) {
         self.profile_pop(ctx);
+        self.undo_bar(ctx);
         let p = pal();
         if let Some((s, at)) = self.toast.clone() {
             let age = (ctx.input(|i| i.time) - at) as f32;
@@ -32,6 +33,25 @@ impl App {
                 q.galley_with_override_text_color(r.center() - g.size() * 0.5, g, alpha(p.main, a));
             }
         }
+    }
+
+    /// A few seconds to take back a removed message.
+    fn undo_bar(&mut self, ctx: &Context) {
+        let Some(at) = self.trash.as_ref().map(|t| t.3) else { return };
+        if ctx.viewport_id() != ViewportId::ROOT { return }
+        let left = 1.0 - ((ctx.input(|i| i.time) - at) / 6.0) as f32;
+        if left <= 0.0 { self.trash = None; return }
+        ctx.request_repaint();
+        let p = pal();
+        let r = Area::new(Id::unique("undo")).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 58.0)).show(ctx, |ui| {
+            Frame::new().fill(p.text).corner_radius(12).inner_margin(Margin { left: 16, right: 6, top: 6, bottom: 6 }).show(ui, |ui| ui.horizontal(|ui| {
+                label(ui, "Message deleted", 14.5, W::S, p.main);
+                btn_s(ui, Kind::Primary, None, "Undo").clicked()
+            }).inner)
+        }).inner;
+        let b = r.response.rect;
+        ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("undo"))).rect_filled(Rect::from_min_size(b.left_bottom() + vec2(12.0, -4.0), vec2((b.width() - 24.0) * left, 2.0)), 1.0, p.accent);
+        if r.inner { self.undo_remove() }
     }
 
     fn profile_pop(&mut self, ctx: &Context) {
@@ -138,7 +158,7 @@ impl App {
 
     pub fn act(&mut self, ctx: &Context, a: Act) {
         match a {
-            Act::DeleteMsg(v, id) => self.msgs_mut(v).retain(|m| m.id != id),
+            Act::DeleteMsg(v, id) => self.remove_msg(ctx, v, id),
             Act::Kick(c, u) | Act::Ban(c, u) => {
                 let cm = &mut self.d.comms[c];
                 cm.members.retain(|x| *x != u);
@@ -267,13 +287,14 @@ impl App {
                             if zoom > 1.0 && resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Grab) }
                         }
                         Med::Loop(k) => art::paint_loop(ui.painter(), r, *k),
-                        Med::Scene(s) | Med::Video(s) => art::paint_scene(ui.painter(), r, *s, 10),
+                        Med::Scene(s) => art::paint_scene(ui.painter(), r, *s, 10),
+                        Med::Video(s, len) => { let t = ui.data(|d| d.get_temp::<(bool, f32)>(Id::unique("vid"))).map_or(0.0, |x| x.1 * *len as f32); art::paint_moving(ui.painter(), r, *s, 10, t) }
                     }
                     ui.data_mut(|d| d.insert_temp(vid, (zoom, pan)));
                     let mut close = false;
-                    if let Med::Video(_) = a.what {
+                    if let Med::Video(_, len) = a.what {
                         let mut st: (bool, f32) = ui.data(|d| d.get_temp(Id::unique("vid"))).unwrap_or((true, 0.0));
-                        if st.0 { st.1 = (st.1 + ui.input(|i| i.stable_dt).min(0.1) / 32.0).fract(); ui.ctx().request_repaint() }
+                        if st.0 { st.1 = (st.1 + ui.input(|i| i.stable_dt).min(0.1) / len as f32).fract(); ui.ctx().request_repaint() }
                         let bar = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 58.0), r.max - vec2(14.0, 14.0));
                         ui.painter().rect_filled(bar, 12.0, Color32::from_black_alpha(175));
                         let b = named(ui.interact(Rect::from_min_size(bar.min, Vec2::splat(44.0)), Id::unique("vp"), Sense::click()), Role::Button, "Play or pause").on_hover_cursor(CursorIcon::PointingHand);
@@ -285,7 +306,7 @@ impl App {
                         ui.painter().rect_filled(tr, 3.0, Color32::from_white_alpha(60));
                         ui.painter().rect_filled(tr.with_max_x(tr.left() + tr.width() * st.1), 3.0, p.accent);
                         ui.painter().circle_filled(pos2(tr.left() + tr.width() * st.1, tr.center().y), 7.0, p.accent);
-                        ui.painter().text(bar.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, format!("0:{:02}", (st.1 * 32.0) as u32), font(13.0, W::S), Color32::WHITE);
+                        ui.painter().text(bar.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, clock(st.1 * len as f32), font(13.0, W::S), Color32::WHITE);
                         ui.data_mut(|d| d.insert_temp(Id::unique("vid"), st));
                     }
                     ui.add_space(4.0);
@@ -305,6 +326,7 @@ impl App {
                 if done { ctx.data_mut(|d| d.remove::<(f32, Vec2)>(vid)) }
                 done
             }
+            Modal_::ShareEvent(id) => self.share_event(ctx, *id),
             Modal_::Install(k) => {
                 let a = &STORE[*k];
                 modal(ctx, "install", 440.0, &format!("Add {}", a.name), "Pick a community you help run.", |ui| {
@@ -573,7 +595,7 @@ impl App {
                     if mode == 1 && !n.trim().is_empty() { self.d.users[ME].name = n.trim().into() }
                     self.s("a_p").clear();
                     self.page = Page::App;
-                    self.scroll_down = true;
+                    let v = self.view(); self.to_end(v);
                 }
                 ui.add_space(8.0);
                 ui.add(Label::new(t("This is a demo of the interface. Nothing you type here is checked or sent anywhere.", 13.5, W::R, p.sub)).wrap());

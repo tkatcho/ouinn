@@ -7,7 +7,7 @@ use crate::kit::*;
 use crate::theme::*;
 use eframe::egui::*;
 
-const DAYS: [(&str, u32); 7] = [("Mon", 4), ("Tue", 5), ("Wed", 6), ("Thu", 7), ("Fri", 8), ("Sat", 9), ("Sun", 10)];
+pub const DAYS: [(&str, u32); 7] = [("Mon", 4), ("Tue", 5), ("Wed", 6), ("Thu", 7), ("Fri", 8), ("Sat", 9), ("Sun", 10)];
 
 impl App {
     pub fn app_channel(&mut self, ui: &mut Ui, a: AppKind, c: usize, ch: usize) {
@@ -148,7 +148,7 @@ impl App {
                     ui.painter().text(r.min + vec2(11.0, 17.0), Align2::LEFT_CENTER, *n, font(13.0, W::S), if today { p.accent_text() } else { p.sub });
                     ui.painter().text(pos2(r.right() - 11.0, r.top() + 17.0), Align2::RIGHT_CENTER, num.to_string(), font(15.0, W::D), if today { p.accent_text() } else { p.sub });
                     let mut y = r.top() + 34.0;
-                    for (k, e) in self.d.events.iter().enumerate().filter(|e| e.1.day == d) {
+                    for (k, e) in self.d.events.clone().iter().enumerate().filter(|e| e.1.day == d) {
                         let b = Rect::from_min_size(pos2(r.left() + 6.0, y), vec2(w - 12.0, 42.0));
                         let resp = named(ui.interact(b, ui.scope_id().with(("ev", k)), Sense::click()), Role::Button, &e.title).on_hover_cursor(CursorIcon::PointingHand);
                         let on = k == sel;
@@ -156,6 +156,7 @@ impl App {
                         text_l(ui.painter(), b.min + vec2(8.0, 14.0), &e.title, font(12.5, W::S), if on { p.accent_ink } else { p.text }, b.width() - 14.0);
                         text_l(ui.painter(), b.min + vec2(8.0, 30.0), &e.time, font(11.5, W::M), if on { alpha(p.accent_ink, 0.8) } else { p.sub }, b.width() - 14.0);
                         if resp.clicked() { pick = Some(k) }
+                        resp.context_menu(|ui| self.event_menu(ui, k));
                         y += 47.0;
                     }
                 }
@@ -163,19 +164,20 @@ impl App {
             if let Some(k) = pick { *self.i("event") = k }
             ui.add_space(14.0);
             let Some(e) = self.d.events.get(sel).cloned() else { empty(ui, i::CALENDAR_CHECK, "Nothing planned", "Create an event and choose the roles you need."); return };
-            let when = format!("{}, January {} at {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][e.day], DAYS[e.day].1, e.time);
-            let total: u32 = e.slots.iter().map(|s| s.max).sum();
-            let filled: u32 = (0..e.slots.len()).map(|k| (e.signed.iter().filter(|x| x.1 == k).count() as u32).min(e.slots[k].max)).sum();
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::hover());
+            let when = e.when();
+            let (filled, total) = e.filled();
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::click());
+            resp.context_menu(|ui| self.event_menu(ui, sel));
             art::paint_scene(ui.painter(), r, e.banner, 14);
             ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(120));
-            text_l(ui.painter(), r.min + vec2(20.0, 38.0), &e.title, font(27.0, W::D), Color32::WHITE, r.width() - 380.0);
-            text_l(ui.painter(), r.min + vec2(20.0, 66.0), &when, font(14.5, W::M), Color32::from_gray(235), r.width() - 380.0);
-            text_l(ui.painter(), r.min + vec2(20.0, 90.0), &e.note, font(14.0, W::R), Color32::from_gray(215), r.width() - 380.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 38.0), &e.title, font(27.0, W::D), Color32::WHITE, r.width() - 480.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 66.0), &when, font(14.5, W::M), Color32::from_gray(235), r.width() - 480.0);
+            text_l(ui.painter(), r.min + vec2(20.0, 90.0), &e.note, font(14.0, W::R), Color32::from_gray(215), r.width() - 480.0);
             ui.painter().text(pos2(r.right() - 20.0, r.top() + 40.0), Align2::RIGHT_CENTER, format!("{filled} of {total}"), font(27.0, W::D), Color32::WHITE);
             ui.painter().text(pos2(r.right() - 20.0, r.top() + 66.0), Align2::RIGHT_CENTER, "places filled", font(13.5, W::M), Color32::from_gray(225));
-            at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 330.0, r.top() + 40.0), vec2(190.0, 38.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
+            at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 440.0, r.top() + 40.0), vec2(300.0, 38.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
                 if btn(ui, Kind::Soft, Some(i::SLIDERS_HORIZONTAL), "Customize").clicked() { self.ev = Some(e.clone()); self.modal = Modal_::EditEvent(sel) }
+                if btn(ui, Kind::Soft, Some(i::PAPER_PLANE_RIGHT), "Share").clicked() { self.modal = Modal_::ShareEvent(e.id) }
             });
             ui.add_space(10.0);
             let n = ((ui.available_width() / 225.0).floor() as usize).clamp(1, 4).min(e.slots.len().max(1));
@@ -230,20 +232,133 @@ impl App {
                 ui.add_space(6.0);
             }
             if let Some((s, a)) = act {
-                let ev = &mut self.d.events[sel];
                 match a {
-                    0 => { if !ev.multi { ev.signed.retain(|x| x.0 != ME) } ev.signed.push((ME, s)); self.say(ui.ctx(), "You're signed up") }
-                    1 => { ev.signed.retain(|x| *x != (ME, s)); self.say(ui.ctx(), "Your place is open again") }
-                    2 => ev.slots[s].max = (ev.slots[s].max + 1).min(99),
-                    _ => ev.slots[s].max -= 1,
+                    0 | 1 => self.sign(ui.ctx(), sel, s, a == 0),
+                    2 => { let x = &mut self.d.events[sel].slots[s].max; *x = (*x + 1).min(99) }
+                    _ => self.d.events[sel].slots[s].max -= 1,
                 }
             }
         }));
     }
 
+    /// Take or give up a place in event `k`.
+    pub fn sign(&mut self, ctx: &Context, k: usize, slot: usize, join: bool) {
+        let ev = &mut self.d.events[k];
+        if join { if !ev.multi { ev.signed.retain(|x| x.0 != ME) } ev.signed.push((ME, slot)); self.say(ctx, "You're signed up") }
+        else { ev.signed.retain(|x| *x != (ME, slot)); self.say(ctx, "Your place is open again") }
+    }
+
+    fn event_menu(&mut self, ui: &mut Ui, k: usize) {
+        let Some(e) = self.d.events.get(k) else { return };
+        let id = e.id;
+        if menu_item(ui, i::PAPER_PLANE_RIGHT, "Send to a chat", "", false).clicked() { self.modal = Modal_::ShareEvent(id) }
+        if menu_item(ui, i::COPY, "Copy event", "", false).clicked() { ui.ctx().copy_text(format!("{}\nporchlight://event/{id}", e.status())); self.say(ui.ctx(), "Copied. Paste it into any chat") }
+        if menu_item(ui, i::SLIDERS_HORIZONTAL, "Customize", "", false).clicked() { self.ev = Some(self.d.events[k].clone()); self.modal = Modal_::EditEvent(k) }
+    }
+
+    /// Choose where an event goes, with a line about what is still needed.
+    pub fn share_event(&mut self, ctx: &Context, id: usize) -> bool {
+        let p = pal();
+        let Some(e) = self.d.events.iter().find(|e| e.id == id).cloned() else { return true };
+        let w = 460.0;
+        let fresh = Id::unique("share_for");
+        if ctx.data(|d| d.get_temp::<usize>(fresh)) != Some(id) { *self.s("share_t") = e.status(); self.s("share_q").clear(); ctx.data_mut(|d| { d.insert_temp(fresh, id); d.remove::<View>(fresh) }) }
+        let mut to: Option<View> = ctx.data(|d| d.get_temp(fresh));
+        let mut post = false;
+        let close = modal(ctx, "share", w, "Send to a chat", "People can take a place right from the message.", |ui| {
+            field(ui, "share_q", self.s("share_q"), "Find a channel or person", Some(i::MAGNIFYING_GLASS), w);
+            let q = self.s("share_q").to_lowercase();
+            let mut list: Vec<(View, &'static str, String, String)> = vec![];
+            for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| matches!(x.kind, ChanKind::Text | ChanKind::News)) { list.push((View::Chan(c, ch.id), ch.icon, ch.name.clone(), cm.name.clone())) } }
+            for k in 0..self.d.dms.len() { list.push((View::Dm(k), i::CHAT_CIRCLE, self.dm_title(k), "Message".into())) }
+            list.retain(|x| x.2.to_lowercase().contains(&q) || x.3.to_lowercase().contains(&q));
+            ScrollArea::vertical().id_salt("share_l").max_height(226.0).min_scrolled_height(226.0).auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (v, icon, name, place) in &list {
+                    let (r, resp) = row(ui, 38.0, to == Some(*v), name);
+                    ui.painter().text(r.left_center() + vec2(20.0, 0.0), Align2::CENTER_CENTER, *icon, ico(18.0), p.sub);
+                    let x = text_l(ui.painter(), r.left_center() + vec2(40.0, 0.0), name, font(14.5, W::S), p.text, 220.0);
+                    text_l(ui.painter(), r.left_center() + vec2(50.0 + x, 0.0), place, font(13.0, W::R), p.sub, r.width() - x - 90.0);
+                    if to == Some(*v) { ui.painter().text(r.right_center() - vec2(20.0, 0.0), Align2::CENTER_CENTER, i::CHECK_CIRCLE, ico_fill(18.0), p.accent_text()); }
+                    if resp.clicked() { to = Some(*v) }
+                }
+                if list.is_empty() { label(ui, "Nothing by that name.", 14.0, W::R, p.sub); }
+            });
+            ui.add_space(6.0);
+            label(ui, "Message", 13.5, W::S, p.sub);
+            area_field(ui, "share_t", self.s("share_t"), "Say something, or leave it empty", 2, w);
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| post = btn_ex(ui, Kind::Primary, None, "Send", 100.0, 38.0, to.is_some()).clicked());
+            post
+        });
+        if let Some(v) = to { ctx.data_mut(|d| d.insert_temp(fresh, v)); }
+        if post && let Some(v) = to {
+            let t = std::mem::take(self.s("share_t"));
+            self.post(v, t.trim().into(), vec![Att::Event(id)], None);
+            let n = self.title(v).1;
+            self.say(ctx, format!("Sent to {n}"));
+        }
+        if close { ctx.data_mut(|d| { d.remove::<View>(fresh); d.remove::<usize>(fresh) }) }
+        close
+    }
+
+    /// An event inside a message. It is the event itself, so it is never out of date.
+    pub fn event_card(&mut self, ui: &mut Ui, id: usize, full: f32) {
+        let p = pal();
+        let w = full.min(430.0);
+        let Some(k) = self.d.events.iter().position(|e| e.id == id) else {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 46.0), Sense::hover());
+            ui.painter().rect_filled(r, 11.0, p.raised);
+            text_l(ui.painter(), r.left_center() + vec2(14.0, 0.0), "This event was removed", font(14.0, W::M), p.sub, w - 28.0);
+            return;
+        };
+        let e = self.d.events[k].clone();
+        let (filled, total) = e.filled();
+        let (mut act, mut open) = (None, false);
+        Frame::new().fill(p.raised).corner_radius(12).show(ui, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 74.0), Sense::click());
+            let cr = CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 };
+            art::paint_scene(ui.painter(), r, e.banner, cr);
+            ui.painter().rect_filled(r, cr, Color32::from_black_alpha(if resp.hovered() { 95 } else { 125 }));
+            text_l(ui.painter(), r.min + vec2(14.0, 28.0), &e.title, font(19.0, W::D), Color32::WHITE, w - 120.0);
+            text_l(ui.painter(), r.min + vec2(14.0, 52.0), &e.when(), font(13.0, W::M), Color32::from_gray(232), w - 120.0);
+            ui.painter().text(pos2(r.right() - 14.0, r.top() + 28.0), Align2::RIGHT_CENTER, format!("{filled} of {total}"), font(18.0, W::D), Color32::WHITE);
+            ui.painter().text(pos2(r.right() - 14.0, r.top() + 52.0), Align2::RIGHT_CENTER, "places filled", font(12.0, W::M), Color32::from_gray(225));
+            open = named(resp, Role::Button, "Open sign-ups").on_hover_cursor(CursorIcon::PointingHand).clicked();
+            Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.set_width(w - 20.0);
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let cw = ((w - 26.0) / 2.0).floor();
+                for l in (0..e.slots.len()).collect::<Vec<_>>().chunks(2) { ui.horizontal(|ui| for &j in l {
+                    let sl = &e.slots[j];
+                    let (n, mine) = (e.count(j), e.signed.contains(&(ME, j)));
+                    let can = mine || n < sl.max || e.reserve;
+                    let (r, resp) = ui.allocate_exact_size(vec2(cw, 40.0), if can { Sense::click() } else { Sense::hover() });
+                    let resp = named(resp, Role::Button, &format!("{} {}", if mine { "Give up" } else { "Take" }, sl.name));
+                    let resp = if can { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+                    ui.painter().rect_filled(r, 9.0, if mine { alpha(p.accent, 0.2) } else if resp.hovered() && can { p.active } else { p.main });
+                    if mine { ui.painter().rect_stroke(r, 9.0, Stroke::new(1.0, p.accent), StrokeKind::Inside); }
+                    ui.painter().text(r.left_center() + vec2(19.0, 0.0), Align2::CENTER_CENTER, sl.icon, ico_fill(18.0), p.accent_text());
+                    text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), &sl.name, font(14.0, W::S), p.text, cw - 116.0);
+                    let word = if mine { "You're in" } else if n < sl.max { "Join" } else if e.reserve { "Reserve" } else { "Full" };
+                    ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, if resp.hovered() && can { if mine { "Leave".into() } else { word.to_owned() } } else if mine { word.into() } else { format!("{}/{}", n.min(sl.max), sl.max) }, font(13.0, W::S), if mine || resp.hovered() { p.accent_text() } else if n >= sl.max { p.leaf } else { p.sub });
+                    if can && resp.clicked() { act = Some((j, !mine)) }
+                }); }
+            });
+        });
+        if let Some((j, on)) = act { self.sign(ui.ctx(), k, j, on) }
+        if open {
+            *self.i("event") = k;
+            let at = self.d.comms.iter().enumerate().find_map(|(c, cm)| cm.groups.iter().flat_map(|g| &g.chans).find(|x| x.kind == ChanKind::App(AppKind::Muster)).map(|x| View::Chan(c, x.id)));
+            if let Some(v) = at { self.go(v) }
+        }
+    }
+
     pub fn event_editor(&mut self, ctx: &Context, edit: Option<usize>) -> bool {
         let p = pal();
-        let mut e = self.ev.take().unwrap_or_else(|| Event { title: String::new(), day: 5, time: String::new(), slots: vec![slot("Going", i::HAND_WAVING, 8)], signed: vec![], note: String::new(), banner: 1, reserve: true, multi: false });
+        let mut e = self.ev.take().unwrap_or_else(|| Event { id: 0, title: String::new(), day: 5, time: String::new(), slots: vec![slot("Going", i::HAND_WAVING, 8)], signed: vec![], note: String::new(), banner: 1, reserve: true, multi: false });
         let w = 560.0;
         let mut done = false;
         let close = modal(ctx, "event", w, if edit.is_some() { "Customize event" } else { "New event" }, "", |ui| {
@@ -301,7 +416,7 @@ impl App {
                     let mut x = e.clone();
                     if x.time.trim().is_empty() { x.time = "7:00 PM".into() }
                     for s in &mut x.slots { if s.name.trim().is_empty() { s.name = "Anyone".into() } }
-                    match edit { Some(k) => self.d.events[k] = x, None => { self.d.events.push(x); let k = self.d.events.len() - 1; *self.i("event") = k } }
+                    match edit { Some(k) => self.d.events[k] = x, None => { self.d.next += 1; x.id = self.d.next; self.d.events.push(x); let k = self.d.events.len() - 1; *self.i("event") = k } }
                     self.say(ui.ctx(), if edit.is_some() { "Event saved" } else { "Event created" });
                     done = true;
                 });

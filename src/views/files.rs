@@ -64,12 +64,16 @@ impl App {
     pub fn tray(&mut self, ui: &mut Ui, key: &str) {
         let p = pal();
         let Some(list) = self.pending.get_mut(key).filter(|l| !l.is_empty()) else { return };
-        let mut del = None;
+        let (mut del, mut look) = (None, None);
         ScrollArea::horizontal().id_salt("tray").show(ui, |ui| ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (k, a) in list.iter().enumerate() {
                 let wide = !matches!(a, Att::Photo(_));
-                let (r, _) = ui.allocate_exact_size(vec2(if wide { 190.0 } else { 84.0 }, 72.0), Sense::hover());
+                let (r, open) = ui.allocate_exact_size(vec2(if wide { 190.0 } else { 84.0 }, 72.0), Sense::click());
+                if matches!(a, Att::Photo(_) | Att::Clip(_)) {
+                    let open = named(open, Role::Button, "Look at it first").on_hover_cursor(CursorIcon::PointingHand);
+                    if open.clicked() { look = Some(a.clone()) }
+                }
                 ui.painter().rect_filled(r, 11.0, p.raised);
                 match a {
                     Att::Photo(x) => art::paint_pic(ui.painter(), r, x, 11, 1.0, Vec2::ZERO),
@@ -88,7 +92,16 @@ impl App {
             }
         }));
         if let Some(k) = del { list.remove(k); }
+        else if let Some(a) = look { match a {
+            Att::Photo(x) => self.modal = Modal_::Media(Att0 { caption: x.name.clone(), what: Med::Pic(x) }),
+            Att::Clip(f) => self.play_file(ui.ctx(), &f),
+            _ => {}
+        } }
         ui.add_space(3.0);
+    }
+
+    pub fn play_file(&mut self, ctx: &Context, f: &FileRef) {
+        if let Src::Path(path) = &f.src && open::that_detached(path).is_err() { self.say(ctx, "No video player could open that") }
     }
 
     pub fn save_file(&mut self, ctx: &Context, f: FileRef) {
@@ -100,18 +113,33 @@ impl App {
         });
     }
 
+    /// Pictures are drawn, packed and handed over away from the window, which would otherwise pause.
     pub fn save_pic(&mut self, ctx: &Context, m: Med) {
-        let f = match m {
-            Med::Pic(x) => FileRef { name: x.name.clone(), src: x.src.clone(), len: 0 },
-            Med::Scene(k) => FileRef { name: format!("{}.png", art::SCENES[k as usize].to_lowercase().replace(' ', "-")), src: Src::Bytes(Arc::new(media::png(&art::scene_image(k)))), len: 0 },
-            _ => return,
-        };
-        self.save_file(ctx, f);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let done = match m {
+                Med::Pic(x) => media::save(&x.name, &x.src),
+                Med::Scene(k) => media::save(&format!("{}.png", art::SCENES[k as usize].to_lowercase().replace(' ', "-")), &Src::Bytes(Arc::new(media::png(&art::scene_image(k))))),
+                _ => return,
+            };
+            let _ = tx.send(Back::Note(match done { Ok(to) => format!("Saved {} to Downloads", to.file_name().unwrap_or_default().to_string_lossy()), Err(e) => format!("Couldn't save it: {e}") }));
+            ctx.request_repaint();
+        });
     }
 
     pub fn copy_pic(&mut self, ctx: &Context, m: Med) {
-        ctx.copy_image(match m { Med::Pic(x) => (*x.img).clone(), Med::Scene(k) => art::scene_image(k), _ => return });
-        self.say(ctx, "Picture copied");
+        // Kept open for as long as the app runs, because on Linux the owner serves the picture.
+        static CLIP: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let img = match m { Med::Pic(x) => x.img.clone(), Med::Scene(k) => Arc::new(art::scene_image(k)), _ => return };
+            let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+            let mut c = CLIP.lock().unwrap_or_else(|e| e.into_inner());
+            if c.is_none() { *c = arboard::Clipboard::new().ok() }
+            let ok = c.as_mut().is_some_and(|c| c.set_image(arboard::ImageData { width: img.width(), height: img.height(), bytes: bytes.into() }).is_ok());
+            let _ = tx.send(Back::Note(if ok { "Picture copied" } else { "Couldn't reach the clipboard. Try again" }.into()));
+            ctx.request_repaint();
+        });
     }
 
     pub fn new_poll(&mut self, v: View, q: String) {
