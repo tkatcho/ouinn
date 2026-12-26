@@ -22,7 +22,7 @@ impl App {
     pub fn rail_dms(&self) -> Vec<usize> {
         let kept = self.float.kept.filter(|k| self.view() == View::Dm(*k));
         let mut v: Vec<usize> = (0..self.d.dms.len()).filter(|k| self.d.dms[*k].unread > 0 || kept == Some(*k)).collect();
-        v.sort_by_key(|k| std::cmp::Reverse(self.d.dms[*k].msgs.last().map(|m| (m.day == "Today", crate::views::chat::mins(&m.at))).unwrap_or_default()));
+        v.sort_by_key(|k| std::cmp::Reverse(self.last_in(*k).map(|m| (m.day == "Today", crate::views::chat::mins(&m.at))).unwrap_or_default()));
         // The open one must not be pushed out from under the pointer.
         if let Some(k) = kept && v.iter().position(|x| *x == k).is_some_and(|p| p > 2) { v.retain(|x| *x != k); v.insert(2, k) }
         v.truncate(3);
@@ -94,7 +94,9 @@ impl App {
             let mut order: Vec<usize> = (0..self.d.dms.len()).collect();
             order.sort_by_key(|k| self.d.dms[*k].unread == 0);
             for k in order {
-                if self.dm_row(ui, k, self.float.dm == Some(k), base).clicked() { self.float.dm = Some(k); self.to_end(View::Dm(k)) }
+                let r = self.dm_row(ui, k, self.float.dm == Some(k), base);
+                r.context_menu(|ui| self.dm_menu(ui, k));
+                if r.clicked() { self.float.dm = Some(k); self.to_end(View::Dm(k)) }
             }
         });
     }

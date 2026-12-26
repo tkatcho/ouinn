@@ -7,9 +7,9 @@ use crate::kit::*;
 use crate::theme::*;
 use eframe::egui::*;
 
-pub const NAV: [(&str, &str); 12] = [
+pub const NAV: [(&str, &str); 13] = [
     (i::USER_CIRCLE, "Account"), (i::PALETTE, "Profile"), (i::PAINT_BRUSH, "Theme"), (i::MICROPHONE, "Voice and video"), (i::BELL, "Notifications"), (i::CHAT_CIRCLE, "Chat"),
-    (i::LOCK_SIMPLE, "Privacy"), (i::EYE, "Accessibility"), (i::KEYBOARD, "Shortcuts"), (i::BROADCAST, "Streaming and overlay"), (i::DESKTOP, "Desktop"), (i::TRANSLATE, "Language"),
+    (i::LOCK_SIMPLE, "Privacy"), (i::EYE, "Accessibility"), (i::KEYBOARD, "Shortcuts"), (i::BROADCAST, "Streaming and overlay"), (i::DESKTOP, "Desktop"), (i::TRANSLATE, "Language"), (i::HARD_DRIVES, "Storage"),
 ];
 const LANGS: [(&str, &str); 14] = [("English", "English"), ("Español", "Spanish"), ("Français", "French"), ("Deutsch", "German"), ("Português", "Portuguese"), ("Italiano", "Italian"), ("Nederlands", "Dutch"), ("Svenska", "Swedish"), ("Norsk", "Norwegian"), ("Dansk", "Danish"), ("Suomi", "Finnish"), ("Bahasa Indonesia", "Indonesian"), ("Íslenska", "Icelandic"), ("Català", "Catalan")];
 
@@ -90,6 +90,7 @@ impl App {
         let mut cur = *self.i("set");
         let wide = if cur == 1 { 900.0 } else { 690.0 };
         if settings_frame(ui, "Settings", &NAV, &mut cur, wide, |_| true, |ui, k| self.set_page(ui, k)) { self.page = Page::App }
+        if cur == 12 && *self.i("set") != 12 { self.tidy_soon() }
         *self.i("set") = cur;
     }
 
@@ -181,6 +182,7 @@ impl App {
                 }
             }
             1 => self.set_profile(ui),
+            12 => self.set_storage(ui),
             2 => {
                 head(ui, "Theme", "Saved to your account, so it follows you.");
                 let w = (ui.available_width() - 28.0) / 3.0;
@@ -357,6 +359,50 @@ impl App {
                 }
             }
         }
+    }
+
+    fn set_storage(&mut self, ui: &mut Ui) {
+        let p = pal();
+        head(ui, "Storage", "Pictures and files are fetched when you look at them, and stay with whoever shared them. When this computer runs out of the room you give it, those you haven't looked at for longest go first. They come back when someone who has them is online.");
+        const ALL: [(u32, &str); 6] = [(250, "250 MB"), (500, "500 MB"), (1024, "1 GB"), (2048, "2 GB"), (5120, "5 GB"), (0, "No limit")];
+        const ONE: [(u32, &str); 5] = [(0, "No own limit"), (100, "100 MB"), (250, "250 MB"), (500, "500 MB"), (1024, "1 GB")];
+        let u = self.live.as_ref().map(|l| l.shelf.usage.clone()).unwrap_or_default();
+        let size = crate::media::size;
+        let mut changed = false;
+        card(ui, 16, |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+            let most = if self.prefs.room == 0 { (u.theirs * 2).max(1) } else { (self.prefs.room as u64) << 20 };
+            text_l(ui.painter(), pos2(r.left(), r.top() + 10.0), &if self.prefs.room == 0 { format!("{} used", size(u.theirs)) } else { format!("{} of {} used", size(u.theirs), size(most)) }, font(16.0, W::S), p.text, r.width());
+            let bar = Rect::from_min_max(pos2(r.left(), r.top() + 28.0), pos2(r.right(), r.top() + 38.0));
+            ui.painter().rect_filled(bar, 5.0, p.active);
+            if u.theirs > 0 { ui.painter().rect_filled(bar.with_max_x(bar.left() + (bar.width() * (u.theirs as f32 / most as f32).min(1.0)).max(10.0)), 5.0, p.accent); }
+            ui.add(Label::new(t(format!("What you shared takes {} more. It stays, because your friends get it from here.", size(u.mine)), 13.5, W::R, p.sub)).wrap());
+        });
+        ui.add_space(14.0);
+        label(ui, "Room for files from others", 15.0, W::M, p.text);
+        ui.add_space(6.0);
+        let mut k = ALL.iter().position(|x| x.0 == self.prefs.room).unwrap_or(2);
+        if seg(ui, "room", &mut k, &ALL.map(|x| x.1)) { self.prefs.room = ALL[k].0; changed = true }
+        hline(ui, 17.0);
+        // Servers always, private chats once there is something in them.
+        let mut list: Vec<([u8; 32], String, u64)> = self.d.comms.iter().filter_map(|c| Some((c.space?, c.name.clone(), *u.per.get(&c.space?).unwrap_or(&0)))).collect();
+        if let Some(l) = &self.live { for k in 0..self.d.dms.len() { if let Some(key) = self.peer(View::Dm(k)) { let c = porchlight_core::talk(l.core.me(), key); let n = *u.per.get(&c).unwrap_or(&0); if n > 0 || self.prefs.room_in.contains_key(&porchlight_core::space::hex(&c)) { list.push((c, self.dm_title(k), n)) } } } }
+        if !list.is_empty() {
+            sub_head(ui, "Each server and chat");
+            label(ui, "A server or chat can have less than the rest. Text is not counted: a thousand messages take about a quarter of a megabyte.", 13.5, W::R, p.sub);
+            ui.add_space(8.0);
+            for (c, name, n) in list {
+                let key = porchlight_core::space::hex(&c);
+                let mut k = ONE.iter().position(|x| x.0 == self.prefs.room_in.get(&key).copied().unwrap_or(0)).unwrap_or(0);
+                label(ui, &format!("{name}, {}", size(n)), 15.0, W::M, p.text);
+                ui.add_space(4.0);
+                if seg(ui, &format!("room{key}"), &mut k, &ONE.map(|x| x.1)) { if k == 0 { self.prefs.room_in.remove(&key); } else { self.prefs.room_in.insert(key, ONE[k].0); } changed = true }
+                ui.add_space(12.0);
+            }
+        }
+        ui.add_space(6.0);
+        if btn(ui, Kind::Soft, Some(i::BROOM), "Remove all of it now").clicked() { let ctx = ui.ctx().clone(); self.empty_shelf(&ctx); self.say(&ctx, "Removed. Everything comes back when you look at it and someone who has it is online") }
+        if changed { self.tidy_soon() }
     }
 
     fn set_profile(&mut self, ui: &mut Ui) {

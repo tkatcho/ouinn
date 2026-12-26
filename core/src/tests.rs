@@ -119,7 +119,14 @@ fn files_and_voices_cross() {
     let data: Vec<u8> = (0..3_000_000u32).map(|x| (x * 7 >> 3) as u8).collect();
     let h = a.c().store.keep_file(&data).unwrap();
     a.c().write(&kb, &What::Say { text: String::new(), reply: None, quotes: vec![], parts: vec![Part::File { name: "a.bin".into(), len: data.len() as u64, hash: h, kind: FileKind::File }] }).unwrap();
+    b.wait("the message", |_, n| n.iter().any(|n| matches!(n, News::Said(..))));
+    // Nothing is fetched until someone looks at it. Then it comes, and what nobody has is said to be missing.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!b.c().store.has_file(&h));
+    assert!(b.c().seek(&ka, 0, h, data.len() as u64));
     b.wait("the file", |c, _| c.store.has_file(&h));
+    assert!(b.c().seek(&ka, 0, [9; 32], 10));
+    b.wait("that it is missing", |_, n| n.contains(&News::NoFile([9; 32])));
     assert_eq!(std::fs::read(b.c().store.file(&h)).unwrap(), data);
 
     a.c().call(&kb, Call::Ring(5));

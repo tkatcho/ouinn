@@ -3,6 +3,7 @@
 pub mod files;
 pub mod log;
 mod net;
+pub mod page;
 pub mod show;
 pub mod space;
 pub mod store;
@@ -10,9 +11,10 @@ pub mod voice;
 
 pub use log::{Conv, Entry, FileKind, Key, Part, Ref, Said, What, read, read_as, talk};
 pub use net::{Stay, Step};
+pub use page::{Reader, Span};
 pub use space::Space;
 pub use store::{Bond, Friend};
-use iroh::SecretKey;
+pub use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,7 +46,8 @@ pub enum News {
     Online(Key, bool), /// New entries in the conversation with this person.
     Said(Key, Vec<Entry>), /// They have everything of mine up to this number.
     Has(Key, u64), Typing(Key), /// An attachment arrived.
-    File([u8; 32]), /// A big file is complete, and this is where it is.
+    File([u8; 32]), /// Nobody who is online could give me this attachment.
+    NoFile([u8; 32]), /// A big file is complete, and this is where it is.
     Got([u8; 32], PathBuf), Call(Key, Call), /// Something small and passing that only the window knows about, like a line drawn on a screen.
     Extra(Key, Vec<u8>), /// New entries in a server.
     Space(Conv, Vec<Entry>), /// Someone asks me into a server.
@@ -148,6 +151,33 @@ impl Core {
         Ok(())
     }
 
+    /// For reading a conversation with a friend, or a room of a server, a piece at a time.
+    pub fn reader(&self, k: &Key, room: u64) -> Reader {
+        let me = self.me();
+        if room == 0 { return Reader { store: self.store.clone(), conv: talk(me, *k), room, pair: Some([me, *k]), keepers: Default::default(), void: Default::default() } }
+        let (keepers, void) = self.space(k, |s| (s.members.keys().filter(|m| s.allows(m, space::may::TIDY)).copied().collect(), s.void.iter().copied().collect())).unwrap_or_default();
+        Reader { store: self.store.clone(), conv: *k, room, pair: None, keepers, void }
+    }
+    /// Look for an attachment at whoever wrote it, and then at anyone else who may have it.
+    pub fn seek(&self, k: &Key, room: u64, hash: [u8; 32], len: u64) -> bool {
+        let mut who: Vec<Key> = if room == 0 { vec![*k] } else { self.around(k) };
+        who.retain(|k| self.online(k));
+        let from: Vec<Key> = self.store.carriers(&hash).iter().map(|c| c.1.by).collect();
+        who.sort_by_key(|k| !from.contains(k));
+        if who.is_empty() { return false }
+        self.net.seek(who, hash, len);
+        true
+    }
+    /// Clear a private chat on this computer. Gives back attachments that nothing refers to any more.
+    pub fn wipe(&self, k: &Key) -> Res<Vec<[u8; 32]>> { self.store.wipe(&talk(self.me(), *k), &self.me(), self.has(k)) }
+    /// Take back everything I wrote to a friend, on both computers.
+    pub fn take_back(&self, k: &Key) -> Res<usize> {
+        let (me, c) = (self.me(), talk(self.me(), *k));
+        let gone: std::collections::HashSet<_> = self.store.all(&c).iter().filter_map(|e| match e.inner() { Some((_, What::Remove { of })) => Some(of), _ => None }).collect();
+        let list: Vec<What> = self.store.all(&c).iter().filter(|e| e.head.by == me && e.body.is_some() && e.is_talk() && !gone.contains(&e.key())).map(|e| What::Remove { of: e.key() }).collect();
+        for l in list.chunks(200) { for e in self.store.write_all(&self.me, c, now(), l)?.chunks(200) { self.net.wrote_all(*k, e.to_vec()) } }
+        Ok(list.len())
+    }
     pub fn messages(&self, k: &Key) -> Vec<Entry> { let me = self.me(); self.store.all(&talk(me, *k)).into_iter().filter(|e| e.head.by == me || e.head.by == *k).collect() }
     /// Say or change something in the conversation with a friend. It is kept here first, and reaches them when it can.
     pub fn write(&self, k: &Key, what: &What) -> Res<Entry> { let e = self.store.write(&self.me, talk(self.me(), *k), now(), what)?; self.net.wrote(*k, e.clone()); Ok(e) }
@@ -197,7 +227,7 @@ impl Core {
     pub fn fetching(&self, hash: &[u8; 32]) -> Option<files::Progress> { self.net.fetching(hash) }
     pub fn voices(&self) -> Arc<voice::Voices> { self.net.voices.clone() }
 }
-impl Drop for Core { fn drop(&mut self) { if let Some(rt) = self.rt.take() { let n = self.net.clone(); let _ = rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(800), n.close()).await }); rt.shutdown_background() } } }
+impl Drop for Core { fn drop(&mut self) { if let Some(rt) = self.rt.take() { let n = self.net.clone(); let _ = rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(800), n.close()).await }); rt.shutdown_background() } *net::hold(&self.net.viewer) = None; } }
 
 #[cfg(windows)]
 mod lock {
@@ -221,3 +251,5 @@ mod lock { pub fn shut(_: &[u8]) -> Option<Vec<u8>> { None } pub fn open(_: &[u8
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod page_tests;

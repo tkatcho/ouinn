@@ -14,7 +14,10 @@ mod keep;
 mod juke;
 mod kit;
 mod live;
+#[cfg(test)]
+mod checks;
 mod media;
+mod pages;
 mod shots;
 mod theme;
 mod update;

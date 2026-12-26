@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Whose releases to look at.
-pub const REPO: &str = "tristanbyles07-png/porchlight";
+pub const REPO: &str = "tkatcho/kestrel";
 const FILE: &str = "porchlight-windows.exe";
 
 #[derive(Clone, PartialEq, Debug)]

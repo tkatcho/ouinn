@@ -23,15 +23,15 @@ pub enum Line { #[default] Free, /// I am calling, since when.
 pub struct Live {
     pub core: Core, /// For each person in `Data::users`, their key.
     pub keys: Vec<Option<Key>>,
-    pub log: HashMap<To, Vec<Entry>>, ids: HashMap<(To, Ref), usize>, pub world: crate::world::World, /// Who is in which voice room, and which one I said I am in.
-    here: HashMap<Key, (Key, u64)>, room: Option<(Key, u64)>, mates: Vec<Key>, told: HashMap<Key, [bool; 4]>, refs: HashMap<usize, Ref>, bonds: HashMap<Key, Bond>,
+    pub wins: HashMap<To, crate::pages::Win>, pub shelf: crate::pages::Shelf, pub ids: HashMap<(To, Ref), usize>, pub world: crate::world::World, /// Who is in which voice room, and which one I said I am in.
+    here: HashMap<Key, (Key, u64)>, room: Option<(Key, u64)>, mates: Vec<Key>, told: HashMap<Key, [bool; 4]>, pub refs: HashMap<usize, Ref>, bonds: HashMap<Key, Bond>,
     pub typing: HashMap<(To, Key), f64>, typed: f64, pub line: Line, /// When a friend in a call dropped off.
     lost: Option<f64>, tune: f64,
     /// Pictures from friends in a call, and whether they are sharing or have their camera on.
     theirs: crate::video::Theirs, tex: HashMap<(Key, u8), eframe::egui::TextureHandle>, shown: HashMap<Key, (bool, bool)>, inked: Vec<u8>, ink_at: f64,
     /// Big files of mine, and whether they are still where they were.
     offers: HashMap<PathBuf, ([u8; 32], u64)>, still: HashMap<[u8; 32], (bool, f64)>, tidy_at: f64,
-    asked: HashSet<[u8; 32]>, files: HashMap<[u8; 32], Att>, loading: HashSet<[u8; 32]>, saved: [u8; 32], save_at: f64, pub reach: Option<bool>,
+    asked: HashSet<[u8; 32]>, faces: HashSet<[u8; 32]>, saved: [u8; 32], save_at: f64, pub reach: Option<bool>,
 }
 
 /// Where everything is kept.
@@ -39,7 +39,7 @@ pub fn home() -> PathBuf { std::env::var_os("PORCHLIGHT_HOME").map(PathBuf::from
 
 /// When something was written, for showing. The date is whatever the writer's computer said, so it is brought back to one
 /// that can be: not before 2000, and not in the future.
-fn stamp(ms: i64) -> (String, &'static str) {
+pub fn stamp(ms: i64) -> (String, &'static str) {
     use chrono::{Datelike, Local, TimeZone};
     let ms = ms.clamp(946_771_200_000, core::now().max(946_771_200_000));
     let Some(t) = Local.timestamp_millis_opt(ms).earliest() else { return ("?".into(), "Some day") };
@@ -57,7 +57,7 @@ pub fn fixed(s: &str) -> &'static str {
     a.insert(x);
     x
 }
-fn emoji(n: &str) -> Option<&'static str> { crate::emoji_table::EMOJI.iter().find(|e| e.0 == n).map(|e| e.0) }
+pub fn emoji(n: &str) -> Option<&'static str> { crate::emoji_table::EMOJI.iter().find(|e| e.0 == n).map(|e| e.0) }
 
 /// How I look, for friends. Their app draws it, so nothing in it may be out of range.
 pub fn face(u: &User) -> Vec<u8> { serde_json::to_vec(u).unwrap_or_default() }
@@ -84,28 +84,31 @@ pub fn pic_seed(h: &[u8; 32]) -> u32 { u32::from_le_bytes([h[0], h[1], h[2], h[3
 
 impl Live {
     /// Tell someone who just connected which voice room and jukebox I am at.
-    pub fn greet(&mut self, k: &Key, juke: Option<Key>) { self.told.remove(k); self.core.call(k, Sig::Here(self.room)); self.core.call(k, Sig::Tuned(juke)) }
-    pub fn have(&self, h: &[u8; 32]) -> Option<Att> { self.files.get(h).cloned() } }
+    pub fn greet(&mut self, k: &Key, juke: Option<Key>) { self.told.remove(k); self.core.call(k, Sig::Here(self.room)); self.core.call(k, Sig::Tuned(juke)) } }
 
 impl App {
     /// Move in, or come back. `secret` is a recovery text from another computer.
     pub fn move_in(&mut self, ctx: &Context, name: &str, secret: Option<&str>) -> Result<(), String> {
-        let dir = home();
+        self.move_into(ctx, name, secret, home(), core::Opts { folder: std::env::var_os("PORCHLIGHT_FOLDER").map(PathBuf::from) })
+    }
+    pub fn move_into(&mut self, ctx: &Context, name: &str, secret: Option<&str>, dir: PathBuf, opts: core::Opts) -> Result<(), String> {
         let c2 = ctx.clone();
-        let opts = core::Opts { folder: std::env::var_os("PORCHLIGHT_FOLDER").map(PathBuf::from) };
         let core = Core::open(&dir, secret, opts, move |h| { match h { core::Hurry::Ring => crate::door::show(), core::Hurry::Message => crate::door::nudge(), _ => {} } c2.request_repaint() })?;
         crate::keep::files_in(dir.join("files"));
         let raw = core.store.raw("window");
         let theirs = crate::video::Theirs::default();
         core.on_pictures(theirs.viewer(ctx, core.eyes()));
-        self.live = Some(Live { theirs, tex: HashMap::new(), shown: HashMap::new(), world: Default::default(), here: HashMap::new(), room: None, mates: vec![], told: HashMap::new(), inked: vec![], ink_at: 0.0, offers: HashMap::new(), still: HashMap::new(), tidy_at: 0.0, core, keys: vec![], log: HashMap::new(), ids: HashMap::new(), refs: HashMap::new(), bonds: HashMap::new(), typing: HashMap::new(), typed: 0.0, line: Line::Free, lost: None, tune: 0.0, asked: HashSet::new(), files: HashMap::new(), loading: HashSet::new(), saved: [0; 32], save_at: 0.0, reach: None });
+        self.live = Some(Live { theirs, tex: HashMap::new(), shown: HashMap::new(), world: Default::default(), here: HashMap::new(), room: None, mates: vec![], told: HashMap::new(), inked: vec![], ink_at: 0.0, offers: HashMap::new(), still: HashMap::new(), tidy_at: 0.0, core, keys: vec![], wins: HashMap::new(), shelf: Default::default(), ids: HashMap::new(), refs: HashMap::new(), bonds: HashMap::new(), typing: HashMap::new(), typed: 0.0, line: Line::Free, lost: None, tune: 0.0, asked: HashSet::new(), faces: HashSet::new(), saved: [0; 32], save_at: 0.0, reach: None });
         self.call = None;
         // The made-up people move out.
         for s in [&mut self.hush, &mut self.deafs, &mut self.shut, &mut self.silenced, &mut self.quiet] { s.clear() }
         (self.held, self.console, self.away, self.back, self.fwd, self.popped) = (vec![], vec![], vec![], vec![], vec![], vec![]);
         self.fresh.clear();
         self.playing.0 = false;
+        let some = raw.clone();
         if !raw.is_some_and(|r| self.take_kept(r)) {
+            // Something is there that this version cannot read. It is put aside rather than written over.
+            if let (Some(r), Some(l)) = (some, &self.live) { let _ = l.core.store.put_raw("window before", &r); }
             self.d = Data::fresh(if name.trim().is_empty() { "Me" } else { name.trim() });
             (self.tabs, self.cur) = (vec![View::Friends], 0);
             self.installed.clear();
@@ -142,7 +145,7 @@ impl App {
     /// Where a message written here goes, if it goes anywhere.
     pub fn to(&self, v: View) -> Option<To> { match v { View::Dm(_) => self.peer(v).map(|k| To(k, 0)), View::Chan(c, ch) => self.space_of(c).map(|s| To(s, ch as u64)), _ => None } }
     /// The place in the window that belongs to it.
-    fn view_to(&self, t: &To) -> Option<View> { if t.1 == 0 { let u = self.live.as_ref()?.keys.iter().position(|k| *k == Some(t.0))?; Some(View::Dm(self.d.dms.iter().position(|d| d.with == [u])?)) } else { Some(View::Chan(self.comm_by(&t.0)?, t.1 as usize)) } }
+    pub fn view_to(&self, t: &To) -> Option<View> { if t.1 == 0 { let u = self.live.as_ref()?.keys.iter().position(|k| *k == Some(t.0))?; Some(View::Dm(self.d.dms.iter().position(|d| d.with == [u])?)) } else { Some(View::Chan(self.comm_by(&t.0)?, t.1 as usize)) } }
     pub fn user_for(&mut self, key: &Key) -> usize {
         let l = self.live.as_mut().unwrap();
         if let Some(u) = l.keys.iter().position(|k| k.as_ref() == Some(key)) { return u }
@@ -150,7 +153,7 @@ impl App {
         self.d.users.push(unface(&[], key, ""));
         self.d.users.len() - 1
     }
-    fn dm_for(&mut self, u: usize) -> usize { self.d.dms.iter().position(|d| d.with == [u]).unwrap_or_else(|| { self.d.dms.push(Dm { with: vec![u], title: None, msgs: vec![], unread: 0 }); self.d.dms.len() - 1 }) }
+    pub fn dm_for(&mut self, u: usize) -> usize { self.d.dms.iter().position(|d| d.with == [u]).unwrap_or_else(|| { self.d.dms.push(Dm { with: vec![u], title: None, msgs: vec![], unread: 0 }); self.d.dms.len() - 1 }) }
 
     fn show_me(&mut self) {
         let me = &self.d.users[ME];
@@ -177,11 +180,9 @@ impl App {
             match x.bond { Bond::Friends => f.push(u), Bond::Wants => i.push(u), Bond::Asked => o.push(u), Bond::Blocked => b.push(u) }
             bonds.insert(x.key, x.bond);
             let t = To(x.key, 0);
-            if x.bond == Bond::Friends && !self.live.as_ref().unwrap().log.contains_key(&t) {
-                let e = self.live.as_ref().unwrap().core.messages(&x.key);
+            if x.bond == Bond::Friends && !self.live.as_ref().unwrap().wins.contains_key(&t) {
                 let had = self.d.dms.iter().any(|d| d.with == [u]);
-                if had || !e.is_empty() { self.dm_for(u); }
-                self.live.as_mut().unwrap().log.insert(t, e);
+                if had { self.dm_for(u); }
                 self.lay_out(&t);
             }
         }
@@ -209,74 +210,24 @@ impl App {
         if let Some(r) = trouble { if let Err(e) = r { self.say(ctx, e) } self.learn_friends() }
     }
 
-    /// Turn what was said into the messages on screen. Ones already known keep their number.
-    pub fn lay_out(&mut self, to: &To) {
-        let u = if to.1 == 0 { self.user_for(&to.0) } else { ME };
-        let l = self.live.as_mut().unwrap();
-        let Some(log) = l.log.get(to) else { return };
-        let said = if to.1 == 0 { core::read(log) } else { let keepers: HashSet<Key> = l.core.space(&to.0, |s| s.members.keys().filter(|k| s.allows(k, core::space::may::TIDY)).copied().collect()).unwrap_or_default(); core::read_as(log, |k| keepers.contains(k)) };
-        for m in said.iter().flat_map(|m| std::iter::once(m).chain(&m.thread)) { if !l.ids.contains_key(&(*to, m.id)) { self.d.next += 1; l.ids.insert((*to, m.id), self.d.next); l.refs.insert(self.d.next, m.id); } }
-        if to.1 == 0 { if said.is_empty() && !self.d.dms.iter().any(|d| d.with == [u]) { return } self.dm_for(u); }
-        let writers: HashSet<Key> = said.iter().flat_map(|m| std::iter::once(m.id.by).chain(m.thread.iter().map(|t| t.id.by))).collect();
-        let me = self.live.as_ref().unwrap().core.me();
-        let by: HashMap<Key, usize> = writers.into_iter().map(|k| (k, if k == me { ME } else { self.user_for(&k) })).collect();
-        let now = core::now();
-        fn one(a: &App, to: &To, me: &Key, by: &HashMap<Key, usize>, now: i64, m: core::Said) -> Msg {
-            let l = a.live.as_ref().unwrap();
-            let id = |r: &Ref| l.ids.get(&(*to, *r)).copied();
-            let (at, day) = stamp(m.at);
-            Msg { id: id(&m.id).unwrap_or(0), by: by[&m.id.by], text: m.text, at, day, reply: m.reply.as_ref().and_then(id), react: m.react.iter().filter_map(|(n, who)| Some(Reaction { name: emoji(n)?, n: who.len() as u32, mine: who.contains(me) })).collect(),
-                att: m.parts.iter().map(|p| a.att_of(p)).chain(m.poll.map(|p| Att::Poll(Poll { q: p.q, mine: p.opts.iter().position(|o| o.1.contains(me)), opts: p.opts.into_iter().map(|(o, w)| (o, w.len() as u32)).collect(), until: closes(p.until, now) }))).collect(), edited: m.edited, pinned: m.pinned, kind: MsgKind::Normal, thread: m.thread.into_iter().map(|t| one(a, to, me, by, now, t)).collect(), quotes: m.quotes.iter().filter_map(|(s, r)| Some((s.clone(), id(r)?))).collect() }
-        }
-        let msgs: Vec<Msg> = said.into_iter().map(|m| one(self, to, &me, &by, now, m)).collect();
-        match self.view_to(to) { Some(View::Dm(k)) => self.d.dms[k].msgs = msgs, Some(View::Chan(c, ch)) => if let Some(x) = self.d.comms[c].chan_mut(ch) { x.msgs = msgs }, _ => {} }
-    }
-
-    fn att_of(&self, p: &Part) -> Att {
-        let l = self.live.as_ref().unwrap();
-        match p {
-            Part::Loop(k) => Att::Loop(*k as usize % crate::art::LOOPS.len()),
-            Part::Sticker(k) => Att::Sticker(*k as usize % crate::art::STICKERS.len()),
-            Part::File { name, len, hash, kind } => l.files.get(hash).cloned().unwrap_or_else(|| {
-                let f = FileRef { name: std::path::Path::new(name).file_name().map_or("file".into(), |n| n.to_string_lossy().chars().take(120).collect()), len: *len, src: Src::Path(l.core.store.file(hash)), big: (*len > SMALL).then_some(*hash) };
-                if *kind == FileKind::Video && f.big.is_none() && crate::media::is_video(&f.name) { Att::Clip(f) } else { Att::File(f) }
-            }),
-        }
-    }
-    /// Open pictures and voice messages that have arrived, away from the window's own thread.
-    fn open_files(&mut self, ctx: &Context, to: &To) {
-        let all: Vec<Part> = self.live.as_ref().unwrap().log.get(to).into_iter().flatten().filter_map(|e| if let Some((_, What::Say { parts, .. })) = e.inner() { Some(parts) } else { None }).flatten().collect();
-        for p in all { self.open_file(ctx, *to, &p) }
-    }
-    pub fn open_file(&mut self, ctx: &Context, to: To, p: &Part) {
-        let l = self.live.as_mut().unwrap();
-        let Part::File { name, hash, kind, .. } = p.clone() else { return };
-        if !matches!(kind, FileKind::Picture | FileKind::Voice(..)) || l.files.contains_key(&hash) || !l.core.store.has_file(&hash) || !l.loading.insert(hash) { return }
-        let (tx, ctx, path) = (self.tx.clone(), ctx.clone(), l.core.store.file(&hash));
-        std::thread::spawn(move || {
-            let a = match kind { FileKind::Voice(secs, bars) => Some(Att::Voice(Voice::unpack(secs.clamp(0.0, 600.0), bars.iter().map(|b| *b as f32 / 255.0).collect(), std::fs::read(&path).unwrap_or_default()))), _ => crate::media::try_open(&name, Src::Path(path)).map(Att::Photo) };
-            if let Some(a) = a { let _ = tx.send(Back::Opened(to, hash, a)); ctx.request_repaint() }
-        });
-    }
-    pub fn opened(&mut self, ctx: &Context, to: To, hash: [u8; 32], a: Att) {
-        let Some(l) = &mut self.live else { return };
-        l.files.insert(hash, a);
-        // Room 0 of a server stands for the server itself: its banner and icon.
-        if to.1 == 0 && self.comm_by(&to.0).is_some() { let had = self.stuff_of; self.load_stuff(None); self.unflat(ctx, &to.0); self.load_stuff(had) } else { self.lay_out(&to) }
-    }
-
     fn wrote(&mut self, ctx: &Context, key: &To, w: What) -> bool {
+        let says = matches!(w, What::Say { .. } | What::Poll { .. });
         let l = self.live.as_mut().unwrap();
         let r = if key.1 == 0 { l.core.write(&key.0, &w) } else {
             if matches!(w, What::Say { .. } | What::In { .. } | What::Poll { .. }) && !l.core.space(&key.0, |s| s.can_write(&l.core.me(), key.1)).unwrap_or(false) { self.say(ctx, "Your role can't post here"); return false }
             l.core.write_in(&key.0, &What::At { room: key.1, what: Box::new(w) })
         };
         match r {
-            Ok(e) => { l.log.entry(*key).or_default().push(e); self.lay_out(key); self.open_files(ctx, key); true }
+            Ok(_) => {
+                // Whoever writes wants to see it, so the end comes back into view.
+                if says && let Some(v) = self.view_to(key) { self.back_to_end(v) }
+                self.lay_out(key);
+                true
+            }
             Err(e) => { self.say(ctx, e); false }
         }
     }
-    fn at_ref(&self, id: usize) -> Option<Ref> { self.live.as_ref()?.refs.get(&id).copied() }
+    pub fn at_ref(&self, id: usize) -> Option<Ref> { self.live.as_ref()?.refs.get(&id).copied() }
 
     /// Send something to a friend. Gives back what could not be sent.
     pub fn post_live(&mut self, ctx: &Context, key: To, text: String, att: Vec<Att>, reply: Option<usize>, quotes: Vec<(String, usize)>) {
@@ -298,7 +249,7 @@ impl App {
                 continue;
             }
             let mut file = |name: &str, bytes: std::io::Result<Vec<u8>>, kind: FileKind| match bytes {
-                Ok(b) => match l.core.store.keep_file(&b) { Ok(hash) => { if matches!(kind, FileKind::Picture | FileKind::Voice(..)) { l.files.insert(hash, a.clone()); } parts.push(Part::File { name: name.into(), len: b.len() as u64, hash, kind }) } Err(e) => no = Some(e) },
+                Ok(b) => match l.core.store.keep_file(&b) { Ok(hash) => { if matches!(kind, FileKind::Picture | FileKind::Voice(..)) { l.shelf.open.insert(hash, a.clone()); } parts.push(Part::File { name: name.into(), len: b.len() as u64, hash, kind }) } Err(e) => no = Some(e) },
                 Err(_) => no = Some(format!("Couldn't read {name}")),
             };
             let read = |s: &Src| match s { Src::Path(p) => std::fs::read(p), Src::Bytes(b) => Ok(b.to_vec()) };
@@ -360,17 +311,14 @@ impl App {
         if let Some(t) = self.to(v).filter(|t| t.1 != 0) {
             let who: Vec<String> = l.typing.iter().filter(|((x, _), at)| *x == t && now - **at < 4.0).filter_map(|((_, k), _)| Some(self.user(l.keys.iter().position(|x| x.as_ref() == Some(k))?).name.split(' ').next()?.to_owned())).collect();
             match who.len() { 0 => {} 1 => return Some((true, format!("{} is typing", who[0]))), 2 => return Some((true, format!("{} and {} are typing", who[0], who[1]))), n => return Some((true, format!("{n} people are typing"))) }
-            let me = l.core.me();
-            let (many, last) = (l.core.space(&t.0, |s| s.members.len()).unwrap_or(1), l.log.get(&t).and_then(|v| v.iter().rev().find(|e| e.is_talk())).is_some_and(|e| e.head.by == me));
+            let (many, last) = (l.core.space(&t.0, |s| s.members.len()).unwrap_or(1), self.msgs(v).last().is_some_and(|m| m.by == ME));
             return (many > 1 && last && l.core.around(&t.0).is_empty()).then(|| (false, "Nobody else is online. They get it as soon as one of them is, together with you".into()));
         }
         let k = self.peer(v)?;
         let View::Dm(d) = v else { return None };
         let name = self.user(self.d.dms[d].with[0]).name.split(' ').next()?.to_owned();
         if l.typing.get(&(To(k, 0), k)).is_some_and(|t| now - t < 4.0) { return Some((true, format!("{name} is typing"))) }
-        let me = l.core.me();
-        let had = l.core.has(&k);
-        let n = l.log.get(&To(k, 0))?.iter().filter(|e| e.head.by == me && e.head.n > had && matches!(e.what(), Some(What::Say { .. } | What::In { .. } | What::Poll { .. }))).count();
+        let n = self.waits(&k);
         if n == 0 { return None }
         if l.core.online(&k) { return Some((false, "Sending".into())) }
         Some((false, if n == 1 { format!("Saved here. {name} gets it when you are both online") } else { format!("{n} messages are saved here. {name} gets them when you are both online") }))
@@ -394,6 +342,7 @@ impl App {
                     let l = self.live.as_mut().unwrap();
                     l.told.remove(&k);
                     l.inked.clear();
+                    if on { l.shelf.hunt.retain(|_, h| *h == crate::pages::Hunt::On) }
                     if on { l.core.call(&k, Sig::Here(l.room)); l.core.call(&k, Sig::Tuned(self.juke.on)) } else { self.juke.tuned.remove(&k); l.typing.retain(|t, _| t.1 != k); l.here.remove(&k); }
                     match l.line {
                         Line::Talking(p, _) if p == k => l.lost = if on { None } else { Some(now) },
@@ -402,26 +351,35 @@ impl App {
                         _ => {}
                     }
                 }
-                News::Said(k, list) => self.heard_from(ctx, To(k, 0), list, false),
+                News::Said(k, list) => self.heard_from(ctx, To(k, 0), list),
                 News::Space(s, list) => self.heard_space(ctx, s, list),
                 News::Invited(_, s) => { self.learn_spaces(ctx); self.knock(); if self.modal == Modal_::None { self.modal = Modal_::Invited(s) } }
                 News::TypingIn(s, r, k) => { self.live.as_mut().unwrap().typing.insert((To(s, r), k), now); ctx.request_repaint_after(std::time::Duration::from_secs(4)) }
-                News::Has(..) => {}
+                News::Has(k, n) => { let _ = self.live.as_ref().unwrap().core.store.shed(&core::talk(self.live.as_ref().unwrap().core.me(), k), &self.live.as_ref().unwrap().core.me(), n); }
                 News::Got(_, p) => self.say(ctx, format!("{} is in your Downloads", p.file_name().unwrap_or_default().to_string_lossy())),
                 News::Extra(k, b) => self.passing(ctx, k, &b),
                 News::Typing(k) => { self.live.as_mut().unwrap().typing.insert((To(k, 0), k), now); ctx.request_repaint_after(std::time::Duration::from_secs(4)) }
-                News::File(_) => { let all: Vec<To> = self.live.as_ref().unwrap().log.keys().copied().collect(); for k in all { self.open_files(ctx, &k) } let had = self.stuff_of; self.load_stuff(None); for s in self.d.comms.iter().filter_map(|c| c.space).collect::<Vec<_>>() { self.unflat(ctx, &s) } self.load_stuff(had) }
+                News::NoFile(h) => self.hunt_over(ctx, h, false),
+                News::File(h) => {
+                    self.hunt_over(ctx, h, true);
+                    // Icons and banners of servers.
+                    let l = self.live.as_ref().unwrap();
+                    if !l.core.store.carriers(&h).iter().any(|(c, r)| l.core.store.entry(c, *r).is_some_and(|e| matches!(e.what(), Some(What::Put(_))))) { continue }
+                    let had = self.stuff_of; self.load_stuff(None); for s in self.d.comms.iter().filter_map(|c| c.space).collect::<Vec<_>>() { self.unflat(ctx, &s) } self.load_stuff(had)
+                }
                 News::Call(k, c) => self.signal(ctx, k, c, now),
                 News::Reach(on) => self.live.as_mut().unwrap().reach = Some(on),
             }
         }
         if friends { self.learn_friends() }
-        // Pictures of whichever conversation is open.
-        if let Some(k) = self.to(self.view()) {
-            self.open_files(ctx, &k);
-            // Polls say how long they stay open.
-            if now - self.live.as_ref().unwrap().tidy_at > 30.0 { self.live.as_mut().unwrap().tidy_at = now; self.lay_out(&k) }
+        if let Some(k) = self.peer(self.view()) { self.waiting_for(&k) }
+        // Now and then: polls say how long they stay open, and what is out of sight is let go.
+        if now - self.live.as_ref().unwrap().tidy_at > 15.0 {
+            self.live.as_mut().unwrap().tidy_at = now;
+            if let Some(k) = self.to(self.view()) { self.lay_out(&k) }
+            self.mind_pages(now);
         }
+        if now - self.shelf_at > 2.0 { self.shelf_at = now; self.mind_shelf(ctx, now) }
         self.look_at_friends(ctx);
         self.mind_spaces(ctx, now);
         self.mind_faces(ctx);
@@ -443,8 +401,7 @@ impl App {
         if h != l.saved && l.core.store.put_raw("window", &raw).is_ok() { l.saved = h }
     }
 
-    /// `kept` when the entries have found their place already.
-    pub fn heard_from(&mut self, ctx: &Context, t: To, list: Vec<Entry>, kept: bool) {
+    pub fn heard_from(&mut self, ctx: &Context, t: To, list: Vec<Entry>) {
         let l = self.live.as_mut().unwrap();
         let me = l.core.me();
         for e in &list { l.typing.remove(&(t, e.head.by)); }
@@ -453,14 +410,13 @@ impl App {
         let n = new.len();
         let tag = format!("@{}", self.user(ME).handle).to_lowercase();
         let called = new.iter().filter(|e| matches!(e.inner(), Some((_, What::Say { text, .. })) if text.to_lowercase().contains(&tag))).count();
-        if !kept { self.live.as_mut().unwrap().log.entry(t).or_default().extend(list) }
         if t.1 == 0 { let u = self.user_for(&t.0); if n > 0 { self.dm_for(u); } }
         self.lay_out(&t);
-        self.open_files(ctx, &t);
         if n == 0 { return }
         let Some(v) = self.view_to(&t) else { return };
         let seen = self.page == Page::App && self.view() == v && ctx.input(|i| i.focused);
-        if self.view() == v { self.to_end(v) }
+        // Someone reading further up is left alone.
+        if self.view() == v && self.win(v).is_none_or(|w| w.low) { self.to_end(v) }
         if seen { return }
         let mut loud = true;
         match v {
@@ -484,15 +440,15 @@ impl App {
             if crate::art::has_face(seed) { continue }
             let key = self.key_of(u);
             let l = self.live.as_mut().unwrap();
-            if let Some(Att::Photo(p)) = l.files.get(&h) { crate::art::set_face(ctx, seed, p); continue }
+            if let Some(Att::Photo(p)) = l.shelf.open.get(&h) { crate::art::set_face(ctx, seed, p); l.shelf.open.remove(&h); continue }
             if len > crate::media::FACE as u64 { continue }
             if !l.core.store.has_file(&h) { if let Some(k) = key && l.core.online(&k) && l.asked.insert(h) { l.core.want_picture(&k, h, len) } continue }
-            if !l.loading.insert(h) { continue }
+            if !l.faces.insert(h) { continue }
             let (tx, ctx, path) = (self.tx.clone(), ctx.clone(), l.core.store.file(&h));
             std::thread::spawn(move || if let Some(p) = crate::media::open_face(&path) { let _ = tx.send(Back::Face(h, p)); ctx.request_repaint() });
         }
     }
-    pub fn face_opened(&mut self, h: [u8; 32], p: Arc<crate::media::Pic>) { if let Some(l) = &mut self.live { l.files.insert(h, Att::Photo(p)); } }
+    pub fn face_opened(&mut self, h: [u8; 32], p: Arc<crate::media::Pic>) { if let Some(l) = &mut self.live { l.shelf.open.insert(h, Att::Photo(p)); } }
 
     // ---------------------------------------------------------------- calls
     /// Start calling a friend. The call opens at once, and they join when they answer.
@@ -673,7 +629,7 @@ pub enum Passing { /// Everything I have drawn.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ink { color: [u8; 4], w: f32, pts: Vec<(u16, u16)>, on: Option<Key>, hard: bool }
 
-fn closes(until: i64, now: i64) -> String {
+pub fn closes(until: i64, now: i64) -> String {
     if until == 0 { return String::new() }
     let m = until.saturating_sub(now).saturating_add(30_000) / 60_000;
     if until <= now { return "closed".into() }

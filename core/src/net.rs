@@ -47,7 +47,7 @@ pub struct Net {
     pub(crate) store: Arc<Store>, secret: SecretKey, me: Key, opts: Opts,
     ep: Mutex<Option<Endpoint>>, pub(crate) peers: Mutex<HashMap<Key, Peer>>, dials: Mutex<HashMap<Key, Dial>>,
     look: Mutex<(String, Vec<u8>, u8, Option<[u8; 32]>)>, news: Mutex<std::sync::mpsc::Sender<News>>, wake: Box<dyn Fn(Hurry) + Send + Sync>,
-    pub voices: Arc<Voices>, pub(crate) line: Mutex<HashSet<Key>>, pub(crate) stays: Mutex<Vec<Stay>>, spaces: Mutex<HashMap<Conv, Space>>, pub(crate) shows: Mutex<HashMap<u8, Arc<crate::show::Show>>>, pub(crate) viewer: Mutex<Option<crate::show::Viewer>>, pub(crate) gets: Mutex<HashMap<[u8; 32], Arc<crate::files::Get>>>, serial: AtomicU64, poke: Notify, fetching: Semaphore, shut: AtomicBool, pub(crate) rt: tokio::runtime::Handle,
+    pub voices: Arc<Voices>, pub(crate) line: Mutex<HashSet<Key>>, pub(crate) stays: Mutex<Vec<Stay>>, spaces: Mutex<HashMap<Conv, Space>>, pub(crate) shows: Mutex<HashMap<u8, Arc<crate::show::Show>>>, pub(crate) viewer: Mutex<Option<crate::show::Viewer>>, pub(crate) gets: Mutex<HashMap<[u8; 32], Arc<crate::files::Get>>>, serial: AtomicU64, poke: Notify, fetching: Semaphore, seeking: Mutex<HashSet<[u8; 32]>>, shut: AtomicBool, pub(crate) rt: tokio::runtime::Handle,
 }
 
 pub(crate) fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -65,7 +65,7 @@ pub fn picture(k: &str, v: &[u8]) -> Option<Part> { if k.starts_with("info/pic")
 impl Net {
     pub fn start(rt: &tokio::runtime::Runtime, store: Arc<Store>, secret: SecretKey, opts: Opts, news: std::sync::mpsc::Sender<News>, wake: Box<dyn Fn(Hurry) + Send + Sync>) -> Arc<Self> {
         let stays = store.get::<Vec<Stay>>("stays").unwrap_or_default();
-        let n = Arc::new(Self { me: *secret.public().as_bytes(), store, secret, opts, ep: Mutex::default(), peers: Mutex::default(), dials: Mutex::default(), look: Mutex::default(), news: Mutex::new(news), wake, voices: Arc::default(), line: Mutex::default(), stays: Mutex::new(stays), spaces: Mutex::default(), shows: Mutex::default(), viewer: Mutex::default(), gets: Mutex::default(), serial: AtomicU64::new(1), poke: Notify::new(), fetching: Semaphore::new(3), shut: AtomicBool::new(false), rt: rt.handle().clone() });
+        let n = Arc::new(Self { me: *secret.public().as_bytes(), store, secret, opts, ep: Mutex::default(), peers: Mutex::default(), dials: Mutex::default(), look: Mutex::default(), news: Mutex::new(news), wake, voices: Arc::default(), line: Mutex::default(), stays: Mutex::new(stays), spaces: Mutex::default(), shows: Mutex::default(), viewer: Mutex::default(), gets: Mutex::default(), serial: AtomicU64::new(1), poke: Notify::new(), fetching: Semaphore::new(3), seeking: Mutex::default(), shut: AtomicBool::new(false), rt: rt.handle().clone() });
         for s in hold(&n.stays).clone() { if s.state == Step::Said(true) { hold(&n.spaces).insert(s.conv, Space::of(&s.conv, &n.store.all(&s.conv))); } }
         rt.spawn(n.clone().run());
         n.go_on();
@@ -270,7 +270,7 @@ impl Net {
                 let Ok((new, _, no)) = self.store.take(&c, &[self.me, who], list) else { return false };
                 // Answering says what arrived, and asks for anything still missing.
                 if !no || !new.is_empty() { let _ = out.try_send(self.have(&who)); }
-                if !new.is_empty() { self.want(who, &new); self.tell(News::Said(who, new)) }
+                if !new.is_empty() { self.tell(News::Said(who, new)) }
             }
             Frame::Look { name, profile, status } if friend.is_some() => {
                 let f = friend.unwrap();
@@ -328,17 +328,52 @@ impl Net {
     fn together(self: &Arc<Self>, who: Key, out: &mpsc::Sender<Frame>) {
         let _ = out.try_send(self.have(&who));
         self.tell(News::Online(who, true));
-        self.want(who, &self.store.all(&talk(self.me, who)));
     }
     fn set_status(&self, who: &Key, s: u8) { if let Some(p) = hold(&self.peers).get_mut(who) { p.status = s } }
 
     pub fn want_file(self: &Arc<Self>, who: Key, hash: [u8; 32], len: u64) { self.want_parts(who, vec![Part::File { name: String::new(), len, hash, kind: crate::log::FileKind::Picture }]) }
-    /// Fetch small attachments that are not here yet.
+    /// Fetch pictures that belong to a server itself, such as its icon. What people post is only fetched when it is looked at.
     fn want(self: &Arc<Self>, who: Key, list: &[Entry]) {
-        for e in list {
-            let parts = match e.what() { Some(What::Put(v)) => v.into_iter().filter_map(|(k, v)| picture(&k, &v?)).collect(), _ => match e.inner() { Some((_, What::Say { parts, .. })) => parts, _ => continue } };
-            self.want_parts(who, parts)
-        }
+        for e in list { if let Some(What::Put(v)) = e.what() { self.want_parts(who, v.into_iter().filter_map(|(k, v)| picture(&k, &v?)).collect()) } }
+    }
+    /// Get an attachment from the first of these who has it. It goes to the disk piece by piece, never more than promised.
+    pub fn seek(self: &Arc<Self>, who: Vec<Key>, hash: [u8; 32], len: u64) {
+        if len > SMALL || self.store.has_file(&hash) || !hold(&self.seeking).insert(hash) { return }
+        let n = self.clone();
+        self.rt.spawn(async move {
+            let _slot = n.fetching.acquire().await;
+            let mut got = n.store.has_file(&hash);
+            for k in who {
+                if got { break }
+                let Some(c) = hold(&n.peers).get(&k).map(|p| p.conn.clone()) else { continue };
+                got = tokio::time::timeout(Duration::from_secs(300), n.pull_small(&c, hash, len)).await.ok().flatten().is_some();
+            }
+            hold(&n.seeking).remove(&hash);
+            n.tell(if got { News::File(hash) } else { News::NoFile(hash) });
+        });
+    }
+    async fn pull_small(&self, c: &iroh::endpoint::Connection, hash: [u8; 32], len: u64) -> Option<()> {
+        use tokio::io::AsyncWriteExt;
+        let (mut tx, mut rx) = c.open_bi().await.ok()?;
+        tx.write_all(&hash).await.ok()?;
+        tx.finish().ok()?;
+        let tmp = self.store.file(&hash).with_extension(format!("part{}", self.serial.fetch_add(1, Relaxed)));
+        let run = async {
+            let mut f = tokio::fs::File::create(&tmp).await.ok()?;
+            let (mut h, mut have) = (blake3::Hasher::new(), 0u64);
+            while let Some(b) = tokio::time::timeout(Duration::from_secs(30), rx.read_chunk(64 << 10)).await.ok()?.ok()? {
+                have += b.len() as u64;
+                if have > len { return None }
+                h.update(&b);
+                f.write_all(&b).await.ok()?;
+            }
+            f.flush().await.ok()?;
+            drop(f);
+            (have == len && *h.finalize().as_bytes() == hash).then_some(())
+        };
+        let ok = run.await.is_some() && (tokio::fs::rename(&tmp, self.store.file(&hash)).await.is_ok() || self.store.has_file(&hash));
+        if !ok { let _ = tokio::fs::remove_file(&tmp).await; }
+        ok.then_some(())
     }
     fn want_parts(self: &Arc<Self>, who: Key, parts: Vec<Part>) {
         for p in parts {
@@ -365,17 +400,14 @@ impl Net {
     async fn hand_over(&self, who: Key, mut tx: iroh::endpoint::SendStream, mut rx: iroh::endpoint::RecvStream) -> Option<()> {
         let mut h = [0u8; 32];
         rx.read_exact(&mut h).await.ok()?;
-        let has = |e: &Entry| match e.what() {
-            Some(What::Put(v)) => v.iter().any(|(k, v)| v.as_ref().and_then(|v| picture(k, v)).is_some_and(|p| matches!(p, Part::File { hash, .. } if hash == h))),
-            _ => matches!(e.inner(), Some((_, What::Say { parts, .. })) if parts.iter().any(|p| matches!(p, Part::File { hash, .. } if *hash == h))),
-        };
         let friend = self.store.friend(&who).is_some_and(|f| f.bond == Bond::Friends);
-        let ours = friend && (hold(&self.look).3 == Some(h) || self.store.all(&talk(self.me, who)).iter().any(has)) || self.shares(&who).collect::<Vec<_>>().iter().any(|c| self.store.all(c).iter().any(has));
+        let ours = friend && hold(&self.look).3 == Some(h) || { let (c, s) = (talk(self.me, who), self.shares(&who).collect::<Vec<_>>()); self.store.carriers(&h).iter().any(|(x, _)| friend && *x == c || s.contains(x)) };
         if !ours { return None }
         // A place to go on from comes along when it is a big one.
         if let Ok(from) = <[u8; 8]>::try_from(rx.read_to_end(8).await.ok()?.as_slice()) { return self.pour(who, tx, h, u64::from_le_bytes(from)).await }
-        let b = tokio::fs::read(self.store.file(&h)).await.ok()?;
-        tx.write_all(&b).await.ok()?;
+        let mut f = tokio::fs::File::open(self.store.file(&h)).await.ok()?;
+        let mut b = vec![0u8; 64 << 10];
+        loop { let n = tokio::io::AsyncReadExt::read(&mut f, &mut b).await.ok()?; if n == 0 { break } tx.write_all(&b[..n]).await.ok()?; }
         tx.finish().ok()?;
         let _ = tx.stopped().await;
         Some(())
@@ -464,7 +496,7 @@ impl Net {
     pub(crate) fn pry(&self, who: Key, c: Conv, list: Vec<Entry>) { self.send(&who, Frame::Invite { conv: c, name: "Movie night".into(), again: true }); self.send(&who, Frame::SpaceHave(c, vec![])); self.send(&who, Frame::SpaceEntries(c, list)); }
     pub fn typing_in(&self, c: &Conv, room: u64) { for k in self.around(c) { self.send(&k, Frame::TypingIn(*c, room)); } }
     /// Look for attachments in a server that are still missing.
-    pub fn fill(self: &Arc<Self>, c: &Conv) { let all = self.store.all(c); for k in self.around(c) { self.want(k, &all) } }
+    pub fn fill(self: &Arc<Self>, c: &Conv) { let all: Vec<Part> = hold(&self.spaces).get(c).map(|s| s.things.iter().filter_map(|(k, v)| picture(k, v)).collect()).unwrap_or_default(); for k in self.around(c) { self.want_parts(k, all.clone()) } }
 
     pub(crate) fn seen(&self, who: &Key, kind: u8, n: u32) { self.send(who, Frame::Seen(kind, n)); }
     pub(crate) fn afresh(&self, who: &Key, kind: u8) { self.send(who, Frame::Afresh(kind)); }
@@ -485,6 +517,7 @@ impl Net {
         let _ = p.out.try_send(Frame::No);
         self.rt.spawn(async move { tokio::time::sleep(Duration::from_millis(400)).await; p.conn.close(0u32.into(), b"bye") });
     }
+    pub fn wrote_all(&self, who: Key, e: Vec<Entry>) { self.send(&who, Frame::Entries(e)); }
     pub fn wrote(&self, who: Key, e: Entry) { self.send(&who, Frame::Entries(vec![e])); }
     pub fn typing(&self, who: Key) { self.send(&who, Frame::Typing); }
     pub fn call(&self, who: Key, c: Call) { self.send(&who, Frame::Call(c)); }

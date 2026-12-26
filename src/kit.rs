@@ -19,6 +19,8 @@ pub fn line(p: &Painter, s: &str, f: FontId, col: Color32, max_w: f32) -> Arc<Ga
 }
 
 /// Paint ellipsized text, vertically centered on `at`. Returns its width.
+/// One line around a point.
+pub fn text_c(p: &Painter, at: Pos2, s: &str, f: FontId, col: Color32, max_w: f32) { let g = line(p, s, f, col, max_w); p.galley(at - g.size() * 0.5, g, col); }
 pub fn text_l(p: &Painter, at: Pos2, s: &str, f: FontId, col: Color32, max_w: f32) -> f32 {
     let g = line(p, s, f, col, max_w);
     let w = g.size().x;
@@ -355,8 +357,11 @@ pub fn fancy(p: &Painter, at: Pos2, s: &str, size: f32, l: &Cosmetics, base: Col
     }
     let readable = |c: Color32| if pl.dark { if luma(c) < 0.45 { mix(c, Color32::WHITE, 0.4) } else { c } } else if luma(c) > 0.45 { mix(c, Color32::BLACK, 0.45) } else { c };
     let (a, b) = (readable(l.c1), readable(l.c2));
-    let tm = if pl.motion { art::now(p.ctx()) } else { 0.0 };
-    if l.effect > 1 { art::animate(p.ctx()); }
+    // In lists and chats a name moves while the pointer is on it, and on a profile always.
+    let near = || p.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|q| Rect::from_min_size(at - vec2(4.0, size * 0.8), vec2(max_w.min(size * 0.62 * s.chars().count() as f32 + 8.0), size * 1.6)).contains(q));
+    let moves = l.effect > 1 && pl.motion && art::awake(p.ctx()) && (size >= 20.0 || near());
+    let tm = if moves { art::now(p.ctx()) } else { 0.0 };
+    if moves { art::animate(p.ctx()); }
     if l.effect == 2 {
         let g = 0.28 + 0.16 * (tm * 2.0).sin();
         let gal = line(p, s, f.clone(), alpha(a, g), max_w);
@@ -537,12 +542,13 @@ fn rich_r(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> (Option<St
             rest = &rest[core.len()..];
             continue;
         }
-        let special = core.len() > 1 && (first == '@' && is_person(core) || first == '#' || core.starts_with("http"));
+        let special = core.len() > 1 && (first == '@' && is_person(core) || first == '#' || link_of(core).is_some());
         if special {
-            let mine = core[1..].eq_ignore_ascii_case(me) || core == "@everyone";
+            let web = !matches!(first, '@' | '#');
+            let mine = core.is_char_boundary(1) && core[1..].eq_ignore_ascii_case(me) || core == "@everyone";
             let c = if first == '@' { if mine { p.accent_text() } else { p.sky } } else { p.sky };
             links.push((chars, chars + core.chars().count(), core.to_owned()));
-            job.append(core, 0.0, TextFormat { font_id: font(size, W::S), color: c, background: if first == 'h' { Color32::TRANSPARENT } else { alpha(c, 0.15) }, expand_bg: 1.5, line_height: lh, valign: Align::Center, underline: if first == 'h' { Stroke::new(1.0, alpha(c, 0.6)) } else { Stroke::NONE }, ..Default::default() });
+            job.append(core, 0.0, TextFormat { font_id: font(size, W::S), color: c, background: if web { Color32::TRANSPARENT } else { alpha(c, 0.15) }, expand_bg: 1.5, line_height: lh, valign: Align::Center, underline: if web { Stroke::new(1.0, alpha(c, 0.6)) } else { Stroke::NONE }, ..Default::default() });
             chars += core.chars().count();
             rest = &rest[core.len()..];
             continue;
@@ -569,7 +575,19 @@ fn rich_r(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> (Option<St
     if hit.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    (if r.clicked() { hit } else { None }, r)
+    let hit = if r.clicked() { hit } else { None };
+    // Links never open by themselves. Wherever text is shown, the question where it really goes comes first.
+    if let Some(to) = hit.as_deref().filter(|h| !h.starts_with(['@', '#'])).and_then(link_of) { ui.data_mut(|d| d.insert_temp(Id::unique("leaving"), to)); }
+    (hit, r)
+}
+
+/// The true address behind something that looks like one, the way a browser reads it. Only web pages count: other kinds
+/// of address can start programs. Letters from other alphabets that imitate Latin ones come out as xn--.
+pub fn link_of(s: &str) -> Option<String> {
+    let low = s.get(..8.min(s.len())).unwrap_or("").to_ascii_lowercase();
+    let full = if low.starts_with("http://") || low.starts_with("https://") { s.to_owned() } else if low.starts_with("www.") && s.len() > 6 { format!("https://{s}") } else { return None };
+    let u = url::Url::parse(&full).ok()?;
+    (matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| h.contains('.') || h.contains(':') || h == "localhost") && u.as_str().len() < 4000).then(|| u.to_string())
 }
 
 fn emoji_name(w: &str) -> Option<&str> {

@@ -298,11 +298,8 @@ impl App {
     /// Everything said in a server, put into its rooms again.
     fn sort_rooms(&mut self, conv: &Conv) {
         let l = self.live.as_mut().unwrap();
-        let Some(s) = l.core.space_copy(conv) else { return };
-        let mut all = porchlight_core::space::rooms(&s, &l.core.entries(conv));
-        l.log.retain(|t, _| t.0 != *conv);
-        let rooms: Vec<u64> = s.things.keys().filter_map(|k| k.strip_prefix("chan/")?.parse().ok()).collect();
-        for r in &rooms { l.log.insert(To(*conv, *r), all.remove(r).unwrap_or_default()); }
+        let Some(rooms) = l.core.space(conv, |s| s.things.keys().filter_map(|k| k.strip_prefix("chan/")?.parse().ok()).collect::<Vec<u64>>()) else { return };
+        l.wins.retain(|t, _| t.0 != *conv || rooms.contains(&t.1));
         for r in rooms { self.lay_out(&To(*conv, r)) }
     }
 
@@ -342,7 +339,7 @@ impl App {
         let void = self.live.as_ref().unwrap().core.space(&conv, |s| s.void.clone()).unwrap_or_default();
         let mut rooms = BTreeMap::<u64, Vec<Entry>>::new();
         for e in new { if !void.contains(&e.key()) && let Some(What::At { room, .. }) = e.what() { rooms.entry(room).or_default().push(e) } }
-        for (r, list) in rooms { self.heard_from(ctx, To(conv, r), list, state) }
+        for (r, list) in rooms { self.heard_from(ctx, To(conv, r), list) }
     }
 
     pub fn mind_spaces(&mut self, ctx: &Context, now: f64) {
@@ -402,7 +399,7 @@ impl App {
             if !alone { let me = l.core.me(); let next = l.core.space(&s, |s| if s.owner == Some(me) { s.here().into_iter().find(|k| *k != me).or(s.members.keys().find(|k| **k != me).copied()) } else { None }).flatten(); if let Some(k) = next { let _ = l.core.write_in(&s, &What::Put(vec![("owner".into(), Some(k.to_vec()))])); } }
             if alone { l.core.close(&s) } else { l.core.leave(&s) }
             l.world.base.remove(&s);
-            l.log.retain(|t, _| t.0 != s);
+            l.wins.retain(|t, _| t.0 != s);
         }
         self.drop_comm(c);
     }

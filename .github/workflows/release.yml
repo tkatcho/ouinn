@@ -9,6 +9,9 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Everything Windows needs goes into the one file, so it starts on any computer.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - name: The tag and Cargo.toml must agree
@@ -23,7 +26,7 @@ jobs:
           echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
       - run: rustup update stable --no-self-update && rustup default stable
         shell: bash
-      - run: cargo test --release --manifest-path core/Cargo.toml
+      - run: cargo test --release -p porchlight -p porchlight-core
       - run: cargo build --release --locked
       - name: Put it on the releases page
         shell: bash

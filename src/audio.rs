@@ -30,6 +30,8 @@ impl Voice {
         Arc::new(Self { rate: 24000, secs: secs as f32, bars, pcm: OnceLock::new(), seed, small: OnceLock::new() })
     }
 
+    /// What it takes up in memory, in bytes.
+    pub fn weight(&self) -> usize { self.pcm.get().map_or(0, |p| p.len() * 2) + self.small.get().map_or(0, |s| s.len()) }
     pub fn packed(&self) -> Vec<u8> {
         self.small.get_or_init(|| {
             let mut e = Encoder::new(48_000);
@@ -212,6 +214,8 @@ impl Audio {
     }
     /// Change how loud the current sound is while it plays.
     pub fn gain(&self, g: f32) { if let Some(p) = &mut *hold(&self.sh.play) { p.gain = g } }
+    /// What was stopped halfway.
+    pub fn paused(&self) -> Option<usize> { hold(&self.sh.play).as_ref().filter(|p| p.paused).map(|p| p.id) }
     /// What is sounding right now.
     pub fn current(&self) -> Option<usize> { hold(&self.sh.play).as_ref().filter(|p| !p.paused).map(|p| p.id) }
 

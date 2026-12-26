@@ -24,7 +24,7 @@ pub enum Modal_ {
 #[derive(Clone, PartialEq)]
 pub struct Att0 { pub what: Med, pub caption: String }
 #[derive(Clone, Copy, PartialEq)]
-pub enum Act { DeleteMsg(View, usize), Kick(usize, usize), Ban(usize, usize), DeleteRole(usize, usize), DeleteChan(usize, usize), Own(usize, usize), SignOut }
+pub enum Act { DeleteMsg(View, usize), Kick(usize, usize), Ban(usize, usize), DeleteRole(usize, usize), DeleteChan(usize, usize), ClearChat(usize), Own(usize, usize), SignOut }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page { App, Welcome, Settings, Community(usize) }
@@ -108,10 +108,12 @@ pub struct Prefs {
     pub notify: usize, pub sounds: bool, pub flash: bool, pub quiet_on: bool, pub preview_text: bool,
     pub previews: bool, pub autoplay: bool, pub send_enter: usize, pub spell: bool,
     pub dm_who: usize, pub friend_who: usize, pub activity: bool, pub typing: bool, pub receipts: bool,
-    pub streamer: bool, pub stream_hide: [bool; 4], pub overlay: bool, pub overlay_pos: usize, pub overlay_alpha: f32, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
+    pub streamer: bool, pub stream_hide: [bool; 4], pub overlay: bool, pub overlay_pos: usize, pub overlay_alpha: f32, /// The most that attachments from others may take up, in megabytes, and the same for single conversations by their
+    /// number. 0 is no limit.
+    pub room: u32, pub room_in: std::collections::BTreeMap<String, u32>, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
 }
 
-impl Default for Prefs { fn default() -> Self { Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
+impl Default for Prefs { fn default() -> Self { Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
 
 pub struct App {
     pub d: Data,
@@ -139,7 +141,10 @@ pub struct App {
     pub q: HashMap<&'static str, String>,
     pub n: HashMap<&'static str, usize>,
     pub profile: Option<(usize, Pos2, ViewportId)>,
-    pub call: Option<Call>,
+    pub call: Option<Call>, /// The picture in the viewer, in full size once it is ready.
+    pub large: Option<(u64, Option<std::sync::Arc<crate::media::Pic>>)>, pub shelf_at: f64, pub search: crate::views::find::Search, /// How tall messages turned out to be, for each place they are shown.
+    pub rows: HashMap<egui::Id, crate::views::chat::Rows>, /// A link someone clicked, with where it really goes, until they say yes or no.
+    pub leaving: Option<String>,
     pub eyes: crate::views::share::Eyes,
     pub volumes: HashMap<usize, f32>,
     pub prefs: Prefs,
@@ -243,23 +248,7 @@ pub const ME: usize = 0;
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        install_fonts(&cc.egui_ctx);
-        cc.egui_ctx.add_plugin(Selected::default());
-        apply(&cc.egui_ctx, DUSK);
-        let d = Data::demo();
-        let porch = d.comms[0].groups[0].chans[1].id;
-        let den = d.comms[1].groups[2].chans[0].id;
-        let mut a = Self {
-            page: Page::Welcome, tabs: vec![View::Chan(0, porch), View::Chan(1, den), View::Dm(0)], cur: 0, popped: vec![], back: vec![], fwd: vec![], last_chan: HashMap::new(), side: Side::Members, modal: Modal_::None,
-            drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, eyes: Default::default(), volumes: HashMap::new(),
-            prefs: Prefs::default(),
-            toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
-            held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
-            console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: cc.egui_ctx.clone(), live: None, #[cfg(windows)] tray: None,
-        };
-        a.last_chan.insert(0, porch);
+        let mut a = Self::bare(&cc.egui_ctx);
         crate::door::know(cc);
         art::warm();
         if a.shots.is_none() {
@@ -268,6 +257,27 @@ impl App {
             crate::door::listen(cc.egui_ctx.clone());
             if crate::live::lived_in() && let Err(e) = a.move_in(&cc.egui_ctx, "", None) { a.toast = Some((e, 0.0)) }
         }
+        a
+    }
+    /// The window's insides, without a window.
+    pub fn bare(ctx: &Context) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        install_fonts(ctx);
+        ctx.add_plugin(Selected::default());
+        apply(ctx, DUSK);
+        let d = Data::demo();
+        let porch = d.comms[0].groups[0].chans[1].id;
+        let den = d.comms[1].groups[2].chans[0].id;
+        let mut a = Self {
+            page: Page::Welcome, tabs: vec![View::Chan(0, porch), View::Chan(1, den), View::Dm(0)], cur: 0, popped: vec![], back: vec![], fwd: vec![], last_chan: HashMap::new(), side: Side::Members, modal: Modal_::None,
+            drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, large: None, shelf_at: 0.0, search: Default::default(), rows: HashMap::new(), leaving: None, eyes: Default::default(), volumes: HashMap::new(),
+            prefs: Prefs::default(),
+            toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
+            held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
+            console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
+            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
+        };
+        a.last_chan.insert(0, porch);
         a
     }
 
@@ -427,9 +437,12 @@ impl App {
     /// Remember where the unread part of a conversation starts.
     fn mark_new(&mut self, v: View, n: u32) {
         self.fresh.remove(&v);
+        // Enough of it has to be there to find the place.
+        if self.real() && n > 0 { self.widen(v, n as usize + 40) }
         let m = match v { View::Dm(k) => &self.d.dms[k].msgs, View::Chan(c, ch) => match self.d.comms[c].chan(ch) { Some(x) => &x.msgs, None => return }, _ => return };
-        let n = (n as usize).min(m.len());
-        if n > 0 { let id = m[m.len() - n].id; self.fresh.insert(v, (id, n)); }
+        let all = n as usize;
+        let n = all.min(m.len());
+        if n > 0 { let id = m[m.len() - n].id; self.fresh.insert(v, (id, all)); }
     }
 
     pub fn seen(&mut self, v: View) {
@@ -531,7 +544,7 @@ impl App {
         self.selecting(&ctx);
         self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
-            match b { Back::Files(key, list) if key.starts_with("look:") => self.new_look(&ctx, &key, list), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h) }
+            match b { Back::Files(key, list) if key.starts_with("look:") => self.new_look(&ctx, &key, list), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h), Back::Large(id, p) => if self.large.as_ref().is_some_and(|l| l.0 == id) { self.large = Some((id, Some(p))) }, Back::Room(u) => self.roomed(u), Back::Hits(run, list, done) => self.search.heard(run, list, done) }
         }
         match self.page {
             Page::Welcome => self.welcome(ui),
@@ -568,6 +581,7 @@ impl App {
         self.call_sounds(&ctx);
         self.overlays(&ctx);
         self.modals(&ctx);
+        self.leave_question(&ctx);
         self.take_input_files(&ctx);
         self.glide_mark(&ctx);
         // Closing keeps it running by the clock, so messages and calls still arrive.
@@ -864,6 +878,7 @@ impl App {
                     resp.context_menu(|ui| {
                         if menu_item(ui, i::SIDEBAR_SIMPLE, "Open in side panel", "", false).clicked() { self.float.open = true; self.float.bubble = false; self.float.dm = Some(k); self.to_end(View::Dm(k)) }
                         if menu_item(ui, i::CHECKS, "Mark as read", "", false).clicked() { self.d.dms[k].unread = 0 }
+                        if menu_item(ui, i::BROOM, "Clear chat", "", true).clicked() { *self.i("clear_both") = 0; self.modal = Modal_::Confirm(String::new(), String::new(), Act::ClearChat(k)) }
                     });
                     if !named_rail { resp.on_hover_text(name); }
                 }
@@ -967,6 +982,12 @@ impl App {
         });
     }
 
+    pub fn dm_menu(&mut self, ui: &mut Ui, k: usize) {
+        if menu_item(ui, i::SIDEBAR_SIMPLE, "Open in side panel", "", false).clicked() { self.float.open = true; self.float.bubble = false; self.float.dm = Some(k); self.to_end(View::Dm(k)) }
+        if menu_item(ui, i::CHECKS, "Mark as read", "", false).clicked() { self.d.dms[k].unread = 0; self.fresh.remove(&View::Dm(k)); }
+        menu_sep(ui);
+        if menu_item(ui, i::BROOM, "Clear chat", "", true).clicked() { *self.i("clear_both") = 0; self.modal = Modal_::Confirm(String::new(), String::new(), Act::ClearChat(k)) }
+    }
     pub fn dm_row(&mut self, ui: &mut Ui, k: usize, on: bool, base: Color32) -> Response {
         let p = pal();
         let title = self.dm_title(k);
@@ -978,8 +999,8 @@ impl App {
             ui.painter().circle_filled(pos2(r.left() + 31.0, r.center().y + 5.0), 13.0, bg);
             avatar(ui.painter(), pos2(r.left() + 31.0, r.center().y + 5.0), 11.0, self.user(dm.with[1]), None);
         } else { avatar(ui.painter(), pos2(r.left() + 26.0, r.center().y), 17.0, self.user(dm.with[0]), Some(bg)) }
-        let last = dm.msgs.last();
-        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::Event(_)) => "Shared an event".into(), Some(Att::Poll(q)) => format!("Poll: {}", q.q), _ => "Sent a file".into() } }).unwrap_or_default();
+        let last = self.last_in(k);
+        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::File(f)) if let Some(x) = &f.far && !matches!(x.kind, porchlight_core::FileKind::File | porchlight_core::FileKind::Video) => if x.kind == porchlight_core::FileKind::Picture { "Sent a picture" } else { "Sent a voice message" }.into(), Some(Att::Event(_)) => "Shared an event".into(), Some(Att::Poll(q)) => format!("Poll: {}", q.q), _ => "Sent a file".into() } }).unwrap_or_default();
         let x = r.left() + 52.0;
         let w = r.width() - 52.0 - if dm.unread > 0 { 34.0 } else { 12.0 };
         let strong = on || dm.unread > 0;
@@ -1018,6 +1039,7 @@ impl App {
                         if menu_item(ui, i::PLUS, "Open in a new tab", "", false).clicked() { self.open_tab(View::Dm(k)) }
                         if menu_item(ui, i::ARROW_SQUARE_OUT, "Open in a new window", "", false).clicked() { self.pop_out(View::Dm(k)) }
                         if menu_item(ui, i::PHONE, "Call", "", false).clicked() { self.go(View::Dm(k)); self.join(ui.ctx(), View::Dm(k)) }
+                        self.dm_menu(ui, k);
                     });
                 }
             });

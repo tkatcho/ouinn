@@ -2,6 +2,11 @@
 
 A desktop chat app in pure Rust, built with [egui](https://github.com/emilk/egui).
 
+> **Early version.** Some known security problems are not fixed yet. Use it only with people you trust.
+
+**[Download for Windows](https://github.com/tkatcho/kestrel/releases/latest)**: get `porchlight-windows.exe` and start it.
+Windows warns the first time, because the app is not signed. Choose "More info", then "Run anyway".
+
 Direct messages, calls and shared servers are real and go straight from computer to computer. There is no company
 server in the middle that keeps anything.
 
@@ -9,8 +14,16 @@ server in the middle that keeps anything.
 
     cargo run --release
 
+On Windows, `run.bat` builds it, tests the new build and starts it. A failing test stops it, and the full report is in
+`target\tests.txt`. `run.bat fast` leaves the tests out. By hand: `cargo test --release -p porchlight -p porchlight-core`.
+
 Needs Rust 1.95 or newer (`rustup update stable`). On Windows, use the default MSVC toolchain.
 On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
+
+## Share it with friends
+
+`pack.bat` builds and tests a version that needs nothing else installed, and puts it in `share\` as a zip to send.
+Windows warns about it at the first start, because it is not signed. The note inside says what to do.
 
 ## How friends work
 
@@ -24,8 +37,15 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
   it can be you, so keep it private.
 - Connections use [iroh](https://github.com/n0-computer/iroh). It finds a direct way between the two computers, and
   uses its public relays when there is none. What passes through a relay is encrypted and cannot be read there.
-- Files up to 25 MB are copied to both of you. Bigger ones stay on the computer of whoever shares them and are fetched
-  straight from there, so leave them where they are. A download can be paused, and goes on after a restart.
+- Pictures are fetched when they come into view, other files when you click them, and voice messages when you play them:
+  from whoever shared them, or anyone else in the conversation who has them. Settings, Storage says how much room they
+  may take (1 GB unless you change it), for everything and for single servers. What you haven't looked at for longest
+  goes first, and comes back when someone who has it is online. What you shared yourself always stays.
+- Files over 25 MB are never copied by themselves. They are fetched straight from the place they were shared from, so
+  leave them there. A download can be paused, and goes on after a restart.
+- Clear chat, on the right-click menu of a private chat, removes it from this computer for good. If you want, what you
+  wrote goes from your friend's computer as well.
+- Links open only after you have seen the address they really lead to.
 - Screens, cameras and drawings go along in calls. The picture gets smaller by itself when the connection cannot keep up.
 
 Your data is in `%LOCALAPPDATA%\Porchlight` on Windows and `~/.local/share/Porchlight` on Linux. Messages are not
@@ -71,6 +91,8 @@ about half the work.
 | --- | --- |
 | `core/` | Everything without a window: messages, saving, keys, connections and voice packets |
 | `src/live.rs` | Joins the window to the core |
+| `src/pages.rs` | Which part of a conversation is loaded, opening and fetching attachments, and the room they take |
+| `src/checks.rs` | Tests that run the real window code without a window, for things that were once broken or slow |
 | `src/world.rs` | Servers shared with others: what changed here, and what others changed |
 | `src/juke.rs` | The jukebox: links, votes, staying in step, YouTube's player |
 | `src/update.rs` | Looking for and installing new versions |

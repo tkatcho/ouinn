@@ -5152,6 +5152,7 @@ dependencies = [
  "sonora",
  "tray-icon",
  "ureq",
+ "url",
  "wasapi",
  "windows",
  "windows-capture",

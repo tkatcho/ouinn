@@ -5,9 +5,46 @@ use crate::data::*;
 use crate::icons as i;
 use crate::kit::*;
 use crate::theme::*;
+use crate::live::To;
 use eframe::egui::*;
+use porchlight_core::{FileKind, Key as Person, Part, Ref, Said};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-struct Hit { v: View, id: usize, thread: Option<usize>, by: usize, text: String, at: String, day: &'static str }
+#[derive(Clone)]
+pub struct Hit { pub v: View, pub id: usize, pub thread: Option<usize>, pub by: usize, pub text: String, pub at: String, pub day: &'static str }
+
+/// Something a search came across in what is kept on this computer.
+pub struct Found { to: To, id: Ref, thread: Option<Ref>, text: String, at: i64, order: i64 }
+/// A search through everything, which runs beside the window. A new one stops the one before.
+#[derive(Default)]
+pub struct Search { asked: Option<(String, usize, View)>, run: u64, stop: Arc<AtomicBool>, new: Vec<Found>, hits: Vec<(i64, Hit)>, pub done: bool }
+impl Search { pub fn heard(&mut self, run: u64, list: Vec<Found>, done: bool) { if run == self.run { self.new.extend(list); self.done |= done } } }
+/// Most hits from one search. Whoever gets that many needs a better word.
+const ENOUGH: usize = 300;
+
+/// What a search asks for: from:name and has:file narrow things down, the rest are plain words.
+struct Ask { from: Vec<String>, has: Vec<String>, words: Vec<String> }
+impl Ask {
+    fn new(q: &str) -> Self {
+        let mut a = Ask { from: vec![], has: vec![], words: vec![] };
+        for w in q.to_lowercase().split_whitespace() { if let Some(x) = w.strip_prefix("from:") { a.from.push(x.into()) } else if let Some(x) = w.strip_prefix("has:") { a.has.push(x.into()) } else { a.words.push(w.into()) } }
+        a
+    }
+    fn fits(&self, text: &str, name: &str, extra: &str) -> bool { self.from.iter().all(|x| name.contains(x.as_str())) && self.has.iter().all(|x| extra.contains(x.as_str())) && self.words.iter().all(|x| text.contains(x.as_str()) || extra.contains(x.as_str()) || name.contains(x.as_str())) }
+}
+/// The same as `carries`, for messages as they are kept.
+fn brings(m: &Said) -> String {
+    let mut s: String = m.parts.iter().map(|p| match p {
+        Part::File { name, kind, .. } => format!("{name} {} ", match kind { FileKind::Picture => "picture", FileKind::Video => "video", FileKind::Voice(..) => "voice message", FileKind::File => "file" }),
+        Part::Loop(_) => "gif ".into(), Part::Sticker(k) => format!("{} sticker ", art::STICKERS[*k as usize % art::STICKERS.len()].0),
+    }).collect();
+    if let Some(p) = &m.poll { s += &format!("{} {} poll ", p.q, p.opts.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(" ")) }
+    if m.text.contains("http://") || m.text.contains("https://") { s += "link " }
+    s.to_lowercase()
+}
+fn shown(text: &str, extra: &str) -> String { if text.is_empty() { let mut c = extra.trim().chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() } else { text.into() } }
 
 /// Names and kinds of what a message carries, so files can be found too.
 fn carries(m: &Msg) -> String {
@@ -59,7 +96,8 @@ impl App {
             if let Some(t) = add { if q.contains(t) { q = q.replace(t, "").trim().to_owned() } else { q = format!("{t} {}", q.trim_start()) } sel = 0; caret(ui.ctx(), Id::unique("find_q"), q.chars().count()) }
             let scope = scopes[k].0;
             ui.add_space(4.0);
-            let (hits, words) = self.look_for(&q, scope);
+            let (hits, words) = self.look_for(ctx, &q, scope);
+            let busy = self.real() && q.trim().len() > 1 && !self.search.done;
             let n = hits.len().min(60);
             let (d, u, e) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Enter)));
             if n > 0 { if d { sel = (sel + 1) % n } if u { sel = (sel + n - 1) % n } sel = sel.min(n - 1) }
@@ -69,6 +107,7 @@ impl App {
             ScrollArea::vertical().id_salt("find_l").max_height(tall).min_scrolled_height(tall).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if q.trim().len() < 2 { empty(ui, i::MAGNIFYING_GLASS, "Find a message", "Type a word, a file name or a person. from:priya finds what Priya wrote."); return }
+                if n == 0 && busy { return }
                 if n == 0 { empty(ui, i::MAGNIFYING_GLASS, "No matches", if scope < 2 { "Try a shorter word, or look everywhere." } else { "Try a shorter word, or someone's name." }); return }
                 for (k, h) in hits.iter().take(n).enumerate() {
                     let us = self.user(h.by);
@@ -87,7 +126,7 @@ impl App {
                     if resp.clicked() { go = Some((h.v, h.id, h.thread)) }
                 }
             });
-            ui.horizontal(|ui| { ui.set_height(22.0); ui.add_space(6.0); label(ui, if n == 0 { "Enter opens a message, Esc closes".to_owned() } else if hits.len() == 1 { "1 message".to_owned() } else { format!("{} messages", hits.len()) }, 12.5, W::M, p.faint) });
+            ui.horizontal(|ui| { ui.set_height(22.0); ui.add_space(6.0); label(ui, if n == 0 { "Enter opens a message, Esc closes".to_owned() } else if hits.len() == 1 { "1 message".to_owned() } else { if hits.len() >= ENOUGH { format!("The newest {ENOUGH} messages. Add a word to find older ones") } else { format!("{} messages", hits.len()) } }, 12.5, W::M, p.faint) });
             *self.i("find_sel") = sel;
             *self.s("find_q") = q;
         });
@@ -95,36 +134,87 @@ impl App {
         r
     }
 
-    /// Messages matching a search, newest first in each place, and the plain words in it.
-    fn look_for(&self, q: &str, scope: usize) -> (Vec<Hit>, Vec<String>) {
-        let q = q.to_lowercase();
-        // from:name and has:file narrow things down, the rest are plain words.
-        let (mut from, mut has, mut words) = (vec![], vec![], vec![]);
-        for w in q.split_whitespace() { if let Some(x) = w.strip_prefix("from:") { from.push(x.to_owned()) } else if let Some(x) = w.strip_prefix("has:") { has.push(x.to_owned()) } else { words.push(w.to_owned()) } }
+    /// Messages matching a search, the newest first, and the plain words in it.
+    pub fn look_for(&mut self, ctx: &Context, q: &str, scope: usize) -> (Vec<Hit>, Vec<String>) {
+        let ask = Ask::new(q);
+        let words = ask.words.clone();
+        if q.trim().len() < 2 { self.search.asked = None; return (vec![], words) }
+        let v = self.view();
+        if self.real() {
+            let key = (q.trim().to_owned(), scope, v);
+            if self.search.asked.as_ref() != Some(&key) { self.search.asked = Some(key); self.start_search(ctx, ask, scope) }
+            for f in std::mem::take(&mut self.search.new) {
+                let Some(v) = self.view_to(&f.to) else { continue };
+                let (id, thread) = (self.number_of(&f.to, f.id), f.thread.map(|t| self.number_of(&f.to, t)));
+                let by = if f.id.by == self.live.as_ref().unwrap().core.me() { ME } else { self.user_for(&f.id.by) };
+                let (at, day) = crate::live::stamp(f.at);
+                let at = Hit { v, id, thread, by, text: f.text, at, day };
+                let l = &mut self.search.hits;
+                let k = l.partition_point(|x| x.0 >= f.order);
+                l.insert(k, (f.order, at));
+            }
+            return (self.search.hits.iter().take(ENOUGH).map(|h| h.1.clone()).collect(), words);
+        }
         let mut hits: Vec<Hit> = vec![];
-        if q.trim().len() < 2 { return (hits, words) }
         let mut look = |v: View, m: &Msg, thread: Option<usize>| {
             let u = self.user(m.by);
-            let (text, name, extra) = (m.text.to_lowercase(), format!("{} {}", u.name.to_lowercase(), u.handle), carries(m));
-            if from.iter().all(|x| name.contains(x.as_str())) && has.iter().all(|x| extra.contains(x.as_str())) && words.iter().all(|x| text.contains(x.as_str()) || extra.contains(x.as_str()) || name.contains(x.as_str())) {
-                let text = if m.text.is_empty() { let mut c = extra.trim().chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() } else { m.text.clone() };
-                hits.push(Hit { v, id: m.id, thread, by: m.by, text, at: m.at.clone(), day: m.day });
-            }
+            let extra = carries(m);
+            if ask.fits(&m.text.to_lowercase(), &format!("{} {}", u.name.to_lowercase(), u.handle), &extra) { hits.push(Hit { v, id: m.id, thread, by: m.by, text: shown(&m.text, &extra), at: m.at.clone(), day: m.day }) }
         };
         let mut scan = |v: View, list: &[Msg]| for m in list.iter().rev() { look(v, m, None); for t in m.thread.iter().rev() { look(v, t, Some(m.id)) } };
-        let v = self.view();
         if scope == 0 { scan(v, self.msgs(v)); return (hits, words) }
         for (c, cm) in self.d.comms.iter().enumerate().filter(|(c, _)| scope == 2 || Self::comm_of(v) == Some(*c)) { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| self.sees(c, x.id)) { scan(View::Chan(c, ch.id), &ch.msgs) } }
         if scope == 2 { for (k, d) in self.d.dms.iter().enumerate() { scan(View::Dm(k), &d.msgs) } }
         (hits, words)
     }
+    fn start_search(&mut self, ctx: &Context, ask: Ask, scope: usize) {
+        self.search.stop.store(true, Relaxed);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.search = Search { asked: self.search.asked.take(), run: self.search.run + 1, stop: stop.clone(), ..Default::default() };
+        let v = self.view();
+        let mut views = vec![];
+        if scope == 0 { views.push(v) } else {
+            for (c, cm) in self.d.comms.iter().enumerate().filter(|(c, _)| scope == 2 || Self::comm_of(v) == Some(*c)) { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| self.sees(c, x.id)) { views.push(View::Chan(c, ch.id)) } }
+            if scope == 2 { views.extend((0..self.d.dms.len()).map(View::Dm)) }
+        }
+        let l = self.live.as_ref().unwrap();
+        let places: Vec<_> = views.into_iter().filter_map(|v| self.to(v)).map(|t| (t, l.core.reader(&t.0, t.1))).collect();
+        let mut names: HashMap<Person, String> = l.keys.iter().enumerate().filter_map(|(u, k)| { let x = self.user(u); Some(((*k)?, format!("{} {}", x.name.to_lowercase(), x.handle))) }).collect();
+        let x = self.user(ME);
+        names.insert(l.core.me(), format!("{} {}", x.name.to_lowercase(), x.handle));
+        let (tx, ctx, run) = (self.tx.clone(), ctx.clone(), self.search.run);
+        std::thread::spawn(move || {
+            // While someone is still typing, nothing needs to be read.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let mut n = 0;
+            for (to, rd) in places {
+                let mut out = vec![];
+                let mut sent = std::time::Instant::now();
+                rd.walk(|m| {
+                    if stop.load(Relaxed) { return false }
+                    for (x, of) in m.thread.iter().rev().map(|t| (t, Some(m.id))).chain([(&m, None)]) {
+                        let extra = brings(x);
+                        if ask.fits(&x.text.to_lowercase(), names.get(&x.id.by).map_or("", |s| s.as_str()), &extra) { n += 1; out.push(Found { to, id: x.id, thread: of, text: shown(&x.text, &extra), at: x.at, order: x.order }) }
+                    }
+                    if !out.is_empty() && sent.elapsed().as_millis() > 100 { let _ = tx.send(crate::media::Back::Hits(run, std::mem::take(&mut out), false)); ctx.request_repaint(); sent = std::time::Instant::now() }
+                    n < ENOUGH
+                });
+                if !out.is_empty() { let _ = tx.send(crate::media::Back::Hits(run, out, false)); }
+                if stop.load(Relaxed) { return }
+                if n >= ENOUGH { break }
+            }
+            let _ = tx.send(crate::media::Back::Hits(run, vec![], true));
+            ctx.request_repaint();
+        });
+    }
 
     /// Open a conversation at one message and light it up.
     pub fn jump(&mut self, ctx: &Context, v: View, id: usize, thread: Option<usize>) {
         self.go(v);
-        self.bottom = None;
         let id = thread.unwrap_or(id);
+        if !self.reach(v, id) { return self.say(ctx, "That message was deleted") }
         if thread.is_some() { self.side = Side::Thread(id) }
+        self.bottom = None;
         self.jump_to = Some((id, 4));
         self.flash = Some((id, ctx.input(|i| i.time)));
         ctx.request_repaint();

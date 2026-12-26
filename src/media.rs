@@ -13,16 +13,21 @@ pub enum Src { Path(PathBuf), Bytes(Arc<Vec<u8>>) }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileRef { pub name: String, #[serde(with = "crate::keep::src")] pub src: Src, pub len: u64, /// Too big to copy to everyone: it stays with whoever shared it, and this is how it is known.
-    #[serde(default)] pub big: Option<[u8; 32]> }
+    #[serde(default)] pub big: Option<[u8; 32]>, /// An attachment that may not be on this computer at the moment.
+    #[serde(skip)] pub far: Option<Arc<Far>> }
+
+/// What is known about an attachment before it is here.
+pub struct Far { pub to: crate::live::To, pub by: usize, pub hash: [u8; 32], pub kind: porchlight_core::FileKind }
 
 /// Only these are ever opened in another program. The name comes from a friend, so it could say anything.
 pub fn is_video(name: &str) -> bool { matches!(Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv") }
 
 impl FileRef {
-    pub fn text(name: &str, body: &str) -> Self { Self { name: name.into(), len: body.len() as u64, src: Src::Bytes(Arc::new(body.as_bytes().to_vec())), big: None } }
-    pub fn size(&self) -> String {
-        match self.len { n if n < 1024 => format!("{n} bytes"), n if n < 1 << 20 => format!("{:.0} KB", n as f64 / 1024.0), n if n < 1 << 30 => format!("{:.1} MB", n as f64 / 1048576.0), n => format!("{:.2} GB", n as f64 / 1073741824.0) }
-    }
+    pub fn text(name: &str, body: &str) -> Self { Self { name: name.into(), len: body.len() as u64, src: Src::Bytes(Arc::new(body.as_bytes().to_vec())), big: None, far: None } }
+    pub fn size(&self) -> String { size(self.len) }
+}
+pub fn size(n: u64) -> String {
+    match n { n if n < 1024 => format!("{n} bytes"), n if n < 1 << 20 => format!("{:.0} KB", n as f64 / 1024.0), n if n < 1 << 30 => format!("{:.1} MB", n as f64 / 1048576.0), n => format!("{:.2} GB", n as f64 / 1073741824.0) }
 }
 
 /// What the full-size viewer shows.
@@ -34,19 +39,27 @@ pub enum Loaded { Pic(Arc<Pic>), Video(FileRef), File(FileRef) }
 
 /// Results sent back from worker threads.
 pub enum Back { Files(String, Vec<Loaded>), Note(String), /// An attachment from a friend is ready to show.
-    Opened(crate::live::To, [u8; 32], crate::data::Att), Face([u8; 32], Arc<Pic>), /// A picture for my profile is ready, as a file and to look at.
+    Opened(crate::live::To, [u8; 32], Option<crate::data::Att>), Face([u8; 32], Arc<Pic>), /// A picture for my profile is ready, as a file and to look at.
     MyFace(Result<(Vec<u8>, Arc<Pic>), String>), Song(Result<(String, String, String), String>), Update(crate::update::Heard), /// Big files have been read through, so the message can go.
-    Offered(Box<Held>) }
+    Offered(Box<Held>), /// A picture in full size, for the viewer.
+    Large(u64, Arc<Pic>), /// What attachments take up, and what was removed to stay below the limit.
+    Room(porchlight_core::store::Usage), /// What a search has found so far, and whether it is done.
+    Hits(u64, Vec<crate::views::find::Found>, bool) }
 
 /// A message that waited for its big files.
 pub struct Held { pub to: crate::live::To, pub text: String, pub att: Vec<crate::data::Att>, pub reply: Option<usize>, pub quotes: Vec<(String, usize)>, pub done: Vec<(PathBuf, Result<([u8; 32], u64), String>)> }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-/// Longest side kept in memory. The original file is untouched and is what gets downloaded.
-const MAX: u32 = 2048;
+/// Longest side in a chat. The original file is untouched: it is what gets downloaded, and what the viewer opens.
+pub const MAX: u32 = 1024;
+/// Longest side in the viewer.
+const LARGE: u32 = 3072;
+/// What all frames of one moving picture may take up in memory.
+const MOVING: usize = 40 << 20;
 
-fn picture(name: String, mut im: image::DynamicImage, src: Src) -> Arc<Pic> {
-    if im.width().max(im.height()) > MAX { im = im.thumbnail(MAX, MAX) }
+fn picture(name: String, im: image::DynamicImage, src: Src) -> Arc<Pic> { sized(name, im, src, MAX) }
+fn sized(name: String, mut im: image::DynamicImage, src: Src, most: u32) -> Arc<Pic> {
+    if im.width().max(im.height()) > most { im = im.thumbnail(most, most) }
     let im = im.to_rgba8();
     let img = ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw());
     Arc::new(Pic { id: NEXT.fetch_add(1, Ordering::Relaxed), name, img: Arc::new(img), src, frames: vec![] })
@@ -63,26 +76,57 @@ fn decode(path: &Path) -> Option<image::DynamicImage> {
     Some(im)
 }
 
-/// Frames of a GIF, kept small and few so a long one cannot fill memory.
+/// Frames of a GIF. A long one gets smaller first and then has fewer of them, rather than being cut short, so that none
+/// can fill the memory.
 fn frames(path: &Path) -> Option<Vec<(Arc<ColorImage>, u32)>> {
     use image::AnimationDecoder;
     let mut d = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
     image::ImageDecoder::set_limits(&mut d, limits(8192)).ok()?;
-    let v: Vec<_> = d.into_frames().take(150).map_while(Result::ok).map(|f| {
+    let start = std::time::Instant::now();
+    let mut v: Vec<(Arc<ColorImage>, u32)> = vec![];
+    let (mut every, mut size, mut side, mut turn) = (1usize, 0usize, 480u32, 0);
+    let fit = |im: image::DynamicImage, side: u32| { let im = if im.width().max(im.height()) > side { im.thumbnail(side, side) } else { im }.to_rgba8(); Arc::new(ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())) };
+    for (k, f) in d.into_frames().map_while(Result::ok).enumerate() {
+        if k >= 3000 || start.elapsed().as_secs() >= 8 { break }
         let (a, b) = f.delay().numer_denom_ms();
-        let mut im = image::DynamicImage::from(f.into_buffer());
-        if im.width().max(im.height()) > 480 { im = im.thumbnail(480, 480) }
-        let im = im.to_rgba8();
-        (Arc::new(ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())), (a / b.max(1)).max(20))
-    }).collect();
+        let ms = (a / b.max(1)).max(20);
+        if k % every != 0 && let Some(l) = v.last_mut() { l.1 += ms; continue }
+        let im = fit(f.into_buffer().into(), side);
+        size += im.pixels().len() * 4;
+        v.push((im, ms));
+        if size > MOVING {
+            if turn == 0 || turn == 2 {
+                side = if turn == 0 { 340 } else { 240 };
+                for f in &mut v { if let Some(im) = image::RgbaImage::from_raw(f.0.width() as u32, f.0.height() as u32, f.0.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect()) { f.0 = fit(im.into(), side) } }
+            } else {
+                // Every other one goes, and the ones before them stay that much longer.
+                let mut out: Vec<(Arc<ColorImage>, u32)> = vec![];
+                for (n, f) in v.into_iter().enumerate() { if n % 2 == 0 { out.push(f) } else if let Some(l) = out.last_mut() { l.1 += f.1 } }
+                v = out;
+                every *= 2;
+            }
+            turn += 1;
+            size = v.iter().map(|f| f.0.pixels().len() * 4).sum();
+        }
+    }
     (v.len() > 1).then_some(v)
+}
+/// The picture as large as it is of use, when it is larger than what a chat shows.
+pub fn open_large(p: &Pic) -> Option<Arc<Pic>> {
+    if !p.frames.is_empty() || p.img.width().max(p.img.height()) < MAX as usize { return None }
+    let im = match &p.src { Src::Path(path) => decode(path)?, Src::Bytes(b) => { let mut r = image::ImageReader::new(std::io::Cursor::new(b.as_slice())).with_guessed_format().ok()?; r.limits(limits(16_384)); r.decode().ok()? } };
+    Some(sized(p.name.clone(), im, p.src.clone(), LARGE))
+}
+impl Pic {
+    /// What it takes up in memory, in bytes.
+    pub fn weight(&self) -> usize { (self.img.pixels().len() + self.frames.iter().map(|f| f.0.pixels().len()).sum::<usize>()) * 4 }
 }
 
 /// The most a profile picture may weigh, and how large it is.
 pub const FACE: usize = 2 << 20;
 const SIDE: u32 = 256;
 /// Nothing in a picture is ever run, but a small file can still claim to be huge. These are the limits.
-fn limits(side: u32) -> image::Limits { let mut l = image::Limits::default(); (l.max_image_width, l.max_image_height, l.max_alloc) = (Some(side), Some(side), Some(256 << 20)); l }
+fn limits(side: u32) -> image::Limits { let mut l = image::Limits::default(); (l.max_image_width, l.max_image_height, l.max_alloc) = (Some(side), Some(side), Some(192 << 20)); l }
 fn square(im: image::DynamicImage, side: u32) -> image::RgbaImage {
     let s = im.width().min(im.height()).max(1);
     let im = im.crop_imm((im.width() - s) / 2, (im.height() - s) / 2, s, s);
@@ -159,7 +203,7 @@ pub fn load(path: PathBuf) -> Option<Loaded> {
         if let Some(p) = Arc::get_mut(&mut p) { p.frames = fr }
         return Some(Loaded::Pic(p));
     }
-    let f = FileRef { name, len: meta.len(), src: Src::Path(path), big: None };
+    let f = FileRef { name, len: meta.len(), src: Src::Path(path), big: None, far: None };
     Some(if is_video(&f.name) { Loaded::Video(f) } else { Loaded::File(f) })
 }
 

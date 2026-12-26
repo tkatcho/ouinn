@@ -112,7 +112,10 @@ pub struct Channel {
     /// A voice channel for being away: everyone is deafened on the way in.
     pub away: bool,
     pub muted: bool,
+    /// Kept by the core, so they are not written a second time with the window's own things.
+    #[serde(default, skip_serializing)]
     pub msgs: Vec<Msg>,
+    #[serde(default, skip_serializing)]
     pub voice: Vec<usize>,
 }
 

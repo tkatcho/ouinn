@@ -11,7 +11,26 @@ use eframe::egui::layers::ShapeIdx;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Event, *};
 
-enum Do { Reply(usize), Edit(usize, String), Delete(usize), Pin(usize), React(usize, &'static str), Thread(usize), Profile(usize, Pos2), Vote(usize, usize), Media(Att0), Copy(String), Save(FileRef), SavePic(Med), CopyPic(Med), Play(FileRef), Zap(usize), Quote(usize, usize, String), Jump(usize), Chan(String), Invite(usize), Fetch(FileRef, usize), Hold([u8; 32], bool), Drop([u8; 32]), Folder(std::path::PathBuf) }
+enum Do { Reply(usize), Edit(usize, String), Delete(usize), Pin(usize), React(usize, &'static str), Thread(usize), Profile(usize, Pos2), Vote(usize, usize), Media(Att0), Copy(String), Save(FileRef), SavePic(Med), CopyPic(Med), Play(FileRef), Zap(usize), Quote(usize, usize, String), Jump(usize), Chan(String), Invite(usize), Fetch(FileRef, usize), Hold([u8; 32], bool), Drop([u8; 32]), Folder(std::path::PathBuf), /// An attachment came into view that is not open yet.
+    Look(FileRef), /// Play a voice message once it is here, from this second on.
+    Hear(FileRef, usize, f32) }
+
+/// How tall messages are, for one place where a conversation is shown.
+#[derive(Default)]
+pub struct Rows { tall: std::collections::HashMap<usize, (f32, u64)>, wide: f32, look: (bool, u32, bool), /// Which loaded part this belongs to, the first message in view, and how far down it is.
+    hold: Option<(u64, usize, f32)>, /// Where to scroll to in the next pass.
+    put: Option<f32>, /// How many were drawn in the last frame.
+    pub drawn: usize }
+#[cfg(test)]
+impl Rows { pub fn first(&self) -> Option<usize> { self.hold.map(|h| h.1) } }
+/// Changes whenever a message may have become taller or shorter.
+fn shape_of(m: &Msg, grouped: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (grouped, m.text.len(), m.react.len(), m.edited, m.pinned, m.thread.is_empty(), m.reply.is_some()).hash(&mut h);
+    for a in &m.att { (std::mem::discriminant(a), matches!(a, Att::Poll(q) if q.mine.is_some())).hash(&mut h) }
+    h.finish()
+}
 
 /// Sounds from here up belong to clips, which stop when they are out of sight.
 pub const CLIP: usize = 1 << 40;
@@ -19,6 +38,8 @@ pub const VIEWER: usize = 1 << 41;
 
 pub const SLASH: [(&str, &str, &str); 6] = [("/poll", "Ask everyone a question", i::CHART_BAR_HORIZONTAL), ("/event", "Plan something with sign-ups", i::CALENDAR_CHECK), ("/card", "Add a card to a board", i::KANBAN), ("/remind", "Ferry will nudge you later", i::BELL), ("/roll", "Roll a die", i::DICE_FIVE), ("/shrug", "You know the one", i::HAND_WAVING)];
 
+use crate::pages::{Hunt, Then};
+use porchlight_core::FileKind;
 impl App {
     pub fn msgs(&self, v: View) -> &Vec<Msg> {
         match v { View::Dm(k) => &self.d.dms[k].msgs, View::Chan(c, ch) => &self.d.comms[c].chan(ch).unwrap().msgs, _ => unreachable!() }
@@ -137,7 +158,12 @@ impl App {
 
     fn message_list(&mut self, ui: &mut Ui, v: View, narrow: bool) {
         let p = pal();
+        // Enough to fill the window, and the newest part again if that is where this is going.
+        self.widen(v, 0);
+        if self.bottom.is_some_and(|b| b.0 == v) { self.back_to_end(v) }
         let msgs = std::mem::take(self.msgs_mut(v));
+        let (turn, more_up, more_down) = self.win(v).map_or((0, false, false), |w| (w.turn, w.span.first.is_some(), w.span.last.is_some()));
+        let far = self.win_mut(v).map(|w| std::mem::take(&mut w.far)).unwrap_or_default();
         let comm = Self::comm_of(v);
         let mut acts = vec![];
         // Row heights settle over the first few frames, so keep following the end for a moment.
@@ -146,31 +172,44 @@ impl App {
         let down = left > 0;
         ui.data_mut(|d| d.insert_temp(settle, left.saturating_sub(1)));
         if down { ui.ctx().request_repaint() }
+        let mut rows = self.rows.remove(&settle).unwrap_or_default();
+        rows.drawn = 0;
+        if rows.tall.len() > 3000 { rows.tall.clear() }
+        // The loaded part moved: what was being read goes back to where it was.
+        let hold = rows.hold.filter(|h| h.0 != turn && !down).map(|h| (h.0, h.1, h.2));
+        let (mut hold_new, mut held_at) = (None, None);
         let jump = self.jump_to.map(|j| j.0);
         let fresh = self.fresh.get(&v).copied();
         // Jumping to the end glides there, so it is clear which way the messages went.
         let glide = settle.with("glide");
         let now = ui.input(|i| i.time);
         let going: Option<(f32, f32, f64)> = ui.data(|d| d.get_temp(glide));
-        let mut area = ScrollArea::vertical().id_salt(("msgs", format!("{v:?}"), narrow)).auto_shrink([false, false]).stick_to_bottom(true);
+        let mut area = ScrollArea::vertical().id_salt(("msgs", format!("{v:?}"), narrow)).auto_shrink([false, false]).stick_to_bottom(!more_down);
         if let Some((from, to, t0)) = going {
             let k = if p.motion { ((now - t0) / 0.26).min(1.0) as f32 } else { 1.0 };
             area = area.vertical_scroll_offset(from + (to - from) * (1.0 - (1.0 - k).powi(3)));
             if k >= 1.0 { ui.data_mut(|d| { d.remove::<(f32, f32, f64)>(glide); d.insert_temp(settle, 4u8) }); }
             ui.ctx().request_repaint();
         }
+        if let Some(y) = rows.put.take() && going.is_none() { area = area.vertical_scroll_offset(y) }
         let out = area.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if !narrow || msgs.is_empty() { self.chan_intro(ui, v, narrow) }
+            if more_up { ui.add_space(40.0) } else if !narrow || msgs.is_empty() { self.chan_intro(ui, v, narrow) }
             let mut prev: Option<&Msg> = None;
+            // Only what is in view is drawn. The rest leaves a gap of the height it had when it was.
+            let near = ui.clip_rect().expand(240.0);
+            let wide = ui.available_width();
+            if (rows.wide - wide).abs() > 0.5 || rows.look != (self.prefs.compact, self.prefs.gap.to_bits(), p.dark) { rows.tall.clear(); rows.wide = wide; rows.look = (self.prefs.compact, self.prefs.gap.to_bits(), p.dark) }
             for m in &msgs {
                 if prev.is_none_or(|q| q.day != m.day) {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-                    let g = ui.painter().layout_no_wrap(m.day.into(), font(12.5, W::S), p.sub);
-                    let w = g.size().x + 20.0;
-                    ui.painter().hline(Rangef::new(r.left() + 16.0, r.center().x - w * 0.5), r.center().y, Stroke::new(1.0, p.line));
-                    ui.painter().hline(Rangef::new(r.center().x + w * 0.5, r.right() - 16.0), r.center().y, Stroke::new(1.0, p.line));
-                    ui.painter().galley(r.center() - g.size() * 0.5, g, p.sub);
+                    if near.intersects(r) {
+                        let g = ui.painter().layout_no_wrap(m.day.into(), font(12.5, W::S), p.sub);
+                        let w = g.size().x + 20.0;
+                        ui.painter().hline(Rangef::new(r.left() + 16.0, r.center().x - w * 0.5), r.center().y, Stroke::new(1.0, p.line));
+                        ui.painter().hline(Rangef::new(r.center().x + w * 0.5, r.right() - 16.0), r.center().y, Stroke::new(1.0, p.line));
+                        ui.painter().galley(r.center() - g.size() * 0.5, g, p.sub);
+                    }
                     prev = None;
                 }
                 if fresh.is_some_and(|f| f.0 == m.id) {
@@ -182,16 +221,47 @@ impl App {
                     prev = None;
                 }
                 let grouped = prev.is_some_and(|q| q.by == m.by && q.kind == m.kind && m.reply.is_none() && q.day == m.day && m.kind == MsgKind::Normal && mins(&m.at) - mins(&q.at) < 7);
-                let quoted = m.reply.and_then(|id| msgs.iter().find(|x| x.id == id));
-                let r = self.message(ui, m, grouped, quoted, comm, narrow, &mut acts);
-                if ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(r.rect) && ui.data(|d| d.get_temp::<f64>(Id::unique("picking"))) == Some(now) { self.sel_from = Some((v, self.salt, m.id, m.by)) }
-                if jump == Some(m.id) { r.scroll_to_me(Some(Align::Center)) }
                 prev = Some(m);
+                let top = ui.cursor().top();
+                let mark = shape_of(m, grouped);
+                let known = rows.tall.get(&m.id).filter(|r| r.1 == mark).map(|r| r.0);
+                let busy = self.editing.as_ref().is_some_and(|e| e.0 == m.id);
+                let r = match known {
+                    Some(h) if !busy && !near.y_range().intersects(Rangef::new(top, top + h)) => ui.allocate_exact_size(vec2(wide, h), Sense::hover()).1,
+                    _ => {
+                        rows.drawn += 1;
+                        let quoted = m.reply.and_then(|id| msgs.iter().chain(&far).find(|x| x.id == id));
+                        // Numbered by the message, so that what is under the pointer stays the same thing while others come and go.
+                        let r = ui.push_id(m.id, |ui| self.message(ui, m, grouped, quoted, comm, narrow, &mut acts)).inner;
+                        rows.tall.insert(m.id, (ui.cursor().top() - top, mark));
+                        if ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(r.rect) && ui.data(|d| d.get_temp::<f64>(Id::unique("picking"))) == Some(now) { self.sel_from = Some((v, self.salt, m.id, m.by)) }
+                        r
+                    }
+                };
+                // Where the reader is, by the first message that can be seen.
+                if hold_new.is_none() && ui.cursor().top() > ui.clip_rect().top() { hold_new = Some((m.id, top - ui.clip_rect().top())) }
+                if hold.is_some_and(|h| h.1 == m.id) { held_at = Some(top - ui.clip_rect().top()) }
+                if jump == Some(m.id) { r.scroll_to_me_animation(Some(Align::Center), style::ScrollAnimation::none()) }
             }
             ui.add_space(14.0);
             if down { ui.scroll_to_cursor_animation(Some(Align::BOTTOM), style::ScrollAnimation::none()) }
         });
         *self.msgs_mut(v) = msgs;
+        let low = out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y;
+        if let Some(w) = self.win_mut(v) { w.far = far; w.seen = now; w.low = !more_down && low < 40.0 }
+        if let (Some(h), Some(at), None) = (hold, held_at, jump) && (at - h.2).abs() > 0.5 {
+            rows.put = Some((out.state.clamped_offset().y + at - h.2).max(0.0));
+            ui.ctx().request_discard("more messages");
+            rows.hold = Some((turn, h.1, h.2));
+        } else {
+            rows.hold = hold_new.map(|h| (turn, h.0, h.1));
+            // Close to an end of what is loaded, so the next part is fetched before it is missed.
+            if jump.is_none() && self.jump_to.is_none() && going.is_none() && !down {
+                let up = more_up && out.state.clamped_offset().y < 1200.0;
+                if up || more_down && low < 1200.0 { if self.turn_page(v, up) { ui.ctx().request_repaint() } }
+            }
+        }
+        self.rows.insert(settle, rows);
         // What is new here, until it is marked as read
         if let Some((id, n)) = fresh {
             let g = ui.painter().layout_no_wrap(if n == 1 { "1 new message".to_owned() } else { format!("{n} new messages") }, font(13.0, W::S), ink_on(p.rose));
@@ -207,14 +277,14 @@ impl App {
             if x.on_hover_text("Esc").clicked() { self.fresh.remove(&v); }
         }
         // jump-to-latest button
-        let away = out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y;
+        let away = if more_down { f32::MAX } else { low };
         if away > 260.0 && going.is_none() {
             let r = Rect::from_center_size(pos2(out.inner_rect.center().x, out.inner_rect.bottom() - 22.0), vec2(150.0, 32.0));
             let b = named(ui.interact(r, ui.scope_id().with("latest"), Sense::click()), Role::Button, "Jump to latest").on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect_filled(r, 16.0, if b.hovered() { mix(p.accent, Color32::WHITE, 0.15) } else { p.accent });
             ui.painter().text(r.center() - vec2(8.0, 0.0), Align2::CENTER_CENTER, "Jump to latest", font(13.0, W::S), p.accent_ink);
             ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, i::ARROW_DOWN, ico(14.0), p.accent_ink);
-            if b.clicked() { let y = out.state.clamped_offset().y; ui.data_mut(|d| d.insert_temp(glide, (y, y + away, now))); ui.ctx().request_repaint() }
+            if b.clicked() && more_down { self.to_end(v); ui.ctx().request_repaint() } else if b.clicked() { let y = out.state.clamped_offset().y; ui.data_mut(|d| d.insert_temp(glide, (y, y + away, now))); ui.ctx().request_repaint() }
         }
         self.quote_pill(ui, v, out.inner_rect);
         for a in acts { self.apply_act(ui.ctx(), v, a) }
@@ -246,7 +316,7 @@ impl App {
     fn apply_act(&mut self, ctx: &Context, v: View, a: Do) {
         let key = format!("{v:?}");
         if let Some(k) = self.to(v) {
-            let m = |id: usize| self.msgs(v).iter().find(|m| m.id == id);
+            let m = |id: usize| self.msg_of(v, id);
             match &a {
                 Do::Edit(id, s) => { if m(*id).is_some_and(|m| m.text != *s) { self.edit_live(ctx, k, *id, s.clone()) } return }
                 Do::Pin(id) => { let on = m(*id).is_some_and(|m| !m.pinned); self.pin_live(ctx, k, *id, on); return self.say(ctx, if on { "Pinned" } else { "Unpinned" }) }
@@ -273,11 +343,13 @@ impl App {
             Do::Vote(id, o) => if let Some(m) = self.msgs_mut(v).iter_mut().find(|m| m.id == id) { for a in &mut m.att { if let Att::Poll(q) = a { if let Some(b) = q.mine { q.opts[b].1 -= 1 } if q.mine == Some(o) { q.mine = None } else { q.opts[o].1 += 1; q.mine = Some(o) } } } },
             Do::Media(m) => self.modal = Modal_::Media(m),
             Do::Copy(s) => { ctx.copy_text(s); self.say(ctx, "Copied") }
-            Do::Save(f) => self.save_file(ctx, f),
+            Do::Save(f) => self.with_file(ctx, &f.clone(), Then::Save(f)),
+            Do::Look(f) => { let now = ctx.input(|i| i.time); self.look(ctx, &f, now) }
+            Do::Hear(f, id, at) => self.with_file(ctx, &f.clone(), Then::Hear(f, id, at)),
             Do::SavePic(m) => self.save_pic(ctx, m),
             Do::CopyPic(m) => self.copy_pic(ctx, m),
-            Do::Play(f) => self.play_file(ctx, &f),
-            Do::Jump(id) => if self.msgs(v).iter().any(|m| m.id == id) { self.flash = Some((id, ctx.input(|i| i.time))); self.jump_to = Some((id, 4)); ctx.request_repaint() } else { self.say(ctx, "That message was deleted") },
+            Do::Play(f) => self.with_file(ctx, &f.clone(), Then::Play(f)),
+            Do::Jump(id) => if self.reach(v, id) { self.bottom = None; self.flash = Some((id, ctx.input(|i| i.time))); self.jump_to = Some((id, 4)); ctx.request_repaint() } else { self.say(ctx, "That message was deleted") },
             Do::Chan(n) => if let View::Chan(c, _) = v && let Some(id) = self.d.comms[c].groups.iter().flat_map(|g| &g.chans).find(|x| x.name == n && self.sees(c, x.id)).map(|x| x.id) { self.go(View::Chan(c, id)) },
             Do::Invite(k) => self.go_comm(k),
             Do::Fetch(..) => {}
@@ -535,6 +607,40 @@ impl App {
         });
     }
 
+    /// A word on a file that was asked for and is not here yet.
+    fn hunting(&self, f: &FileRef) -> &'static str { if f.far.as_ref().is_some_and(|x| self.live.as_ref().is_some_and(|l| l.shelf.hunt.get(&x.hash) == Some(&Hunt::On))) { ". Getting it" } else { "" } }
+    /// The place of a picture or voice message that is not open: it may be on its way, or with someone who is offline.
+    fn absent(&mut self, ui: &mut Ui, m: &Msg, f: &FileRef, x: &crate::media::Far, ai: usize, full: f32, acts: &mut Vec<Do>) {
+        let p = pal();
+        let hunt = self.live.as_ref().and_then(|l| l.shelf.hunt.get(&x.hash)).copied();
+        if let FileKind::Voice(secs, bars) = &x.kind {
+            let (r, _) = ui.allocate_exact_size(vec2(full.min(420.0), 52.0), Sense::hover());
+            ui.painter().rect_filled(r, 12.0, p.raised);
+            let c = r.left_center() + vec2(27.0, 0.0);
+            let b = named(ui.interact(Rect::from_center_size(c, Vec2::splat(38.0)), Id::unique(("voice", m.id, ai, self.salt)), Sense::click()), Role::Button, "Play voice message").on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().circle_filled(c, if b.hovered() { 18.0 } else { 17.0 }, p.accent);
+            ui.painter().text(c, Align2::CENTER_CENTER, if hunt == Some(Hunt::On) { i::DOWNLOAD_SIMPLE } else { i::PLAY }, ico_fill(16.0), p.accent_ink);
+            let w = Rect::from_min_max(pos2(r.left() + 56.0, r.top()), pos2(r.right() - 52.0, r.bottom()));
+            let n = bars.len().max(1) as f32;
+            for (k, h) in bars.iter().take(200).enumerate() { let h = (*h as f32 / 255.0 * 30.0).max(3.0); ui.painter().rect_filled(Rect::from_center_size(pos2(w.left() + (k as f32 + 0.5) / n * w.width(), w.center().y), vec2((w.width() / n * 0.55).max(1.5), h)), 1.5, p.faint); }
+            ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, clock(secs.clamp(0.0, 600.0) + 0.49), font(12.5, W::S), p.sub);
+            if b.clicked() { acts.push(Do::Hear(f.clone(), m.id, 0.0)) }
+            return;
+        }
+        // As large as it was when it was last open, so that nothing moves when it comes back.
+        let size = self.size_of(f).map_or(vec2(full.min(300.0), 190.0), |(w, h)| { let s = vec2(w, h); (s * (full.min(430.0) / s.x).min(340.0 / s.y).min(1.0)).max(vec2(60.0, 40.0)) });
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        if !ui.is_rect_visible(r) { return }
+        ui.painter().rect_filled(r, 11.0, p.raised);
+        acts.push(Do::Look(f.clone()));
+        let bad = self.live.as_ref().is_some_and(|l| l.shelf.unreadable(&x.hash));
+        let who = if x.by == ME { "you" } else { self.user(x.by).name.split(' ').next().unwrap_or("") }.to_owned();
+        let say = if bad { "This picture can't be opened".to_owned() } else if matches!(hunt, Some(Hunt::Off(_))) { format!("Shows when {who} is online") } else { return };
+        ui.painter().text(r.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, i::IMAGE, ico(26.0), p.faint);
+        text_c(ui.painter(), r.center() + vec2(0.0, 14.0), &say, font(13.0, W::M), p.sub, r.width() - 20.0);
+        if r.height() > 120.0 { text_c(ui.painter(), r.center() + vec2(0.0, 34.0), &format!("{}, {}", f.name, f.size()), font(12.0, W::R), p.faint, r.width() - 20.0); }
+    }
+
     fn attachments(&mut self, ui: &mut Ui, m: &Msg, narrow: bool, comm: Option<usize>, acts: &mut Vec<Do>) {
         let p = pal();
         let full = ui.available_width();
@@ -559,6 +665,7 @@ impl App {
         for (ai, a) in m.att.iter().enumerate() {
             match a {
                 Att::Image(..) | Att::Photo(_) => {}
+                Att::File(f) if let Some(x) = &f.far && !matches!(x.kind, FileKind::File | FileKind::Video) => self.absent(ui, m, f, x, ai, full, acts),
                 Att::Clip(f) => {
                     let w = full.min(430.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 118.0), Sense::click());
@@ -569,7 +676,7 @@ impl App {
                     ui.painter().circle_filled(c, 25.0, p.accent);
                     ui.painter().text(c, Align2::CENTER_CENTER, i::PLAY, ico_fill(22.0), p.accent_ink);
                     text_l(ui.painter(), r.min + vec2(134.0, 38.0), &f.name, font(14.5, W::S), p.text, w - 190.0);
-                    text_l(ui.painter(), r.min + vec2(134.0, 60.0), &f.size(), font(12.5, W::R), p.sub, 120.0);
+                    text_l(ui.painter(), r.min + vec2(134.0, 60.0), &format!("{}{}", f.size(), self.hunting(f)), font(12.5, W::R), p.sub, w - 144.0);
                     text_l(ui.painter(), r.min + vec2(134.0, 82.0), "Plays in your video player", font(12.5, W::R), p.sub, w - 144.0);
                     at(ui, UiBuilder::new().id_salt(("dl", ai)).max_rect(Rect::from_min_size(r.right_top() + vec2(-42.0, 10.0), Vec2::splat(32.0))), |ui| if icon_btn(ui, i::DOWNLOAD_SIMPLE, "Download").clicked() { acts.push(Do::Save(f.clone())) });
                     if resp.clicked() { acts.push(Do::Play(f.clone())) }
@@ -633,7 +740,7 @@ impl App {
                     ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(10.0, 10.0), Vec2::splat(38.0)), 9.0, alpha(p.rose, 0.2));
                     ui.painter().text(r.min + vec2(29.0, 29.0), Align2::CENTER_CENTER, i::FILE_TEXT, ico_fill(21.0), p.rose);
                     text_l(ui.painter(), r.min + vec2(58.0, 21.0), &f.name, font(14.0, W::S), p.text, r.width() - 108.0);
-                    text_l(ui.painter(), r.min + vec2(58.0, 40.0), &f.size(), font(12.5, W::R), p.sub, 100.0);
+                    text_l(ui.painter(), r.min + vec2(58.0, 40.0), &format!("{}{}", f.size(), self.hunting(f)), font(12.5, W::R), p.sub, r.width() - 108.0);
                     let br = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), Vec2::splat(32.0));
                     at(ui, UiBuilder::new().id_salt(("dl", ai)).max_rect(br), |ui| if icon_btn(ui, i::DOWNLOAD_SIMPLE, "Download").clicked() { acts.push(Do::Save(f.clone())) });
                 }
@@ -745,7 +852,7 @@ impl App {
         ui.painter().rect_filled(r, 11.0, p.raised);
         ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(10.0, 12.0), Vec2::splat(46.0)), 10.0, alpha(p.rose, 0.2));
         ui.painter().text(r.min + vec2(33.0, 35.0), Align2::CENTER_CENTER, if film { i::FILM_STRIP } else { i::FILE_TEXT }, ico_fill(24.0), p.rose);
-        let part = |n: u64| FileRef { name: String::new(), src: Src::Bytes(Default::default()), len: n, big: None }.size();
+        let part = |n: u64| FileRef { name: String::new(), src: Src::Bytes(Default::default()), len: n, big: None, far: None }.size();
         let left = |g: &porchlight_core::files::Progress| if g.speed == 0 { String::new() } else { let s = (g.len - g.got.min(g.len)) / g.speed.max(1); if s >= 3600 { format!(", {} h {} min left", s / 3600, s % 3600 / 60) } else if s >= 60 { format!(", {} min left", s.div_ceil(60)) } else { format!(", {} s left", s.max(1)) } };
         // What it says, the buttons, and how full the bar is.
         let (words, btns, bar): (String, Vec<(&str, &str, Do)>, Option<f32>) = match &st {
@@ -913,7 +1020,7 @@ impl App {
         }
         let reply = self.reply.get(&key).copied();
         if let Some(rid) = reply {
-            let who = self.msgs(v).iter().find(|m| m.id == rid).map(|m| self.user(m.by).name.clone()).unwrap_or_default();
+            let who = self.msg_of(v, rid).map(|m| self.user(m.by).name.clone()).unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 ui.label(ic(i::ARROW_BEND_UP_LEFT, 15.0, p.accent_text()));
@@ -1090,7 +1197,7 @@ impl App {
                 Side::Members | Side::Chat => self.member_list(ui, v),
                 Side::Pins => {
                     self.side_title(ui, "Pinned");
-                    let list: Vec<Msg> = self.msgs(v).iter().filter(|m| m.pinned).cloned().collect();
+                    let list = self.pinned_in(v);
                     if list.is_empty() { empty(ui, i::PUSH_PIN, "Nothing pinned yet", "Pin a message from its menu and it will be kept here.") }
                     self.result_list(ui, v, &list);
                 }
@@ -1224,7 +1331,7 @@ impl App {
     fn thread(&mut self, ui: &mut Ui, v: View, id: usize) {
         let p = pal();
         self.side_title(ui, "Thread");
-        let Some(m) = self.msgs(v).iter().find(|m| m.id == id).cloned() else { return };
+        let Some(m) = self.msg_of(v, id).cloned() else { return };
         Panel::bottom("th_in").frame(Frame::new().inner_margin(Margin::same(12))).show_separator_line(false).show(ui, |ui| {
             let w = ui.available_width();
             let r = field(ui, "th", self.s("th"), "Reply in thread", None, w);

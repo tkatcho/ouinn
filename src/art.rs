@@ -387,22 +387,41 @@ fn tex(ctx: &egui::Context, key: Key) -> TextureId {
     })
 }
 
-thread_local! { static PICS: RefCell<HashMap<(u64, usize), TextureHandle>> = RefCell::new(HashMap::new()); }
+struct Shown { tex: TextureHandle, n: usize, seen: f64 }
+const FINE: TextureOptions = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+thread_local! { /// Pictures on the graphics card, one for each, also for those that move.
+    static PICS: RefCell<HashMap<u64, Shown>> = RefCell::new(HashMap::new()); }
 
-fn pic_tex(ctx: &egui::Context, pic: &crate::media::Pic) -> TextureId {
-    let mut n = 0;
-    if !pic.frames.is_empty() && pal().motion {
-        let total: u32 = pic.frames.iter().map(|f| f.1).sum();
-        let mut t = (ctx.input(|i| i.time) * 1000.0) as u64 % total.max(1) as u64;
-        while n + 1 < pic.frames.len() && t >= pic.frames[n].1 as u64 { t -= pic.frames[n].1 as u64; n += 1 }
-        animate(ctx);
-    }
-    let img = pic.frames.get(n).map(|f| f.0.clone()).unwrap_or(pic.img.clone());
-    PICS.with(|c| c.borrow_mut().entry((pic.id, n)).or_insert_with(|| ctx.load_texture("pic", img, TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR })).id())
+/// Which frame is due, and how long until the next one.
+pub fn frame_at(frames: &[(std::sync::Arc<ColorImage>, u32)], ms: u64) -> (usize, u64) {
+    let mut t = ms % frames.iter().map(|f| f.1 as u64).sum::<u64>().max(1);
+    for (n, f) in frames.iter().enumerate() { if t < f.1 as u64 { return (n, f.1 as u64 - t) } t -= f.1 as u64 }
+    (0, 100)
 }
-
+fn pic_tex(ctx: &egui::Context, pic: &crate::media::Pic) -> TextureId {
+    let now = ctx.input(|i| i.time);
+    PICS.with(|c| {
+        let mut c = c.borrow_mut();
+        let old = c.get(&pic.id).map(|s| s.n);
+        let mut n = old.unwrap_or(0);
+        if !pic.frames.is_empty() && pal().motion && awake(ctx) {
+            let (k, left) = frame_at(&pic.frames, (now * 1000.0) as u64);
+            n = k;
+            ctx.request_repaint_after(std::time::Duration::from_millis(left.max(15)));
+        }
+        let img = || pic.frames.get(n).map_or_else(|| pic.img.clone(), |f| f.0.clone());
+        let s = c.entry(pic.id).or_insert_with(|| Shown { tex: ctx.load_texture("pic", img(), FINE), n, seen: now });
+        if s.n != n { s.tex.set(img(), FINE); s.n = n }
+        s.seen = now;
+        s.tex.id()
+    })
+}
+/// Let go of pictures that have not been on screen for a while. They are put back when they are needed.
+pub fn let_go(now: f64) { PICS.with(|c| c.borrow_mut().retain(|_, s| now - s.seen < 8.0)) }
+pub fn on_screen(id: u64) -> bool { PICS.with(|c| c.borrow().contains_key(&id)) }
 /// Paint a picture cropped to cover `rect`. `zoom` and `pan` are for the viewer.
 pub fn paint_pic(p: &Painter, rect: Rect, pic: &crate::media::Pic, cr: impl Into<CornerRadius>, zoom: f32, pan: Vec2) {
+    if !p.clip_rect().intersects(rect) { return }
     let (iw, ih) = (pic.img.width() as f32, pic.img.height() as f32);
     let k = (rect.width() / iw).max(rect.height() / ih) * zoom;
     let half = vec2(rect.width() / (iw * k), rect.height() / (ih * k)) * 0.5;
@@ -453,32 +472,41 @@ pub fn now(ctx: &egui::Context) -> f32 {
     ctx.input(|i| i.time) as f32
 }
 
+/// Nothing moves for its own sake while nobody is looking at the window.
+pub fn awake(ctx: &egui::Context) -> bool { ctx.input(|i| i.focused && i.viewport().minimized != Some(true)) }
+/// People move when they are large, as on a profile or in a call, or when the pointer is on them. In lists and next to
+/// messages they keep still, so that the window can rest.
+fn lively(p: &Painter, c: Pos2, r: f32) -> bool {
+    pal().motion && p.clip_rect().intersects(Rect::from_center_size(c, Vec2::splat(r * 2.0))) && awake(p.ctx()) && (r >= 26.0 || p.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|q| q.distance(c) <= r + 2.0))
+}
+
 /// Ask for smooth repaints while something animated is visible.
 pub fn animate(ctx: &egui::Context) {
-    if pal().motion {
+    if pal().motion && awake(ctx) {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 
+struct Face { still: TextureHandle, /// The frame it is at while it moves.
+    moving: Option<(TextureHandle, usize)>, frames: Vec<(std::sync::Arc<ColorImage>, u32)> }
 thread_local! { /// Pictures that people use as their face, by the number they go by.
-    static FACES: std::cell::RefCell<std::collections::HashMap<u32, Vec<(TextureHandle, f32)>>> = Default::default(); }
+    static FACES: std::cell::RefCell<std::collections::HashMap<u32, Face>> = Default::default(); }
 pub fn has_face(seed: u32) -> bool { FACES.with(|f| f.borrow().contains_key(&seed)) }
 pub fn set_face(ctx: &eframe::egui::Context, seed: u32, p: &crate::media::Pic) {
-    let one = |img: &std::sync::Arc<ColorImage>| ctx.load_texture("face", img.clone(), TextureOptions::LINEAR.with_mipmap_mode(Some(eframe::egui::TextureFilter::Linear)));
-    let v = if p.frames.is_empty() { vec![(one(&p.img), 1.0)] } else { p.frames.iter().map(|(i, ms)| (one(i), *ms as f32 / 1000.0)).collect() };
-    FACES.with(|f| f.borrow_mut().insert(seed, v));
+    let still = ctx.load_texture("face", p.frames.first().map_or(&p.img, |f| &f.0).clone(), FINE);
+    FACES.with(|f| f.borrow_mut().insert(seed, Face { still, moving: None, frames: p.frames.clone() }));
 }
 fn paint_face(p: &Painter, c: Pos2, r: f32, seed: u32) -> bool {
     FACES.with(|f| {
-        let f = f.borrow();
-        let Some(v) = f.get(&seed) else { return false };
-        let mut k = 0;
-        if v.len() > 1 && pal().motion {
-            let mut t = now(p.ctx()) % v.iter().map(|x| x.1).sum::<f32>().max(0.02);
-            k = v.iter().position(|x| { t -= x.1; t < 0.0 }).unwrap_or(0);
-            p.ctx().request_repaint_after(std::time::Duration::from_secs_f32(v[k].1.max(0.02)));
+        let mut f = f.borrow_mut();
+        let Some(v) = f.get_mut(&seed) else { return false };
+        if v.frames.len() > 1 && lively(p, c, r) {
+            let (k, left) = frame_at(&v.frames, p.ctx().input(|i| (i.time * 1000.0) as u64));
+            p.ctx().request_repaint_after(std::time::Duration::from_millis(left.max(20)));
+            let m = v.moving.get_or_insert_with(|| (p.ctx().load_texture("face", v.frames[k].0.clone(), FINE), k));
+            if m.1 != k { m.0.set(v.frames[k].0.clone(), FINE); m.1 = k }
         }
-        let t = &v[k].0;
+        let t = if v.frames.len() > 1 && lively(p, c, r) { v.moving.as_ref().map_or(&v.still, |m| &m.0) } else { &v.still };
         // The middle of the picture, in a circle.
         let s = t.resolution_vec2();
         let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(s.min_elem()) / s);
@@ -488,8 +516,8 @@ fn paint_face(p: &Painter, c: Pos2, r: f32, seed: u32) -> bool {
 }
 
 pub fn paint_avatar(p: &Painter, c: Pos2, r: f32, seed: u32, frame: u8, animated: bool) {
-    if paint_face(p, c, r, seed) { if frame > 0 { paint_frame(p, c, r, frame, if pal().motion { now(p.ctx()) } else { 0.6 }); animate(p.ctx()) } return }
-    let motion = pal().motion;
+    let motion = lively(p, c, r);
+    if paint_face(p, c, r, seed) { if frame > 0 { paint_frame(p, c, r, frame, if motion { animate(p.ctx()); now(p.ctx()) } else { 0.6 }) } return }
     let tm = if motion { now(p.ctx()) } else { 0.6 };
     let mut off = Vec2::ZERO;
     let mut blink = false;
@@ -502,7 +530,7 @@ pub fn paint_avatar(p: &Painter, c: Pos2, r: f32, seed: u32, frame: u8, animated
     p.image(id, Rect::from_center_size(c + off, Vec2::splat(r * 2.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     if frame > 0 {
         paint_frame(p, c, r, frame, tm);
-        animate(p.ctx());
+        if motion { animate(p.ctx()) }
     }
 }
 
@@ -568,6 +596,7 @@ pub const LOOPS: [&str; 8] = ["confetti", "lamp swing", "rainy day", "bouncing d
 
 /// Original looping stickers for the loop picker.
 pub fn paint_loop(p: &Painter, rect: Rect, k: usize) {
+    if !p.clip_rect().intersects(rect) { return }
     animate(p.ctx());
     let tm = if pal().motion { now(p.ctx()) } else { 1.3 };
     let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
@@ -647,6 +676,7 @@ pub const STICKERS: [(&str, u32, &str); 12] = [("Hello", 5, "wave"), ("Love it",
 
 /// A porch critter with a prop, cut out with a white edge.
 pub fn paint_sticker(p: &Painter, rect: Rect, k: usize) {
+    if !p.clip_rect().intersects(rect) { return }
     let (_, seed, prop) = STICKERS[k % STICKERS.len()];
     let t = if pal().motion { animate(p.ctx()); now(p.ctx()) + k as f32 } else { 0.0 };
     let s = rect.width().min(rect.height());

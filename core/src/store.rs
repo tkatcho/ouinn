@@ -1,5 +1,6 @@
 //! Everything that is kept, in one database file and a folder of attachments.
-use crate::log::{Conv, Entry, Key, Ref, What};
+use crate::log::{Conv, Entry, Key, Part, Ref, What};
+use crate::net::picture;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
@@ -32,16 +33,117 @@ fn about_now() -> i64 { crate::now().max(1_798_000_000_000) }
 /// all the numbers there are, and nobody could write after it. Clocks that are only wrong stay far below this.
 fn latest() -> i64 { about_now() + 5 * YEAR }
 
+/// Where things can be found without reading everything. Rows have no value, the key says it all.
+/// What can be read in a room, in order: conversation, room, order, writer, number.
+const TALK: TableDefinition<&[u8], ()> = TableDefinition::new("talk");
+/// What happened to a message: conversation, whose and which message, order, writer, number.
+const ABOUT: TableDefinition<&[u8], ()> = TableDefinition::new("about");
+/// Messages that were ever pinned: conversation, room, writer, number.
+const PINS: TableDefinition<&[u8], ()> = TableDefinition::new("pins");
+/// Which entries carry an attachment: its hash, conversation, writer, number.
+const FILES: TableDefinition<&[u8], ()> = TableDefinition::new("carried");
+
+type Row = (TableDefinition<'static, &'static [u8], ()>, Vec<u8>);
+fn rows(e: &Entry) -> Vec<Row> {
+    let (c, by, n, order) = (&e.head.conv[..], &e.head.by[..], &e.head.n.to_be_bytes()[..], &sorted(e.head.order)[..]);
+    let about = |of: &Ref| (ABOUT, [c, &of.by, &of.n.to_be_bytes(), order, by, n].concat());
+    let file = |h: &[u8; 32]| (FILES, [&h[..], c, by, n].concat());
+    let of_parts = |p: &[Part]| p.iter().filter_map(|p| if let Part::File { hash, .. } = p { Some(file(hash)) } else { None }).collect::<Vec<_>>();
+    if let Some(What::Put(v)) = e.what() { return of_parts(&v.iter().filter_map(|(k, v)| picture(k, v.as_ref()?)).collect::<Vec<_>>()) }
+    let Some((room, w)) = e.inner() else { return vec![] };
+    let room = room.to_be_bytes();
+    let talk = (TALK, [c, &room, order, by, n].concat());
+    match w {
+        What::Say { parts, .. } => { let mut v = of_parts(&parts); v.push(talk); v }
+        What::Poll { .. } => vec![talk],
+        What::Edit { of, .. } | What::Remove { of } | What::React { of, .. } | What::Vote { of, .. } | What::In { of, .. } => vec![about(&of)],
+        What::Pin { of, .. } => vec![about(&of), (PINS, [c, &room, &of.by, &of.n.to_be_bytes()].concat())],
+        _ => vec![],
+    }
+}
+fn lists(w: &redb::WriteTransaction) -> Res<[redb::Table<'_, &'static [u8], ()>; 4]> { Ok([w.open_table(TALK).map_err(s)?, w.open_table(ABOUT).map_err(s)?, w.open_table(PINS).map_err(s)?, w.open_table(FILES).map_err(s)?]) }
+/// Every key that starts with this.
+fn under(a: &[u8], long: usize) -> (Vec<u8>, Vec<u8>) { let (mut x, mut y) = (a.to_vec(), a.to_vec()); x.resize(long, 0); y.resize(long, 255); (x, y) }
+fn tail_ref(k: &[u8]) -> Option<Ref> { let k = k.last_chunk::<40>()?; Some(Ref { by: k[..32].try_into().ok()?, n: u64::from_be_bytes(k[32..].try_into().ok()?) }) }
+
 fn place(c: &Conv, by: &Key, n: u64) -> [u8; 72] { let mut k = [0; 72]; k[..32].copy_from_slice(c); k[32..64].copy_from_slice(by); k[64..].copy_from_slice(&n.to_be_bytes()); k }
 
 impl Store {
     pub fn open(dir: &Path) -> Res<Self> {
         std::fs::create_dir_all(dir.join("files")).map_err(s)?;
-        let db = Database::create(dir.join("porchlight.db")).map_err(|e| match e { redb::DatabaseError::DatabaseAlreadyOpen => "Porchlight is already running".into(), e => format!("Couldn't open your saved data: {e}") })?;
+        // Without a limit it would keep up to a gigabyte of it in memory.
+        let db = Database::builder().set_cache_size(32 << 20).create(dir.join("porchlight.db")).map_err(|e| match e { redb::DatabaseError::DatabaseAlreadyOpen => "Porchlight is already running".into(), e => format!("Couldn't open your saved data: {e}") })?;
         let w = db.begin_write().map_err(s)?;
-        { w.open_table(META).map_err(s)?; w.open_table(FRIENDS).map_err(s)?; w.open_table(ENTRIES).map_err(s)?; }
+        { w.open_table(META).map_err(s)?; w.open_table(FRIENDS).map_err(s)?; w.open_table(ENTRIES).map_err(s)?; for t in [TALK, ABOUT, PINS, FILES] { w.open_table(t).map_err(s)?; } }
+        // Once, for what was kept before there were these lists.
+        if w.open_table(META).map_err(s)?.get("listed").map_err(s)?.is_none() {
+            let t = w.open_table(ENTRIES).map_err(s)?;
+            let mut to = lists(&w)?;
+            for (_, v) in t.iter().map_err(s)?.flatten() { if let Ok(e) = postcard::from_bytes::<Entry>(v.value()) { for (t, k) in rows(&e) { to[which(&t)].insert(k.as_slice(), ()).map_err(s)?; } } }
+            w.open_table(META).map_err(s)?.insert("listed", [1u8].as_slice()).map_err(s)?;
+        }
         w.commit().map_err(s)?;
         Ok(Self { db, dir: dir.into(), writing: Mutex::new(()) })
+    }
+
+    // ---------------------------------------------------------------- reading a part of a conversation
+    /// The place `n` messages before another one, or after it, and whether there is anything further on. Without a start, from that end.
+    pub fn step(&self, c: &Conv, room: u64, from: Option<Place>, n: usize, on: bool) -> Option<(Place, bool)> {
+        use std::ops::Bound::{Excluded, Included};
+        let t = self.db.begin_read().ok()?.open_table(TALK).ok()?;
+        let (a, z) = under(&[&c[..], &room.to_be_bytes()].concat(), 88);
+        let p = from.map(|p| spot(c, room, &p));
+        let lo = match (&p, on) { (Some(p), true) => Excluded(p.as_slice()), _ => Included(a.as_slice()) };
+        let hi = match (&p, on) { (Some(p), false) => Excluded(p.as_slice()), _ => Included(z.as_slice()) };
+        let mut it = t.range((lo, hi)).ok()?;
+        let mut next = || if on { it.next() } else { it.next_back() }.and_then(|r| r.ok()).and_then(|(k, _)| place_of(k.value()));
+        let mut last = None;
+        for _ in 0..n.max(1) { match next() { Some(p) => last = Some(p), None => break } }
+        Some((last?, next().is_some()))
+    }
+    /// Everything said in a room from one place to another, both included, with all that happened to it.
+    pub fn between(&self, c: &Conv, room: u64, first: Option<Place>, last: Option<Place>) -> Vec<Entry> {
+        let Some(t) = self.db.begin_read().ok().and_then(|r| r.open_table(TALK).ok()) else { return vec![] };
+        let (mut a, mut z) = under(&[&c[..], &room.to_be_bytes()].concat(), 88);
+        if let Some(p) = first { a = spot(c, room, &p) }
+        if let Some(p) = last { z = spot(c, room, &p) }
+        if a > z { return vec![] }
+        let list: Vec<Ref> = t.range(a.as_slice()..=z.as_slice()).map(|i| i.flatten().filter_map(|(k, _)| tail_ref(k.value())).collect()).unwrap_or_default();
+        self.with(c, &list)
+    }
+    /// How much of mine someone has not had yet, as far as people would call it a message.
+    pub fn waiting(&self, c: &Conv, me: &Key, had: u64) -> usize { self.after(c, me, had).iter().filter(|e| e.is_talk()).count() }
+    /// These messages, with all that happened to them.
+    pub fn with(&self, c: &Conv, list: &[Ref]) -> Vec<Entry> {
+        let run = || -> Option<Vec<Entry>> {
+            let r = self.db.begin_read().ok()?;
+            let (t, a) = (r.open_table(ENTRIES).ok()?, r.open_table(ABOUT).ok()?);
+            let get = |x: &Ref| -> Option<Entry> { postcard::from_bytes(t.get(place(c, &x.by, x.n).as_slice()).ok()??.value()).ok() };
+            let about = |x: &Ref| -> Vec<Ref> { let (p, q) = under(&[&c[..], &x.by, &x.n.to_be_bytes()].concat(), 120); a.range(p.as_slice()..=q.as_slice()).map(|i| i.flatten().filter_map(|(k, _)| tail_ref(k.value())).collect()).unwrap_or_default() };
+            let mut out = vec![];
+            for m in list {
+                let Some(e) = get(m) else { continue };
+                if e.body.is_none() { continue }
+                out.push(e);
+                for x in about(m) {
+                    let Some(e) = get(&x) else { continue };
+                    // Answers in a thread can be removed as well.
+                    if matches!(e.inner(), Some((_, What::In { .. }))) { out.extend(about(&x).iter().filter_map(get)) }
+                    out.push(e);
+                }
+            }
+            Some(out)
+        };
+        run().unwrap_or_default()
+    }
+    pub fn pinned(&self, c: &Conv, room: u64) -> Vec<Ref> {
+        let (a, z) = under(&[&c[..], &room.to_be_bytes()].concat(), 80);
+        self.db.begin_read().ok().and_then(|r| r.open_table(PINS).ok()).and_then(|t| Some(t.range(a.as_slice()..=z.as_slice()).ok()?.flatten().filter_map(|(k, _)| tail_ref(k.value())).collect())).unwrap_or_default()
+    }
+    /// The entries that carry an attachment, and where.
+    pub fn carriers(&self, h: &[u8; 32]) -> Vec<(Conv, Ref)> {
+        let (a, z) = under(h, 104);
+        self.db.begin_read().ok().and_then(|r| r.open_table(FILES).ok()).and_then(|t| Some(t.range(a.as_slice()..=z.as_slice()).ok()?.flatten().filter_map(|(k, _)| Some((k.value().get(32..64)?.try_into().ok()?, tail_ref(k.value())?))).collect())).unwrap_or_default()
     }
 
     pub fn raw(&self, k: &str) -> Option<Vec<u8>> { self.db.begin_read().ok()?.open_table(META).ok()?.get(k).ok()?.map(|v| v.value().to_vec()) }
@@ -142,6 +244,64 @@ impl Store {
         Ok((new, gap, !no.is_empty()))
     }
 
+    /// Forget a conversation on this computer. What the other side has not had yet is still delivered, and then goes too.
+    /// The places stay, so that the numbers go on and nothing comes back. Returns attachments nobody refers to any more.
+    pub fn wipe(&self, c: &Conv, me: &Key, had: u64) -> Res<Vec<[u8; 32]>> {
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let w = self.db.begin_write().map_err(s)?;
+        let mut loose = vec![];
+        {
+            let mut t = w.open_table(ENTRIES).map_err(s)?;
+            let mut to = lists(&w)?;
+            let (a, z) = (place(c, &[0; 32], 0), place(c, &[255; 32], u64::MAX));
+            let all: Vec<Entry> = t.range(a.as_slice()..=z.as_slice()).map_err(s)?.flatten().filter_map(|(_, v)| postcard::from_bytes::<Entry>(v.value()).ok()).filter(|e| e.body.is_some()).collect();
+            let mut top = std::collections::BTreeMap::<Key, u64>::new();
+            for mut e in all {
+                top.insert(e.head.by, e.head.n);
+                let waits = e.head.by == *me && e.head.n > had;
+                for (l, k) in rows(&e) { let l = which(&l); if waits && l == 3 { continue } if l == 3 { loose.push(k[..32].try_into().unwrap_or_default()) } to[l].remove(k.as_slice()).map_err(s)?; }
+                if !waits { e.body = None; t.insert(place(c, &e.head.by, e.head.n).as_slice(), postcard::to_stdvec(&e).map_err(s)?.as_slice()).map_err(s)?; }
+            }
+            let old: Vec<(Key, u64)> = { let m = w.open_table(META).map_err(s)?; m.get(wiped(c).as_str()).map_err(s)?.and_then(|v| postcard::from_bytes(v.value()).ok()).unwrap_or_default() };
+            for (k, n) in old { let x = top.entry(k).or_default(); *x = (*x).max(n) }
+            w.open_table(META).map_err(s)?.insert(wiped(c).as_str(), postcard::to_stdvec(&top.into_iter().collect::<Vec<_>>()).map_err(s)?.as_slice()).map_err(s)?;
+        }
+        w.commit().map_err(s)?;
+        loose.retain(|h| self.carriers(h).is_empty());
+        Ok(loose)
+    }
+    /// What had to wait in a conversation that was forgotten has arrived, so it can go as well.
+    pub fn shed(&self, c: &Conv, me: &Key, had: u64) -> Res<()> {
+        let top = self.wiped(c).iter().find(|x| x.0 == *me).map_or(0, |x| x.1).min(had);
+        if top == 0 { return Ok(()) }
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let w = self.db.begin_write().map_err(s)?;
+        {
+            let mut t = w.open_table(ENTRIES).map_err(s)?;
+            let mut to = lists(&w)?;
+            let (a, z) = (place(c, me, 0), place(c, me, top));
+            let old: Vec<Entry> = t.range(a.as_slice()..=z.as_slice()).map_err(s)?.rev().flatten().filter_map(|(_, v)| postcard::from_bytes::<Entry>(v.value()).ok()).take_while(|e| e.body.is_some()).collect();
+            for mut e in old {
+                for (l, k) in rows(&e) { to[which(&l)].remove(k.as_slice()).map_err(s)?; }
+                e.body = None;
+                t.insert(place(c, me, e.head.n).as_slice(), postcard::to_stdvec(&e).map_err(s)?.as_slice()).map_err(s)?;
+            }
+        }
+        w.commit().map_err(s)
+    }
+    /// Up to which of each person's entries a conversation was forgotten.
+    pub fn wiped(&self, c: &Conv) -> Vec<(Key, u64)> { self.get(&wiped(c)).unwrap_or_default() }
+    /// Several new entries of mine at once.
+    pub fn write_all(&self, me: &iroh::SecretKey, c: Conv, now: i64, list: &[What]) -> Res<Vec<Entry>> {
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = self.get::<i64>(&newest(&c)).unwrap_or(0).min(about_now() + YEAR);
+        let (mut n, own) = self.tail(&c, me.public().as_bytes()).map_or((0, 0), |t| (t.head.n, t.head.order));
+        let mut order = now.max(seen + 1).max(own.saturating_add(1));
+        let out: Vec<Entry> = list.iter().map(|w| { n += 1; order += 1; Entry::new(me, c, n, order, now, w) }).collect();
+        if !out.is_empty() { self.save(&out)? }
+        Ok(out)
+    }
+
     /// Take out what claims to be from the far future, and everything its writer numbered after it, once. Others will not
     /// have it either, so what is mine can be written again. Returns what was taken out.
     pub fn mend(&self) -> Res<Vec<Entry>> {
@@ -158,8 +318,10 @@ impl Store {
                 if after || e.head.order > latest { out.push(e) } else { let m = top.entry(e.head.conv).or_default(); *m = (*m).max(e.head.order) }
             }
             let mut m = w.open_table(META).map_err(s)?;
+            let mut to = lists(&w)?;
             for e in &out {
                 t.remove(place(&e.head.conv, &e.head.by, e.head.n).as_slice()).map_err(s)?;
+                for (l, k) in rows(e) { to[which(&l)].remove(k.as_slice()).map_err(s)?; }
                 m.insert(newest(&e.head.conv).as_str(), postcard::to_stdvec(&top.get(&e.head.conv).copied().unwrap_or(0)).map_err(s)?.as_slice()).map_err(s)?;
             }
             m.insert("mended", [1u8].as_slice()).map_err(s)?;
@@ -173,8 +335,10 @@ impl Store {
         {
             let mut t = w.open_table(ENTRIES).map_err(s)?;
             let mut m = w.open_table(META).map_err(s)?;
+            let mut to = lists(&w)?;
             for e in list {
                 t.insert(place(&e.head.conv, &e.head.by, e.head.n).as_slice(), postcard::to_stdvec(e).map_err(s)?.as_slice()).map_err(s)?;
+                for (l, k) in rows(e) { to[which(&l)].insert(k.as_slice(), ()).map_err(s)?; }
                 let k = newest(&e.head.conv);
                 let was: i64 = m.get(k.as_str()).map_err(s)?.and_then(|v| postcard::from_bytes(v.value()).ok()).unwrap_or(0);
                 m.insert(k.as_str(), postcard::to_stdvec(&was.max(e.head.order)).map_err(s)?.as_slice()).map_err(s)?;
@@ -184,7 +348,7 @@ impl Store {
                 if let Some((_, What::Remove { of })) = e.inner() && of.by == e.head.by {
                     let k = place(&e.head.conv, &of.by, of.n);
                     let old: Option<Entry> = t.get(k.as_slice()).map_err(s)?.and_then(|v| postcard::from_bytes(v.value()).ok());
-                    if let Some(mut o) = old && o.is_talk() { o.body = None; t.insert(k.as_slice(), postcard::to_stdvec(&o).map_err(s)?.as_slice()).map_err(s)?; }
+                    if let Some(mut o) = old && o.is_talk() { for (l, k) in rows(&o) { to[which(&l)].remove(k.as_slice()).map_err(s)?; } o.body = None; t.insert(k.as_slice(), postcard::to_stdvec(&o).map_err(s)?.as_slice()).map_err(s)?; }
                 }
             }
         }
@@ -203,6 +367,14 @@ impl Store {
         Ok(h)
     }
 }
+/// A number written so that the database sorts it rightly, also below zero.
+fn sorted(n: i64) -> [u8; 8] { (n as u64 ^ 1 << 63).to_be_bytes() }
+/// Where a message stands among the others: its order, writer and number.
+pub type Place = (i64, Key, u64);
+fn spot(c: &Conv, room: u64, p: &Place) -> Vec<u8> { [&c[..], &room.to_be_bytes(), &sorted(p.0), &p.1, &p.2.to_be_bytes()].concat() }
+fn place_of(k: &[u8]) -> Option<Place> { let r = tail_ref(k)?; Some(((u64::from_be_bytes(k.get(40..48)?.try_into().ok()?) ^ 1 << 63) as i64, r.by, r.n)) }
+fn which(t: &TableDefinition<&'static [u8], ()>) -> usize { use redb::TableHandle; ["talk", "about", "pins", "carried"].iter().position(|n| *n == t.name()).unwrap_or(0) }
+fn wiped(c: &Conv) -> String { format!("wiped {}", data_encoding::HEXLOWER.encode(c)) }
 fn newest(c: &Conv) -> String { format!("newest {}", data_encoding::HEXLOWER.encode(c)) }
 
 #[cfg(test)]
@@ -305,4 +477,46 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// What the attachments take up on this computer.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Usage { /// Shared by me. These stay, because friends get them from here.
+    pub mine: u64, /// From others, which can be fetched again.
+    pub theirs: u64, pub per: std::collections::BTreeMap<Conv, u64>, /// Removed just now.
+    pub gone: Vec<[u8; 32]> }
+
+impl Store {
+    /// Remove what was not looked at for longest until everything fits: `all` for everything from others, and `per` for
+    /// single conversations. What I shared myself stays, as do the pictures in `keep`, such as those of people.
+    pub fn make_room(&self, me: &Key, keep: &std::collections::HashSet<[u8; 32]>, all: u64, per: &std::collections::HashMap<Conv, u64>) -> Usage {
+        let mut out = Usage::default();
+        let mut list = vec![];
+        let day = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        for f in std::fs::read_dir(self.dir.join("files")).into_iter().flatten().flatten() {
+            let (Ok(m), name) = (f.metadata(), f.file_name().to_string_lossy().into_owned()) else { continue };
+            if !m.is_file() { continue }
+            let used = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let Some(h) = data_encoding::HEXLOWER.decode(name.as_bytes()).ok().and_then(|h| <[u8; 32]>::try_from(h).ok()) else {
+                // Left over from something that broke off.
+                if name.contains(".part") && used < day { let _ = std::fs::remove_file(f.path()); }
+                continue;
+            };
+            let who = self.carriers(&h);
+            if who.iter().any(|w| w.1.by == *me) { out.mine += m.len(); continue }
+            if keep.contains(&h) || who.iter().any(|w| self.entry(&w.0, w.1).is_some_and(|e| matches!(e.what(), Some(What::Put(_))))) { continue }
+            let Some(w) = who.first() else { if used < day { let _ = std::fs::remove_file(f.path()); out.gone.push(h) } continue };
+            out.theirs += m.len();
+            *out.per.entry(w.0).or_default() += m.len();
+            list.push((used, h, w.0, m.len(), f.path()));
+        }
+        list.sort();
+        for (_, h, c, len, path) in list {
+            let full = out.theirs > all || per.get(&c).is_some_and(|m| out.per[&c] > *m);
+            if full && std::fs::remove_file(path).is_ok() { out.theirs -= len; *out.per.entry(c).or_default() -= len; out.gone.push(h) }
+        }
+        out
+    }
+    /// It was just looked at, so it goes last.
+    pub fn used(&self, h: &[u8; 32]) { if let Ok(f) = std::fs::File::options().append(true).open(self.file(h)) { let _ = f.set_modified(std::time::SystemTime::now()); } }
 }

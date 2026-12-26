@@ -1,0 +1,17 @@
+PORCHLIGHT
+
+1. Unpack this folder somewhere you want to keep it, then start Porchlight.exe.
+
+2. Windows may say "Windows protected your PC". That is because the app is not signed by a company yet. If the file came
+   to you straight from a friend you trust, choose "More info" and then "Run anyway". If it came from anywhere else, don't.
+
+3. Pick a name. Then open Settings, Account, and show your friend code. Send it to your friend, or add theirs under Friends.
+   Whoever has the code can ask to be your friend, so don't post it in public.
+
+Good to know
+- There is no server. Your messages are on your own computer and on those of the people you talk to.
+- You both have to be online at the same moment for messages to get across. They wait until then, and arrive in order.
+- Pictures and files stay with whoever shared them. How much of them your computer keeps is under Settings, Storage.
+- Everyone needs the same version.
+- Your data is in %LOCALAPPDATA%\Porchlight. Deleting that folder removes everything, also who you are. Settings, Account
+  has a recovery text for moving to another computer.

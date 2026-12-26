@@ -1,0 +1,299 @@
+//! Runs with every build: the real window code on real data, without a window. Each of these was once broken or slow.
+//! Lines that start with "proof" say how fast and how large things are, for comparing versions.
+use crate::app::*;
+use crate::data::{Att, ChanKind, Channel, Group, Msg, hex, starter};
+use crate::live::To;
+use crate::pages::MOST;
+use eframe::egui::{self, *};
+use eframe::egui::Event;
+use porchlight_core::{Bond, Core, Entry, FileKind, Friend, Key, Opts, Part, SecretKey, What, now, talk};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+struct Rig { a: App, ctx: Context, t: f64, dir: PathBuf, friend: Key, #[allow(dead_code)] key: SecretKey, /// How long until the window would draw again by itself.
+    rest: Duration, tex: std::collections::HashMap<TextureId, usize> }
+
+fn dir(n: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("porchlight-check-{n}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); d }
+fn opts(d: &std::path::Path) -> Opts { Opts { folder: Some(d.join("book")) } }
+fn say(s: String, parts: Vec<Part>) -> What { What::Say { text: s, reply: None, quotes: vec![], parts } }
+
+impl Rig {
+    /// Someone with one friend, who has written all of this.
+    fn new(n: &str, said: impl Iterator<Item = What>) -> Self {
+        let (d, key) = (dir(n), SecretKey::generate());
+        let friend = *key.public().as_bytes();
+        std::fs::create_dir_all(d.join("book")).unwrap();
+        {
+            let c = Core::open(&d, None, opts(&d), |_| {}).unwrap();
+            let conv = talk(c.me(), friend);
+            c.store.put_friend(&Friend { key: friend, bond: Bond::Friends, name: "Friend".into(), profile: vec![], place: vec![] }).unwrap();
+            let at = now() - 86_400_000 * 40;
+            let list: Vec<Entry> = said.enumerate().map(|(i, w)| Entry::new(&key, conv, i as u64 + 1, at + i as i64 * 1000, at + i as i64 * 1000, &w)).collect();
+            for l in list.chunks(2000) { c.store.take(&conv, &[c.me(), friend], l.to_vec()).unwrap(); }
+        }
+        Self::open(d, key)
+    }
+    fn open(dir: PathBuf, key: SecretKey) -> Self {
+        // The one before may need a moment to let go of its folder.
+        for _ in 0..200 { if !porchlight_core::busy(&dir) { break } std::thread::sleep(Duration::from_millis(50)) }
+        let ctx = Context::default();
+        let mut a = App::bare(&ctx);
+        a.shots = None;
+        a.move_into(&ctx, "Me", None, dir.clone(), opts(&dir)).unwrap();
+        a.prefs.sounds = false;
+        let mut r = Self { a, ctx, t: 1.0, dir, friend: *key.public().as_bytes(), key, rest: Duration::ZERO, tex: Default::default() };
+        r.a.go(View::Dm(0));
+        r.settle();
+        r
+    }
+    fn frame(&mut self, events: Vec<Event>) {
+        self.t += 1.0 / 60.0;
+        let mut i = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 860.0))), time: Some(self.t), focused: true, max_texture_side: Some(8192), events, ..Default::default() };
+        if let Some(v) = i.viewports.get_mut(&ViewportId::ROOT) { v.focused = Some(true); v.inner_rect = i.screen_rect }
+        let a = &mut self.a;
+        let o = self.ctx.run_ui(i, |ui| a.frame(ui));
+        self.rest = o.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        // What the graphics card would hold. Mipmaps are left out.
+        for (id, d) in o.textures_delta.set.iter().flat_map(|(id, l)| l.iter().map(move |d| (id, d))) { if d.pos.is_none() { self.tex.insert(*id, d.image.width() * d.image.height() * 4); } }
+        for id in &o.textures_delta.free { self.tex.remove(id); }
+        let _ = self.ctx.tessellate(o.shapes, o.pixels_per_point);
+    }
+    fn settle(&mut self) { for _ in 0..30 { self.frame(vec![]) } }
+    fn wait(&mut self, what: &str, f: impl Fn(&App) -> bool) { let t = Instant::now(); while !f(&self.a) { assert!(t.elapsed().as_secs() < 30, "waited too long for {what}"); self.frame(vec![]); std::thread::sleep(Duration::from_millis(5)) } }
+    /// Each step of the mouse wheel over the chat, with time for the glide that follows.
+    fn wheel(&mut self, up: f32) { self.frame(vec![Event::PointerMoved(pos2(700.0, 400.0)), Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, up), modifiers: Modifiers::NONE, phase: TouchPhase::Move, source: MouseWheelSource::Unknown }]); for _ in 0..8 { self.frame(vec![]) } }
+    fn msgs(&self) -> &Vec<Msg> { self.a.msgs(View::Dm(0)) }
+    fn drawn(&self) -> usize { self.a.rows.values().map(|r| r.drawn).max().unwrap_or(0) }
+    /// The first message in view, by the number written in it.
+    fn top(&self) -> usize { let id = self.a.rows.values().find_map(|r| r.first()).unwrap(); number(self.msgs().iter().find(|m| m.id == id).unwrap()) }
+}
+impl Drop for Rig { fn drop(&mut self) { self.a.live = None; let _ = std::fs::remove_dir_all(&self.dir); } }
+fn number(m: &Msg) -> usize { m.text.split(' ').nth(1).unwrap().parse().unwrap() }
+fn many(n: usize) -> impl Iterator<Item = What> { (0..n).map(|k| say(format!("Message {k} of a chat that goes on for a long time"), vec![])) }
+fn middle(mut v: Vec<Duration>) -> f64 { v.sort(); v[v.len() / 2].as_secs_f64() * 1000.0 }
+
+/// P1, P2 and P4: neither drawing, nor memory, nor saving may grow with how much was ever said.
+#[test]
+fn a_long_chat_costs_no_more_than_a_short_one() {
+    let mut out = vec![];
+    for n in [200, 20_000] {
+        let mut r = Rig::new(&format!("long{n}"), many(n));
+        assert_eq!(number(r.msgs().last().unwrap()), n - 1);
+        let mut v = vec![];
+        for k in 0..60 { let t = Instant::now(); r.frame(vec![Event::PointerMoved(pos2(600.0 + k as f32, 400.0))]); v.push(t.elapsed()) }
+        let kept = r.a.as_kept().unwrap().len();
+        println!("proof: {n} messages: {:.1} ms a frame, {} loaded, {} drawn, {} KB to save", middle(v.clone()), r.msgs().len(), r.drawn(), kept / 1024);
+        assert!(r.msgs().len() <= 100 && r.drawn() < 60, "{} loaded, {} drawn", r.msgs().len(), r.drawn());
+        assert!(kept < 100_000, "{kept} bytes to save");
+        out.push(middle(v));
+    }
+    assert!(out[1] < out[0] * 3.0 + 5.0, "a long chat draws in {:.1} ms, a short one in {:.1} ms", out[1], out[0]);
+}
+
+/// Loading more must not move what someone is reading, or skip anything.
+#[test]
+fn scrolling_far_up_and_down_keeps_its_place() {
+    let mut r = Rig::new("scroll", many(3000));
+    let (mut was, mut most) = (r.top(), 0);
+    for _ in 0..400 {
+        r.wheel(240.0);
+        let t = r.top();
+        assert!(t <= was && was - t < 30, "from {was} to {t}");
+        assert!(r.msgs().windows(2).all(|w| number(&w[1]) == number(&w[0]) + 1));
+        most = most.max(r.msgs().len());
+        was = t;
+        if t == 0 { break }
+    }
+    assert_eq!(was, 0, "never got to the beginning");
+    assert!(most <= MOST, "{most} loaded at once");
+    for _ in 0..400 { r.wheel(-240.0); let t = r.top(); assert!(t >= was && t - was < 30, "from {was} to {t}"); was = t; if number(r.msgs().last().unwrap()) == 2999 && r.a.win(View::Dm(0)).unwrap().low { break } }
+    assert!(r.a.win(View::Dm(0)).unwrap().low, "never got back to the end");
+}
+
+/// Searching looks at everything, going there loads only that part, and the end is one step away.
+#[test]
+fn finding_an_old_message_goes_right_to_it() {
+    let mut r = Rig::new("find", many(5000));
+    let ctx = r.ctx.clone();
+    let t = Instant::now();
+    r.a.look_for(&ctx, "message 1234", 0);
+    r.wait("the search", |a| a.search.done);
+    let hits = r.a.look_for(&ctx, "message 1234", 0).0;
+    println!("proof: searching 5000 messages takes {} ms, and the window goes on meanwhile", t.elapsed().as_millis());
+    assert_eq!(hits.len(), 1);
+    r.a.jump(&ctx, View::Dm(0), hits[0].id, None);
+    r.settle();
+    let t = r.top();
+    assert!((1200..=1234).contains(&t), "{t} is at the top");
+    r.a.to_end(View::Dm(0));
+    r.settle();
+    assert_eq!(number(r.msgs().last().unwrap()), 4999);
+    assert!(r.a.win(View::Dm(0)).unwrap().low);
+}
+
+/// P3: with nothing going on, the window may only draw now and then, whatever people have picked for their looks.
+#[test]
+fn a_quiet_window_rests() {
+    let mut r = Rig::new("quiet", many(50));
+    for u in &mut r.a.d.users { u.look.animated = true; u.look.frame = 1; u.look.effect = 3 }
+    r.a.side = Side::None;
+    r.t += 5.0;
+    r.settle();
+    println!("proof: a quiet window draws again after {:?}", r.rest);
+    assert!(r.rest >= Duration::from_millis(500), "{:?}", r.rest);
+}
+
+/// P6: a long GIF used to take 460 MB.
+#[test]
+fn a_long_gif_stays_small_and_plays_to_its_end() {
+    let d = dir("gif");
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("long.gif");
+    {
+        let mut e = image::codecs::gif::GifEncoder::new_with_speed(std::fs::File::create(&f).unwrap(), 30);
+        for k in 0..400u32 { e.encode_frame(image::Frame::from_parts(image::RgbaImage::from_fn(480, 360, |x, y| image::Rgba([(x + k) as u8, y as u8, 90, 255])), 0, 0, image::Delay::from_numer_denom_ms(40, 1))).unwrap(); }
+    }
+    let p = crate::media::try_open("long.gif", crate::media::Src::Path(f)).unwrap();
+    println!("proof: a GIF of 400 pictures takes {} MB, with {} of them", p.weight() >> 20, p.frames.len());
+    assert!(p.frames.len() >= 100 && p.weight() < 48 << 20, "{} MB", p.weight() >> 20);
+    let long: u32 = p.frames.iter().map(|f| f.1).sum();
+    assert!((15_900..=16_100).contains(&long), "{long} ms");
+    // Any moment has a picture, and time never runs backwards.
+    let mut last = 0;
+    for t in 0..long as u64 { let (n, left) = crate::art::frame_at(&p.frames, t); assert!(n >= last && left > 0); last = n }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// P6: pictures are opened when they are looked at, at the size a chat needs, and let go again.
+#[test]
+fn pictures_out_of_sight_are_let_go() {
+    let mut r = Rig::new("pics", many(1));
+    let store = r.a.live.as_ref().unwrap().core.store.clone();
+    let conv = talk(r.a.live.as_ref().unwrap().core.me(), r.friend);
+    let list: Vec<Entry> = (0..60u8).map(|k| {
+        let mut b = std::io::Cursor::new(vec![]);
+        image::RgbImage::from_fn(2400, 1600, |x, y| image::Rgb([k * 4, (x / 10) as u8, (y / 7) as u8])).write_to(&mut b, image::ImageFormat::Jpeg).unwrap();
+        let b = b.into_inner();
+        let hash = store.keep_file(&b).unwrap();
+        Entry::new(&r.key, conv, k as u64 + 2, now() + k as i64, now(), &say(format!("Message {k}"), vec![Part::File { name: format!("{k}.jpg"), len: b.len() as u64, hash, kind: FileKind::Picture }]))
+    }).collect();
+    store.take(&conv, &[r.friend], list).unwrap();
+    r.a.lay_out(&To(r.friend, 0));
+    r.a.to_end(View::Dm(0));
+    let mut most = (0, 0);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..500 {
+        r.wheel(200.0);
+        r.wait("pictures", |a| !a.live.as_ref().unwrap().shelf.opening());
+        r.frame(vec![]);
+        let s = &r.a.live.as_ref().unwrap().shelf;
+        for (h, a) in &s.open { if matches!(a, Att::Photo(_)) { seen.insert(*h); } }
+        most = (most.0.max(s.open.values().map(|a| if let Att::Photo(p) = a { p.weight() } else { 0 }).sum::<usize>()), most.1.max(r.tex.values().sum::<usize>()));
+        if seen.len() == 60 { break }
+    }
+    println!("proof: scrolling past 60 photos takes at most {} MB of memory and {} MB on the graphics card", most.0 >> 20, most.1 >> 20);
+    assert_eq!(seen.len(), 60, "not every picture was opened");
+    assert!(most.0 < 160 << 20 && most.1 < 160 << 20, "{} and {} MB", most.0 >> 20, most.1 >> 20);
+}
+
+/// A picture that is gone from this computer says so, keeps its message, and does not ask again and again.
+#[test]
+fn a_picture_that_is_elsewhere_leaves_its_place() {
+    let part = |k: FileKind| Part::File { name: "x.png".into(), len: 5000, hash: [7; 32], kind: k };
+    let mut r = Rig::new("away", [say("Message 0".into(), vec![part(FileKind::Picture)]), say("Message 1".into(), vec![part(FileKind::Voice(3.0, vec![90; 42]))])].into_iter());
+    r.settle();
+    assert!(matches!(r.a.live.as_ref().unwrap().shelf.hunt.get(&[7; 32]), Some(crate::pages::Hunt::Off(_))));
+    assert_eq!(r.msgs().iter().map(|m| m.att.len()).sum::<usize>(), 2);
+}
+
+/// Clearing a chat holds after a restart, and new messages show up as always.
+#[test]
+fn a_cleared_chat_is_empty_after_a_restart() {
+    let mut r = Rig::new("clear", many(300));
+    let ctx = r.ctx.clone();
+    r.a.clear_chat(&ctx, 0, false);
+    r.settle();
+    assert!(r.msgs().is_empty());
+    let (d, key) = (r.dir.clone(), r.key.clone());
+    r.a.live = None;
+    r.dir = PathBuf::from("/nowhere/at/all");
+    drop(r);
+    let mut r = Rig::open(d, key);
+    assert!(r.msgs().is_empty());
+    let ctx = r.ctx.clone();
+    r.a.post_live(&ctx, To(r.friend, 0), "Message 5".into(), vec![], None, vec![]);
+    assert_eq!(r.msgs().len(), 1);
+}
+
+/// Links: only web pages, always with the address a browser would really go to.
+#[test]
+fn links_show_where_they_really_go() {
+    use crate::kit::link_of;
+    let to = |s: &str| link_of(s);
+    assert_eq!(to("https://example.com/a?b=c#d").as_deref(), Some("https://example.com/a?b=c#d"));
+    assert_eq!(to("HTTPS://Example.COM").as_deref(), Some("https://example.com/"));
+    assert_eq!(to("www.example.com").as_deref(), Some("https://www.example.com/"));
+    // Dressed up as someone else.
+    assert_eq!(url::Url::parse(&to("https://google.com@evil.example/x").unwrap()).unwrap().host_str(), Some("evil.example"));
+    assert_eq!(url::Url::parse(&to("https://google.com\\@evil.example").unwrap()).unwrap().host_str(), Some("google.com"));
+    assert!(to("https://\u{0430}pple.com").unwrap().contains("xn--"));
+    assert!(!to("https://example.com/\u{202E}gpj.exe").unwrap().contains('\u{202E}'));
+    // Not web pages, or not addresses at all. None of them may do anything, or end the app.
+    for s in ["javascript:alert(1)", "file:///C:/Windows/system32/calc.exe", "ms-settings:", "\\\\server\\share", "http", "https", "http:", "https://", "httpster", "http:/x", "www.", "https://nodots", "ü", "你好", "", "h\u{202E}ttps://x.y"] { assert_eq!(to(s), None, "{s}"); }
+}
+
+/// The question comes for every single click, and one no ends it.
+#[test]
+fn a_link_never_opens_by_itself() {
+    let mut r = Rig::new("link", std::iter::once(say("https://example.com/some/page".into(), vec![])));
+    for _ in 0..2 {
+        // Look for the link with the pointer and click it.
+        let mut hit = false;
+        'find: for y in (120..800).step_by(6) { for x in [420.0, 440.0] {
+            let p = pos2(x, y as f32);
+            for down in [true, false] { r.frame(vec![Event::PointerMoved(p), Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE }]); }
+            r.frame(vec![]);
+            if r.a.leaving.is_some() { hit = true; break 'find }
+            r.frame(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            r.a.modal = Modal_::None; r.a.profile = None;
+        } }
+        assert!(hit, "clicking the link did nothing");
+        assert_eq!(r.a.leaving.as_deref(), Some("https://example.com/some/page"));
+        r.a.leaving = None;
+        r.t += 2.0;
+        r.settle();
+    }
+}
+
+/// Messages in a server are kept once, by the core, and are all there after a restart.
+#[test]
+fn a_server_keeps_its_messages_without_saving_them_twice() {
+    let mut r = Rig::new("server", many(1));
+    let mut c = starter("The Shed", crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[], &mut r.a.d.next);
+    if c.groups.is_empty() { c.groups.push(Group { id: 71, name: "Talk".into(), open: true, chans: vec![] }) }
+    if !c.groups[0].chans.iter().any(|x| x.kind == ChanKind::Text) { c.groups[0].chans.insert(0, Channel { id: 72, name: "hall".into(), icon: crate::icons::HASH, kind: ChanKind::Text, topic: String::new(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] }) }
+    let ch = c.groups[0].chans.iter().find(|x| x.kind == ChanKind::Text).unwrap().id;
+    r.a.d.comms.push(c);
+    r.wait("the server to be shared", |a| a.d.comms.last().unwrap().space.is_some());
+    let v = View::Chan(r.a.d.comms.len() - 1, ch);
+    r.a.go(v);
+    r.settle();
+    let to = r.a.to(v).unwrap();
+    let ctx = r.ctx.clone();
+    for k in 0..150 { r.a.post_live(&ctx, to, format!("Message {k} in here"), vec![], None, vec![]) }
+    r.settle();
+    assert_eq!(number(r.a.msgs(v).last().unwrap()), 149);
+    assert!(!String::from_utf8(r.a.as_kept().unwrap()).unwrap().contains("in here"));
+    r.a.save_now();
+    let (d, key) = (r.dir.clone(), r.key.clone());
+    r.a.live = None;
+    r.dir = PathBuf::from("/nowhere/at/all");
+    drop(r);
+    let mut r = Rig::open(d, key);
+    r.a.go(v);
+    r.settle();
+    assert_eq!(number(r.a.msgs(v).last().unwrap()), 149);
+    assert_eq!(r.a.msgs(v).len(), 100);
+    for _ in 0..60 { r.wheel(300.0) }
+    assert_eq!(number(r.a.msgs(v).first().unwrap()), 0);
+}

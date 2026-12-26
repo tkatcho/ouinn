@@ -146,7 +146,7 @@ impl App {
         static CLIP: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let img = match m { Med::Pic(x) => x.img.clone(), Med::Scene(k) => Arc::new(art::scene_image(k)), _ => return };
+            let img = match m { Med::Pic(x) => media::open_large(&x).map_or_else(|| x.img.clone(), |l| l.img.clone()), Med::Scene(k) => Arc::new(art::scene_image(k)), _ => return };
             let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
             let mut c = CLIP.lock().unwrap_or_else(|e| e.into_inner());
             if c.is_none() { *c = arboard::Clipboard::new().ok() }

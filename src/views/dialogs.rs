@@ -201,6 +201,7 @@ impl App {
     pub fn act(&mut self, ctx: &Context, a: Act) {
         match a {
             Act::DeleteMsg(v, id) => self.remove_msg(ctx, v, id),
+            Act::ClearChat(k) => self.clear_chat(ctx, k, false),
             Act::Kick(c, u) | Act::Ban(c, u) if self.space_of(c).is_some() => { let n = self.user(u).name.clone(); let ban = matches!(a, Act::Ban(..)); self.expel(ctx, c, u, ban); self.say(ctx, format!("{n} was {}", if ban { "banned" } else { "removed" })) }
             Act::Own(c, u) if self.space_of(c).is_some() => { let n = self.user(u).name.clone(); self.hand_to(ctx, c, u); self.say(ctx, format!("{n} is the owner now")) }
             Act::Kick(c, u) | Act::Ban(c, u) => {
@@ -241,6 +242,22 @@ impl App {
             Modal_::Switcher => self.switcher(ctx),
             Modal_::Find => self.find_modal(ctx),
             Modal_::Create => self.create(ctx),
+            Modal_::Confirm(_, _, Act::ClearChat(k)) => {
+                let k = *k;
+                let name = self.dm_title(k);
+                modal(ctx, "clear_chat", 440.0, &format!("Clear your chat with {name}?"), "Every message and file in it goes from this computer, and does not come back when you are both online. Messages that have not reached them yet are still delivered.", |ui| {
+                    ui.add_space(6.0);
+                    let mut both = *self.i("clear_both") == 1;
+                    if self.real() { ui.horizontal(|ui| { toggle(ui, &mut both, "Take back what I wrote"); ui.vertical(|ui| { label(ui, "Take back what I wrote, too", 14.5, W::S, p.text); label(ui, &format!("Your messages also go from {name}'s computer. Theirs stay there."), 13.0, W::R, p.sub) }) }); }
+                    *self.i("clear_both") = both as usize;
+                    ui.add_space(12.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let go = btn(ui, Kind::Danger, None, "Clear").clicked();
+                        if go { self.clear_chat(ctx, k, both) }
+                        go | btn(ui, Kind::Ghost, None, "Cancel").clicked()
+                    }).inner
+                })
+            }
             Modal_::Confirm(title, body, a) => {
                 let (danger, word) = match a { Act::SignOut => (false, "Sign out"), Act::Ban(..) => (true, "Ban"), Act::Kick(..) => (true, "Remove"), Act::Own(..) => (true, "Hand it over"), _ => (true, "Delete") };
                 modal(ctx, "confirm", 400.0, title, body, |ui| {
@@ -373,7 +390,8 @@ impl App {
                             if resp.dragged() { pan -= resp.drag_delta() / r.size() / zoom }
                             let lim = 0.5 - 0.5 / zoom;
                             pan = pan.clamp(Vec2::splat(-lim), Vec2::splat(lim));
-                            art::paint_pic(ui.painter(), r, x, 10, zoom, pan);
+                            let x = self.large(ui.ctx(), x);
+                            art::paint_pic(ui.painter(), r, &x, 10, zoom, pan);
                             if zoom > 1.0 && resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Grab) }
                         }
                         Med::Loop(k) => art::paint_loop(ui.painter(), r, *k),
@@ -515,6 +533,38 @@ impl App {
         if close && self.modal == m { self.modal = Modal_::None; self.ev = None }
     }
 
+    /// Someone clicked a link. It opens only after they have seen the address it really leads to, every time.
+    pub fn leave_question(&mut self, ctx: &Context) {
+        if let Some(to) = ctx.data_mut(|d| d.remove_temp::<String>(Id::unique("leaving"))) { self.leaving = Some(to) }
+        let Some(to) = self.leaving.clone() else { return };
+        let p = pal();
+        let Ok(u) = url::Url::parse(&to) else { self.leaving = None; return };
+        let host = u.host_str().unwrap_or("").to_owned();
+        let close = modal(ctx, "leaving", 500.0, "Open this link?", "It opens in your browser. This is where it really goes:", |ui| {
+            ui.add_space(4.0);
+            Frame::new().fill(if p.dark { p.rail } else { p.active }).corner_radius(11).inner_margin(Margin::same(14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(t(&host, 19.0, W::B, p.text)).wrap());
+                ui.add_space(4.0);
+                ScrollArea::vertical().max_height(150.0).show(ui, |ui| { ui.add(Label::new(t(&to, 13.5, W::R, p.sub)).wrap_mode(TextWrapMode::Wrap).selectable(true)); });
+            });
+            let mut warn = vec![];
+            if host.split('.').any(|x| x.starts_with("xn--")) { warn.push("The name uses letters from another alphabet, which can be made to look like a site you know.") }
+            if !u.username().is_empty() || u.password().is_some() { warn.push("What stands before the @ is not where it goes. Only the name shown large above is.") }
+            if u.scheme() == "http" { warn.push("The connection is not encrypted, so others on the way can read along.") }
+            for w in warn { ui.add_space(8.0); ui.horizontal(|ui| { ui.label(ic(i::WARNING, 17.0, p.rose)); ui.add(Label::new(t(w, 13.5, W::M, p.text)).wrap()) }); }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let go = btn(ui, Kind::Primary, None, "Open").clicked();
+                if go && open::that_detached(&to).is_err() { self.say(ctx, "No browser could open that") }
+                let copy = btn(ui, Kind::Soft, None, "Copy address").clicked();
+                if copy { ctx.copy_text(to.clone()); self.say(ctx, "Copied") }
+                go | copy | btn(ui, Kind::Ghost, None, "Cancel").clicked()
+            }).inner
+        });
+        if close { self.leaving = None }
+    }
+
     fn switcher(&mut self, ctx: &Context) -> bool {
         let p = pal();
         let mut done = false;
@@ -530,12 +580,14 @@ impl App {
             if n > 0 { if d { sel = (sel + 1) % n } if u { sel = (sel + n - 1) % n } sel = sel.min(n - 1) }
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 2.0;
+            let mut found_at = None;
             let mut go = if e { hits.get(sel).map(|h| h.0) } else { None };
             for (k, (v, a, b)) in hits.iter().take(8).enumerate() { if self.place_row(ui, *v, a, b, k == sel).clicked() { go = Some(*v) } }
             if q.len() > 1 {
                 let ql = q.to_lowercase();
                 let mut found = vec![];
-                for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| self.sees(c, x.id)) { for m in ch.msgs.iter().filter(|m| m.text.to_lowercase().contains(&ql)) { found.push((View::Chan(c, ch.id), m.id, self.user(m.by).seed, m.text.replace('*', ""), ch.name.clone())) } } }
+                if self.real() { for h in self.look_for(ctx, &q, 2).0 { if h.thread.is_none() && let View::Chan(c, ch) = h.v && let Some(n) = self.d.comms[c].chan(ch).map(|x| x.name.clone()) { found.push((h.v, h.id, self.user(h.by).seed, h.text.replace('*', ""), n)) } } }
+                else { for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| self.sees(c, x.id)) { for m in ch.msgs.iter().filter(|m| m.text.to_lowercase().contains(&ql)) { found.push((View::Chan(c, ch.id), m.id, self.user(m.by).seed, m.text.replace('*', ""), ch.name.clone())) } } } }
                 if !found.is_empty() { ui.horizontal(|ui| { ui.set_height(28.0); ui.add_space(8.0); label(ui, "Messages", 13.0, W::S, p.sub) }); }
                 for (v, id, seed, text, ch) in found.into_iter().take(4) {
                     let (r, resp) = row(ui, 42.0, false, &text);
@@ -543,13 +595,13 @@ impl App {
                     text_l(ui.painter(), r.left_center() + vec2(48.0, 0.0), &text, font(14.0, W::R), p.text, r.width() - 200.0);
                     let g = line(ui.painter(), &format!("#{ch}"), font(13.0, W::R), p.sub, 130.0);
                     ui.painter().galley(pos2(r.right() - 14.0 - g.size().x, r.center().y - g.size().y * 0.5), g, p.sub);
-                    if resp.clicked() { go = Some(v); self.flash = Some((id, ui.input(|i| i.time) + 0.03)) }
+                    if resp.clicked() { found_at = Some((v, id)) }
                 }
             }
             if n == 0 { empty(ui, i::MAGNIFYING_GLASS, "Nothing by that name", "Try part of a channel, a person or a community.") }
             *self.i("sw") = sel;
             *self.s("switch") = q;
-            if let Some(v) = go { self.go(v); done = true }
+            if let Some((v, id)) = found_at { self.jump(ctx, v, id, None); done = true } else if let Some(v) = go { self.go(v); done = true }
         });
         done || r
     }
