@@ -1,0 +1,49 @@
+[package]
+name = "deep_filter"
+version = "0.5.7-pre"
+authors = ["Hendrik Schröter"]
+edition = "2021"
+description = "Noise suppression using deep filtering. Trimmed copy of libDF: only what runs the model."
+repository = "https://github.com/Rikorose/DeepFilterNet"
+license = "MIT/Apache-2.0"
+
+[lib]
+name = "df"
+
+[features]
+default = ["tract", "default-model"]
+tract = []
+default-model = []
+transforms = []
+dataset = []
+capi = []
+logging = []
+wasm = []
+wav-utils = []
+timings = []
+default-model-ll = []
+
+[dependencies]
+rustfft = "^6.1.0"
+realfft = "^3.1.0"
+itertools = "0.12"
+num-complex = "^0.4"
+log = "0.4"
+anyhow = "1.0"
+ndarray = "0.15"
+rust-ini = "^0.21"
+# Exactly what its makers use, siblings included: 0.21.10 runs the same model without errors and leaves nearly all of the noise in.
+tract-core = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
+flate2 = "1.0.24"
+tar = { version = "0.4.38", default-features = false }
+# Not used directly. Named here so they cannot drift apart from the ones above.
+tract-data = "=0.21.4"
+tract-hir = "=0.21.4"
+tract-linalg = "=0.21.4"
+tract-nnef = "=0.21.4"
+tract-onnx-opl = "=0.21.4"
+tract-pulse-opl = "=0.21.4"
+# Writes the machine code of the ones above while building. With 0.26.8 the results are wrong.
+liquid = "0.26.11"

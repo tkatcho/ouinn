@@ -390,26 +390,7 @@ impl App {
                     } else { false }).inner
                 })
             }
-            Modal_::ShareScreen => modal(ctx, "share", 640.0, "Share your screen", "", |ui| {
-                let mut tab = *self.i("sh");
-                seg(ui, "sh", &mut tab, &["Games", "Windows", "Displays"]);
-                *self.i("sh") = tab;
-                ui.add_space(8.0);
-                let opts: &[(&str, u8)] = match tab { 0 => &[("Saltmarsh Keep", 7)], 1 => &[("Poster draft", 5), ("Photo library", 4), ("Street plan", 8), ("Browser", 2)], _ => &[("Display 1", 0), ("Display 2", 9)] };
-                let mut pick = None;
-                for l in opts.chunks(2) { ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 14.0; for (n, s) in l {
-                    let (r, resp) = ui.allocate_exact_size(vec2(313.0, 206.0), Sense::click());
-                    let resp = named(resp, Role::Button, n).on_hover_cursor(CursorIcon::PointingHand);
-                    let b = Rect::from_min_size(r.min, vec2(313.0, 176.0));
-                    art::paint_scene(ui.painter(), b, *s, 12);
-                    if resp.hovered() { ui.painter().rect_stroke(b, 12.0, Stroke::new(3.0, p.accent), StrokeKind::Outside); }
-                    text_l(ui.painter(), r.left_bottom() + vec2(4.0, -13.0), n, font(14.5, W::S), p.text, 280.0);
-                    if resp.clicked() { pick = Some(*s) }
-                } }); }
-                if tab == 0 { label(ui, "Games are captured directly, so there is less delay.", 14.0, W::R, p.sub); }
-                if let Some(s) = pick && let Some(c) = &mut self.call { c.sharing = Some(s); c.watching = Some(ME); c.strokes.clear() }
-                pick.is_some()
-            }),
+            Modal_::ShareScreen => self.share_modal(ctx),
             Modal_::NewCard(col) => {
                 let col = *col;
                 modal(ctx, "card", 420.0, "New card", "", |ui| {

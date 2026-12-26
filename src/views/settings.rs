@@ -170,27 +170,41 @@ impl App {
                 let on = self.audio.testing();
                 // It stopped by itself, because the microphone could not be opened.
                 if !on && self.before_test.is_some() { self.mic_test(false) }
-                opt(ui, "Try your microphone", if on && self.call.is_some() { "Testing. You are deafened in your call until you stop" } else { "Speak and listen to how you sound to others" }, |ui| {
+                let back = on && self.audio.replaying();
+                // Played to the end.
+                if back && self.audio.current().is_none() { self.mic_test(false) }
+                let note = match (on, back, self.prefs.monitor) { (true, true, _) => "This is how you sound to others", (true, _, true) => "Everything you say comes straight back. Wear headphones", (true, ..) => "Say something, then stop. It plays back by itself", (_, _, true) => "Hear yourself while you talk", _ => "Say something and hear how you sound to others" };
+                opt(ui, "Try your microphone", note, |ui| {
                     if btn_s(ui, if on { Kind::Primary } else { Kind::Soft }, None, if on { "Stop" } else { "Start" }).clicked() { self.mic_test(!on) }
                     let (r, _) = ui.allocate_exact_size(vec2(190.0, 18.0), Sense::hover());
-                    let (lv, talk) = if on { ui.ctx().request_repaint(); self.audio.mic() } else { (0.0, false) };
+                    if on { ui.ctx().request_repaint() }
+                    let (lv, talk) = if on && !back { self.audio.mic() } else { (0.0, false) };
                     for k in 0..27 { let f = k as f32 / 27.0; ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(k as f32 * 7.1, 0.0), vec2(4.6, 18.0)), 2.0, if f < lv { if f > 0.92 { p.rose } else if talk { p.leaf } else { p.faint } } else { p.active }); }
                 });
-                opt(ui, "Hear yourself while testing", "Wear headphones, or turn this off if it squeals", |ui| { toggle(ui, &mut self.prefs.monitor, "Hear yourself while testing"); });
+                if on && self.call.is_some() { label(ui, "You are deafened in your call until this is done.", 13.5, W::R, p.sub); }
+                if !on && let Some((clean, raw)) = self.audio.tried() {
+                    opt(ui, "Your last try", "Hear what cleaning it up changed", |ui| {
+                        let now = self.audio.current();
+                        for (k, name, v) in [(0, "After", &clean), (1, "Before", &raw)] {
+                            let id = crate::audio::TRIAL - 1 - k;
+                            let here = now == Some(id);
+                            if here { ui.ctx().request_repaint() }
+                            if btn_s(ui, if here { Kind::Primary } else { Kind::Soft }, Some(if here { i::STOP } else { i::PLAY }), name).clicked() { if here { self.audio.pause() } else { self.audio.play(id, v, 0.0, 1.0) } }
+                        }
+                    });
+                }
+                opt(ui, "Play it back", "Straight away needs headphones, or your speakers feed your microphone and it echoes", |ui| { let mut k = self.prefs.monitor as usize; if seg(ui, "mon", &mut k, &["When I stop talking", "Straight away"]) { self.mic_test(false); self.prefs.monitor = k == 1 } });
                 sub_head(ui, "Cleaner sound");
-                opt(ui, "Remove background noise", "Fans, keyboards and kettles", |ui| { toggle(ui, &mut self.prefs.noise, "Remove background noise"); });
+                opt(ui, "Remove background noise", ["Everything your microphone hears goes out", "Takes out steady noise, like a fan", "Only your voice gets through. Turn it down to play an instrument"][self.prefs.noise.min(2)], |ui| { seg(ui, "nz", &mut self.prefs.noise, &["Off", "Light", "Strong"]); });
                 opt(ui, "Remove echo", "Takes out what your speakers play. Turn off if you always wear headphones", |ui| { toggle(ui, &mut self.prefs.echo, "Remove echo"); });
                 opt(ui, "Keep my volume even", "Lifts a quiet voice and tames a loud one", |ui| { toggle(ui, &mut self.prefs.even, "Keep my volume even"); });
                 opt(ui, "Talk when", "Push to talk uses the key you set in Shortcuts", |ui| { let mut k = self.prefs.ptt as usize; seg(ui, "ptt", &mut k, &["I speak", "I hold a key"]); self.prefs.ptt = k == 1 });
                 sub_head(ui, "Camera");
-                let w = ui.available_width();
-                let (r, _) = ui.allocate_exact_size(vec2(w, 230.0), Sense::hover());
-                art::paint_scene(ui.painter(), r, self.user(ME).look.banner, 14);
-                ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(70));
-                art::paint_avatar(&ui.painter().with_clip_rect(r.intersect(ui.clip_rect())), pos2(r.center().x, r.bottom() - 62.0), 84.0, self.user(ME).seed, 0, true);
-                ui.add_space(8.0);
-                opt(ui, "Mirror my video", "Only you see it flipped", |ui| { toggle(ui, &mut self.prefs.mirror, "Mirror my video"); });
-                opt(ui, "Screen share quality", "Resolution and frames a second", |ui| { seg(ui, "ql", &mut self.prefs.quality, &["720p 30", "1080p 60", "1440p 60"]); });
+                self.camera_settings(ui);
+                sub_head(ui, "Sharing your screen");
+                opt(ui, "Sharpness", "Smaller windows are never blown up", |ui| { seg(ui, "ql", &mut self.prefs.quality, &super::share::TALLS); });
+                opt(ui, "Smoothness", "Pictures a second", |ui| { seg(ui, "qf", &mut self.prefs.fps, &super::share::RATES); });
+                opt(ui, "Show my mouse pointer", "To everyone watching", |ui| { toggle(ui, &mut self.prefs.pointer, "Show my mouse pointer"); });
             }
             4 => {
                 head(ui, "Notifications", "");

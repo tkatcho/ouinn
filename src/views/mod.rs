@@ -5,6 +5,7 @@ pub mod community;
 pub mod dialogs;
 pub mod home;
 pub mod settings;
+pub mod share;
 pub mod float;
 pub mod files;
 pub mod find;

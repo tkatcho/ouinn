@@ -1,8 +1,8 @@
 # Porchlight
 
 A desktop community chat interface in pure Rust, built with [egui](https://github.com/emilk/egui).
-It is the interface only: no server, no network and no real calls or streams. Voice messages do record
-from your microphone and play back, and stay in memory. Everything else runs on
+It is the interface only: no server, no network and no calls between people. The microphone, camera, screen
+sharing and voice messages are real, but stay on your computer. Everything else runs on
 in-memory demo data and resets when you close it.
 
 ## Run it
@@ -25,6 +25,9 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
 | `src/audio.rs` | Microphone and speakers: voice messages, call sounds, microphone test, choosing devices |
 | `src/clean.rs` | Echo removal, noise removal and an even level |
+| `src/capture.rs` | Real screens, windows and cameras, and the sound of a share |
+| `src/views/share.rs` | Choosing what to share, how sharp, with which sound, and the camera |
+| `vendor/deep_filter` | DeepFilterNet 3, the network that takes noise out of voices |
 | `src/views/roles.rs` | What roles allow, private channels, handing over ownership |
 | `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity until there is a network |
 | `src/views/find.rs` | Search panel |
@@ -40,5 +43,5 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 
 ## Credits
 
-Code: MIT. Fonts: SIL Open Font License. Icons: Phosphor (MIT). Emoji: Twemoji (CC-BY 4.0).
+Code: MIT. Noise network: DeepFilterNet (MIT or Apache 2.0). Echo removal: sonora, from WebRTC (BSD). Fonts: SIL Open Font License. Icons: Phosphor (MIT). Emoji: Twemoji (CC-BY 4.0).
 License texts are in `assets/licenses`. Avatars, banners and the logo are original and drawn by the code.

@@ -239,9 +239,10 @@ pub fn count_badge(p: &Painter, center: Pos2, n: u32, ring: Color32) {
 /// Widest a menu gets. Context menus would otherwise fill their default area.
 pub const MENU_W: f32 = 208.0;
 
-pub fn menu_item(ui: &mut Ui, icon: &str, text: &str, hint: &str, danger: bool) -> Response {
+pub fn menu_item(ui: &mut Ui, icon: &str, text: &str, hint: &str, danger: bool) -> Response { menu_item_w(ui, MENU_W, icon, text, hint, danger) }
+pub fn menu_item_w(ui: &mut Ui, widest: f32, icon: &str, text: &str, hint: &str, danger: bool) -> Response {
     let p = pal();
-    let w = ui.available_width().clamp(150.0, MENU_W);
+    let w = ui.available_width().clamp(150.0, widest);
     let (rect, r) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let r = named(r, Role::MenuItem, text).on_hover_cursor(CursorIcon::PointingHand);
     let col = if danger { p.rose } else if r.hovered() { p.text } else { p.sub };

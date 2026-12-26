@@ -96,7 +96,7 @@ pub struct Call {
 pub struct Prefs {
     pub theme: usize, pub custom_bg: [u8; 3], pub custom_accent: [u8; 3], pub zoom: f32, pub compact: bool, pub reduce_motion: bool, pub lite: bool, pub role_colors: usize, pub gap: f32,
     pub input: f32, pub output: f32, /// How loud clips and voice messages are.
-    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: bool, pub echo: bool, pub quality: usize, pub even: bool, pub monitor: bool, pub mic: String, pub speaker: String, pub mirror: bool,
+    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub monitor: bool, pub mic: String, pub speaker: String, pub mirror: bool,
     pub notify: usize, pub sounds: bool, pub flash: bool, pub quiet_on: bool, pub preview_text: bool,
     pub previews: bool, pub autoplay: bool, pub send_enter: usize, pub spell: bool,
     pub dm_who: usize, pub friend_who: usize, pub activity: bool, pub typing: bool, pub receipts: bool,
@@ -125,6 +125,7 @@ pub struct App {
     pub n: HashMap<&'static str, usize>,
     pub profile: Option<(usize, Pos2, ViewportId)>,
     pub call: Option<Call>,
+    pub eyes: crate::views::share::Eyes,
     pub volumes: HashMap<usize, f32>,
     pub prefs: Prefs,
     pub toast: Option<(String, f64)>,
@@ -234,8 +235,8 @@ impl App {
         let den = d.comms[1].groups[2].chans[0].id;
         let mut a = Self {
             page: Page::Welcome, tabs: vec![View::Chan(0, porch), View::Chan(1, den), View::Dm(0)], cur: 0, popped: vec![], back: vec![], fwd: vec![], last_chan: HashMap::new(), side: Side::Members, modal: Modal_::None,
-            drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, volumes: HashMap::new(),
-            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: true, echo: true, quality: 1, even: true, monitor: true, mic: String::new(), speaker: String::new(), mirror: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
+            drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, eyes: Default::default(), volumes: HashMap::new(),
+            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, monitor: false, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
@@ -495,7 +496,8 @@ impl App {
         self.paste_to = None;
         set_people(self.d.users.iter().map(|u| u.handle.clone()));
         if let Some(e) = self.audio.error() { if e.contains("speakers") { self.no_sound = true } else { self.rec = None } self.say(&ctx, e) }
-        self.audio.choose(crate::audio::Choice { mic: self.prefs.mic.clone(), speaker: self.prefs.speaker.clone(), wish: crate::clean::Wish { echo: self.prefs.echo, noise: self.prefs.noise, even: self.prefs.even }, mic_gain: self.prefs.input * 1.25, monitor: self.prefs.monitor });
+        self.audio.choose(crate::audio::Choice { mic: self.prefs.mic.clone(), speaker: self.prefs.speaker.clone(), wish: crate::clean::Wish { echo: self.prefs.echo, noise: [crate::clean::Noise::Off, crate::clean::Noise::Light, crate::clean::Noise::Strong][self.prefs.noise], even: self.prefs.even }, mic_gain: self.prefs.input * 1.25, monitor: self.prefs.monitor });
+        self.eyes(&ctx);
         self.selecting(&ctx);
         self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
@@ -538,7 +540,7 @@ impl App {
         self.take_input_files(&ctx);
         self.glide_mark(&ctx);
         if self.page != Page::Welcome { self.side_buttons(&ctx) }
-        if !std::mem::take(&mut self.clip_seen) && self.audio.current().is_some_and(|x| x >= crate::views::chat::CLIP) { self.audio.pause() }
+        if !std::mem::take(&mut self.clip_seen) && self.audio.current().is_some_and(|x| if x >= crate::audio::TRIAL - 2 { self.page != Page::Settings } else { x >= crate::views::chat::CLIP }) { self.audio.pause() }
         if self.picked.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) { self.picked = None }
         if let Some((_, n)) = &mut self.jump_to { if *n == 0 { self.jump_to = None } else { *n -= 1; ctx.request_repaint() } }
         // Never keep listening once the message box is out of sight. What was said so far is kept.
@@ -1134,9 +1136,8 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let c = self.call.as_mut().unwrap();
                     if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 30.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { c.cam = !c.cam }
-                    if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 30.0, "Share your screen", c.sharing.is_some(), None).clicked() { if c.sharing.is_some() { c.sharing = None; c.watching = None } else { self.modal = Modal_::ShareScreen } }
-
-                    if icon_btn_ex(ui, i::WAVEFORM, 30.0, "Background noise removal", self.prefs.noise, None).clicked() { self.prefs.noise = !self.prefs.noise }
+                    if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 30.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { self.share_button() }
+                    if icon_btn_ex(ui, i::WAVEFORM, 30.0, "Background noise removal", self.prefs.noise > 0, None).clicked() { self.prefs.noise = if self.prefs.noise > 0 { 0 } else { 2 } }
                 });
             });
             if leave { self.leave_call() }

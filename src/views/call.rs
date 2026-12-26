@@ -37,7 +37,7 @@ impl App {
         if self.call.as_ref().is_some_and(|c| c.at == v && c.sharing.is_some()) { out.push(ME) }
         out
     }
-    fn stream_scene(&self, who: usize) -> u8 {
+    pub fn stream_scene(&self, who: usize) -> u8 {
         match who { ME => self.call.as_ref().and_then(|c| c.sharing).unwrap_or(2), 10 => 7, _ => 3 }
     }
     pub fn mic_off(&self, u: usize) -> bool { self.hush.contains(&u) || self.deafs.contains(&u) || self.silenced.contains(&u) || (u == ME && self.call.as_ref().is_some_and(|c| c.muted)) }
@@ -111,10 +111,10 @@ impl App {
                 if k < who.len() { self.tile(ui, r, who[k], v, now, false) } else {
                     let owner = live[k - who.len()];
                     let resp = named(ui.interact(r, ui.scope_id().with(("watch", owner)), Sense::click()), Role::Button, "Watch screen").on_hover_cursor(CursorIcon::PointingHand);
-                    art::paint_scene(ui.painter(), r, self.stream_scene(owner), 14);
+                    self.paint_share(ui.painter(), r, owner, 14);
                     ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(if resp.hovered() { 90 } else { 130 }));
                     ui.painter().text(r.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, i::MONITOR_PLAY, ico_fill(32.0), p.accent);
-                    ui.painter().text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, format!("Watch {}'s screen", self.user(owner).name.split(' ').next().unwrap()), font(14.5, W::S), Color32::WHITE);
+                    ui.painter().text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, if owner == ME { "See what you share".to_owned() } else { format!("Watch {}'s screen", self.user(owner).name.split(' ').next().unwrap()) }, font(14.5, W::S), Color32::WHITE);
                     if resp.clicked() { self.call.as_mut().unwrap().watching = Some(owner) }
                 }
             }
@@ -151,7 +151,8 @@ impl App {
         let talk = self.talking(u, now, v);
         let (muted, cam, sharing) = (self.mic_off(u), if u == ME { self.call.as_ref().unwrap().cam } else { u == 13 || u == 3 && matches!(v, View::Chan(0, _)) }, self.sharers(v).contains(&u));
         let cr = 14.0;
-        if cam {
+        let real = cam && u == ME && (self.my_camera(ui.painter(), r, cr) || { self.camera_wait(ui.painter(), r); true });
+        if real {} else if cam {
             art::paint_scene(ui.painter(), r, us.look.banner, cr);
             ui.painter().rect_filled(r, cr, Color32::from_black_alpha(50));
         } else {
@@ -161,7 +162,7 @@ impl App {
         let c = if cam { pos2(r.center().x, r.bottom() - rad * 0.82 - if small { 6.0 } else { 14.0 }) } else { r.center() - vec2(0.0, if small { 8.0 } else { 4.0 }) };
         if talk && !cam { for k in 0..2 { let g = 1.12 + 0.10 * k as f32 + 0.05 * (now * 9.0).sin(); ui.painter().circle_filled(c, rad * g, alpha(p.leaf, 0.22)); } }
         let q = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-        avatar(&q, c, rad, &us, None);
+        if !real { avatar(&q, c, rad, &us, None) }
         if talk { ui.painter().rect_stroke(r, cr, Stroke::new(2.5, p.leaf), StrokeKind::Inside); } else if resp.hovered() { ui.painter().rect_stroke(r, cr, Stroke::new(1.0, p.faint), StrokeKind::Inside); }
         let fs = if small { 12.0 } else { 13.5 };
         let marks = [muted, self.deaf(u), self.quiet.contains(&u)].iter().filter(|x| **x).count() as f32 * (fs + 5.0);
@@ -179,13 +180,13 @@ impl App {
     /// A shared screen with ink, pings and floating reactions on top.
     fn share(&mut self, ui: &mut Ui, area: Rect, who: usize, v: View) {
         let p = pal();
-        let asp = 16.0 / 9.0;
+        let asp = if who == ME { self.my_shape().unwrap_or(16.0 / 9.0) } else { 16.0 / 9.0 };
         let w = area.width().min(area.height() * asp);
         let r = Rect::from_center_size(area.center(), vec2(w, w / asp));
         let now = art::now(ui.ctx());
         let scene = self.stream_scene(who);
-        art::paint_scene(ui.painter(), r, scene, 14);
-        if scene == 7 { game_hud(ui.painter(), r, now, self) }
+        self.paint_share(ui.painter(), r, who, 14);
+        if scene == 7 && who != ME { game_hud(ui.painter(), r, now, self) }
         let resp = ui.interact(r, ui.scope_id().with(("ink", who)), Sense::click_and_drag());
         let names: Vec<(usize, String, Color32)> = self.people(self.call.as_ref().unwrap().at).iter().chain(&[ME]).map(|u| (*u, self.user(*u).name.split(' ').next().unwrap().to_owned(), self.user(*u).look.c1)).collect();
         let c = self.call.as_mut().unwrap();
@@ -262,11 +263,13 @@ impl App {
 
         // top bar
         let first = names.iter().find(|n| n.0 == who).map(|n| n.1.clone()).unwrap_or_default();
-        let s = if who == ME { "You are sharing".to_owned() } else { format!("{first}'s screen") };
+        let mine = if who == ME { self.my_share() } else { None };
+        let s = if let Some((n, ..)) = &mine { format!("You are sharing {}", if n.chars().count() > 22 { n.chars().take(21).collect::<String>() + "…" } else { n.clone() }) } else if who == ME { "You are sharing".to_owned() } else { format!("{first}'s screen") };
         let split = self.call.as_ref().unwrap().split.is_some();
         let live = self.sharers(v);
         let small = r.width() < 560.0;
         let mut btns: Vec<(u8, &str, &str)> = vec![];
+        if who == ME { btns.push((4, i::SLIDERS_HORIZONTAL, "Change")) }
         if split { btns.push((0, i::FRAME_CORNERS, "Only this one")) } else {
             btns.push((1, i::X, "Back to everyone"));
             if live.len() > 1 { btns.push((2, i::COLUMNS, "Split view")); btns.push((3, i::ARROW_RIGHT, "Next stream")) }
@@ -276,7 +279,16 @@ impl App {
         ui.painter().rect_filled(b, 10.0, Color32::from_black_alpha(165));
         ui.painter().circle_filled(b.left_center() + vec2(15.0, 0.0), 4.0, p.rose);
         ui.painter().galley(pos2(b.left() + 26.0, b.center().y - g.size().y * 0.5), g, Color32::WHITE);
-        if !small { ui.painter().text(b.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, ["720p 30", "1080p 60", "1440p 60"][self.prefs.quality], font(12.5, W::M), Color32::from_gray(200)); }
+        if !small { ui.painter().text(b.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, mine.as_ref().map_or("1080p 60", |m| &m.1), font(12.5, W::M), Color32::from_gray(200)); }
+        if let Some((_, _, real)) = &mine { ui.interact(b, ui.scope_id().with("sending"), Sense::hover()).on_hover_text(real); }
+        // The sound that goes along, moving when there is any.
+        if who == ME && let Some((name, level)) = self.my_sound() {
+            let s = Rect::from_min_size(pos2(b.left(), b.bottom() + 6.0), vec2(82.0, 26.0));
+            ui.painter().rect_filled(s, 10.0, Color32::from_black_alpha(165));
+            ui.painter().text(s.left_center() + vec2(15.0, 0.0), Align2::CENTER_CENTER, i::SPEAKER_HIGH, ico(14.0), Color32::WHITE);
+            for k in 0..7 { ui.painter().rect_filled(Rect::from_min_size(pos2(s.left() + 28.0 + k as f32 * 7.0, s.center().y - 5.0), vec2(4.5, 10.0)), 2.0, if (k as f32) < level * 7.0 { p.leaf } else { Color32::from_white_alpha(45) }); }
+            ui.interact(s, ui.scope_id().with("sending_sound"), Sense::hover()).on_hover_text(format!("Sound: {name}"));
+        }
         let mut x = r.right() - 12.0;
         for (k, icon, text) in btns {
             let g = ui.painter().layout_no_wrap(text.to_owned(), font(13.0, W::S), Color32::WHITE);
@@ -290,7 +302,7 @@ impl App {
             if xb.on_hover_text(text).clicked() {
                 let c = self.call.as_mut().unwrap();
                 let next = live[(live.iter().position(|u| *u == who).unwrap_or(0) + 1) % live.len()];
-                match k { 0 => { c.watching = Some(who); c.split = None } 1 => { c.last = Some((who, None)); c.watching = None } 2 => c.split = Some(next), _ => c.watching = Some(next) }
+                match k { 0 => { c.watching = Some(who); c.split = None } 1 => { c.last = Some((who, None)); c.watching = None } 4 => self.modal = Modal_::ShareScreen, 2 => c.split = Some(next), _ => c.watching = Some(next) }
             }
         }
     }
@@ -357,8 +369,8 @@ impl App {
             let us = self.user(who).clone();
             let talk = self.talking(who, now, v);
             if stream.is_some() {
-                art::paint_scene(ui.painter(), top, self.stream_scene(who), cr);
-                if self.stream_scene(who) == 7 { game_hud(ui.painter(), top, now, self) }
+                self.paint_share(ui.painter(), top, who, cr);
+                if self.stream_scene(who) == 7 && who != ME { game_hud(ui.painter(), top, now, self) }
             } else {
                 ui.painter().rect_filled(top, cr, mix(p.side, us.look.c1, if p.dark { 0.18 } else { 0.26 }));
                 if talk { ui.painter().circle_filled(top.center(), 47.0 + 2.0 * (now * 9.0).sin(), alpha(p.leaf, 0.3)); }
@@ -413,7 +425,7 @@ impl App {
             if deafen { self.toggle_deaf() }
             let c = self.call.as_mut().unwrap();
             if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 42.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { c.cam = !c.cam }
-            if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 42.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { if c.sharing.is_some() { c.sharing = None; if c.watching == Some(ME) { c.watching = None } } else { self.modal = Modal_::ShareScreen } }
+            if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 42.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { self.share_button() }
             let b = icon_btn_ex(ui, i::SMILEY, 42.0, "Send a reaction", false, None);
             Popup::menu(&b).align(RectAlign::TOP).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -428,7 +440,7 @@ impl App {
             }));
             let b = icon_btn_ex(ui, i::DOTS_THREE, 42.0, "Call options", false, None);
             Popup::menu(&b).align(RectAlign::TOP).width(236.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                ui.horizontal(|ui| { label(ui, "Remove background noise", 14.0, W::M, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, &mut self.prefs.noise, "Remove background noise")) });
+                ui.horizontal(|ui| { label(ui, "Remove background noise", 14.0, W::M, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let mut on = self.prefs.noise > 0; if toggle(ui, &mut on, "Remove background noise").clicked() { self.prefs.noise = if on { 2 } else { 0 } } }) });
                 label(ui, "Your microphone", 12.5, W::S, p.sub);
                 slider(ui, &mut self.prefs.input, 0.0..=1.0, 220.0, "Microphone volume");
                 label(ui, "Everyone else", 12.5, W::S, p.sub);
