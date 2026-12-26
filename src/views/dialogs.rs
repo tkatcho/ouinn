@@ -4,8 +4,9 @@ use crate::art;
 use crate::data::*;
 use crate::icons as i;
 use crate::kit::*;
+use crate::media::Med;
 use crate::theme::*;
-use eframe::egui::*;
+use eframe::egui::{self, *};
 
 const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, bool)])]); 4] = [
     ("Friends", "A handful of people and one good voice channel", i::CAMPFIRE, 0xD97757, 0, &[("Hangout", &[("general", false), ("pictures", false)]), ("Voice", &[("Sofa", true)])]),
@@ -69,8 +70,7 @@ impl App {
             ui.set_width(w - 36.0);
             ui.spacing_mut().item_spacing.y = 5.0;
             let (r, _) = ui.allocate_exact_size(vec2(w - 36.0, 28.0), Sense::hover());
-            let nw = fancy(ui.painter(), r.left_center(), &us.name, 21.0, &us.look, p.text, w - 80.0);
-            if us.plus { plus_badge(ui.painter(), r.left_center() + vec2(nw + 17.0, 0.0), 20.0) }
+            fancy(ui.painter(), r.left_center(), &us.name, 21.0, &us.look, p.text, w - 80.0);
             label(ui, if us.pronouns.is_empty() { format!("@{}", us.handle) } else { format!("@{}, {}", us.handle, us.pronouns) }, 14.0, W::R, p.sub);
             if !us.activity.is_empty() && self.prefs.activity { ui.horizontal(|ui| { ui.label(icf(if us.activity.starts_with("Play") { i::GAME_CONTROLLER } else if us.activity.starts_with("Listen") { i::MUSIC_NOTE } else { i::LIGHTNING }, 17.0, p.leaf)); ui.add(Label::new(t(&us.activity, 14.0, W::M, p.text)).truncate()) }); }
             if !us.bio.is_empty() { ui.add_space(3.0); ui.add(Label::new(t(&us.bio, 14.5, W::R, p.text)).wrap()); }
@@ -247,12 +247,31 @@ impl App {
             }
             Modal_::Media(a) => {
                 let scr = ctx.content_rect();
-                let w = (scr.width() - 120.0).min((scr.height() - 190.0) * 16.0 / 9.0).min(1180.0);
+                let room = vec2((scr.width() - 100.0).min(1500.0), scr.height() - 130.0);
+                let asp = match &a.what { Med::Pic(x) => x.img.width() as f32 / x.img.height() as f32, Med::Loop(_) => 1.6, _ => 16.0 / 9.0 };
+                let w = room.x.min(room.y * asp).max(120.0);
+                let vid = Id::unique("view_zoom");
+                let copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
                 let r = Modal::new(Id::unique("media")).backdrop_color(Color32::from_black_alpha(215)).frame(Frame::NONE).show(ctx, |ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0), Sense::hover());
-                    art::paint_scene(ui.painter(), r, a.scene, 14);
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, w / asp), Sense::click_and_drag());
+                    // Scroll to zoom, drag to look around, double-click to reset.
+                    let (mut zoom, mut pan): (f32, Vec2) = ui.data(|d| d.get_temp(vid)).unwrap_or((1.0, Vec2::ZERO));
+                    match &a.what {
+                        Med::Pic(x) => {
+                            if resp.hovered() { zoom = (zoom * (ui.input(|i| i.smooth_scroll_delta().y) * 0.004).exp()).clamp(1.0, 8.0) }
+                            if resp.double_clicked() { zoom = if zoom > 1.0 { 1.0 } else { 2.5 } }
+                            if resp.dragged() { pan -= resp.drag_delta() / r.size() / zoom }
+                            let lim = 0.5 - 0.5 / zoom;
+                            pan = pan.clamp(Vec2::splat(-lim), Vec2::splat(lim));
+                            art::paint_pic(ui.painter(), r, x, 10, zoom, pan);
+                            if zoom > 1.0 && resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Grab) }
+                        }
+                        Med::Loop(k) => art::paint_loop(ui.painter(), r, *k),
+                        Med::Scene(s) | Med::Video(s) => art::paint_scene(ui.painter(), r, *s, 10),
+                    }
+                    ui.data_mut(|d| d.insert_temp(vid, (zoom, pan)));
                     let mut close = false;
-                    if a.video {
+                    if let Med::Video(_) = a.what {
                         let mut st: (bool, f32) = ui.data(|d| d.get_temp(Id::unique("vid"))).unwrap_or((true, 0.0));
                         if st.0 { st.1 = (st.1 + ui.input(|i| i.stable_dt).min(0.1) / 32.0).fract(); ui.ctx().request_repaint() }
                         let bar = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 58.0), r.max - vec2(14.0, 14.0));
@@ -270,10 +289,21 @@ impl App {
                         ui.data_mut(|d| d.insert_temp(Id::unique("vid"), st));
                     }
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| { label(ui, &a.caption, 15.0, W::M, Color32::from_gray(230)); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if icon_btn_ex(ui, i::X, 36.0, "Close", false, Some(Color32::WHITE)).clicked() { close = true } if icon_btn_ex(ui, i::DOWNLOAD_SIMPLE, 36.0, "Download", false, Some(Color32::WHITE)).clicked() { self.say(ui.ctx(), "Saved to Downloads, in spirit") } }) });
+                    ui.horizontal(|ui| {
+                        ui.set_width(w);
+                        let still = matches!(a.what, Med::Pic(_) | Med::Scene(_));
+                        label(ui, &a.caption, 15.0, W::M, Color32::from_gray(230));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_btn_ex(ui, i::X, 36.0, "Close", false, Some(Color32::WHITE)).clicked() { close = true }
+                            if still && icon_btn_ex(ui, i::DOWNLOAD_SIMPLE, 36.0, "Save to Downloads", false, Some(Color32::WHITE)).clicked() { self.save_pic(ui.ctx(), a.what.clone()) }
+                            if still && (icon_btn_ex(ui, i::COPY, 36.0, "Copy picture (Ctrl C)", false, Some(Color32::WHITE)).clicked() || copy) { self.copy_pic(ui.ctx(), a.what.clone()) }
+                        });
+                    });
                     close
                 });
-                r.inner || r.should_close()
+                let done = r.inner || r.should_close() || r.backdrop_response.clicked();
+                if done { ctx.data_mut(|d| d.remove::<(f32, Vec2)>(vid)) }
+                done
             }
             Modal_::Install(k) => {
                 let a = &STORE[*k];
@@ -310,28 +340,6 @@ impl App {
                     } else { false }).inner
                 })
             }
-            Modal_::Lumens(c) => {
-                let c = *c;
-                let (name, n, lv) = { let cm = &self.d.comms[c]; (cm.name.clone(), cm.lumens, cm.level()) };
-                modal(ctx, "lumens", 520.0, &format!("Light up {name}"), "Lumens raise the level for everyone inside.", |ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(520.0, 74.0), Sense::hover());
-                    let x = |v: f32| r.left() + 12.0 + (r.width() - 44.0) * (v / 14.0).min(1.0);
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(x(0.0), r.top() + 20.0), pos2(x(14.0), r.top() + 30.0)), 5.0, p.active);
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(x(0.0), r.top() + 20.0), pos2(x(n as f32), r.top() + 30.0)), 5.0, p.accent);
-                    for (k, v) in [(1, 2.0), (2, 7.0), (3, 14.0)] { let q = pos2(x(v), r.top() + 25.0); ui.painter().circle_filled(q, 14.0, if lv >= k { p.accent } else { p.active }); ui.painter().text(q, Align2::CENTER_CENTER, i::LIGHTBULB, ico_fill(16.0), if lv >= k { p.accent_ink } else { p.faint }); ui.painter().text(q + vec2(0.0, 30.0), Align2::CENTER_CENTER, format!("Level {k}"), font(13.0, W::S), if lv >= k { p.text } else { p.sub }); }
-                    for (k, items) in [(1usize, ["Add apps to channels", "Upload files up to 100 MB"]), (2, ["A picture behind your invite page", "Clearer voice at 256 kbps"]), (3, ["Screen shares at 1080p for all", "Upload files up to 500 MB"])] {
-                        Frame::new().fill(if lv >= k { alpha(p.accent, 0.10) } else { p.raised }).corner_radius(11).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| { ui.set_width(492.0); ui.horizontal(|ui| { ui.label(if lv >= k { icf(i::CHECK_CIRCLE, 20.0, p.leaf) } else { ic(i::LOCK_SIMPLE, 20.0, p.faint) }); ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 1.0; for s in items { label(ui, s, 14.5, W::R, if lv >= k { p.text } else { p.sub }); } }) }) });
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        label(ui, format!("{n} lumens here. You have {}.", self.my_lumens), 14.5, W::M, p.sub);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| if self.my_lumens > 0 {
-                            if btn(ui, Kind::Primary, Some(i::LIGHTBULB), "Give a lumen").clicked() { self.my_lumens -= 1; self.d.comms[c].lumens += 1; self.say(ui.ctx(), format!("{name} is a little brighter")) }
-                        } else if btn(ui, Kind::Soft, None, "Get more").clicked() { self.my_lumens += 1; self.say(ui.ctx(), "Buying needs a store, so here is one for the demo") });
-                    });
-                    false
-                })
-            }
             Modal_::ShareScreen => modal(ctx, "share", 640.0, "Share your screen", "", |ui| {
                 let mut tab = *self.i("sh");
                 seg(ui, "sh", &mut tab, &["Games", "Windows", "Displays"]);
@@ -366,6 +374,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); self.d.cards.push(BoardCard { title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } go }).inner
                 })
             }
+            Modal_::NewPoll(v) => self.poll_editor(ctx, *v),
             Modal_::NewEvent => self.event_editor(ctx, None),
             Modal_::EditEvent(k) => self.event_editor(ctx, Some(*k)),
             Modal_::NewDm => modal(ctx, "newdm", 420.0, "New message", "Pick one person, or several for a group.", |ui| {
@@ -384,7 +393,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 let go = ui.with_layout(Layout::right_to_left(Align::Center), |ui| btn_ex(ui, Kind::Primary, None, if sel.len() > 1 { "Start group" } else { "Open chat" }, 0.0, 38.0, !sel.is_empty()).clicked()).inner;
-                if go { let s = std::mem::take(&mut sel); if s.len() == 1 { self.dm_with(s[0]) } else { self.float.dm = self.float.dm.map(|k| k + 1); self.d.dms.insert(0, Dm { with: s, title: None, msgs: vec![], unread: 0 }); self.tabs = self.tabs.iter().map(|v| if let View::Dm(k) = v { View::Dm(k + 1) } else { *v }).collect(); self.go(View::Dm(0)) } }
+                if go { let s = std::mem::take(&mut sel); if s.len() == 1 { self.dm_with(s[0]) } else { self.float.dm = self.float.dm.map(|k| k + 1); self.float.kept = self.float.kept.map(|k| k + 1); for v in self.back.iter_mut().chain(&mut self.fwd) { if let View::Dm(k) = &mut v.view { *k += 1 } } self.d.dms.insert(0, Dm { with: s, title: None, msgs: vec![], unread: 0 }); self.tabs = self.tabs.iter().map(|v| if let View::Dm(k) = v { View::Dm(k + 1) } else { *v }).collect(); self.go(View::Dm(0)) } }
                 ui.data_mut(|d| d.insert_temp(key, sel));
                 go
             }),

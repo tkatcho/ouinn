@@ -338,6 +338,34 @@ fn tex(ctx: &egui::Context, key: Key) -> TextureId {
     })
 }
 
+thread_local! { static PICS: RefCell<HashMap<(u64, usize), TextureHandle>> = RefCell::new(HashMap::new()); }
+
+fn pic_tex(ctx: &egui::Context, pic: &crate::media::Pic) -> TextureId {
+    let mut n = 0;
+    if !pic.frames.is_empty() && pal().motion {
+        let total: u32 = pic.frames.iter().map(|f| f.1).sum();
+        let mut t = (ctx.input(|i| i.time) * 1000.0) as u64 % total.max(1) as u64;
+        while n + 1 < pic.frames.len() && t >= pic.frames[n].1 as u64 { t -= pic.frames[n].1 as u64; n += 1 }
+        animate(ctx);
+    }
+    let img = pic.frames.get(n).map(|f| f.0.clone()).unwrap_or(pic.img.clone());
+    PICS.with(|c| c.borrow_mut().entry((pic.id, n)).or_insert_with(|| ctx.load_texture("pic", img, TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR })).id())
+}
+
+/// Paint a picture cropped to cover `rect`. `zoom` and `pan` are for the viewer.
+pub fn paint_pic(p: &Painter, rect: Rect, pic: &crate::media::Pic, cr: impl Into<CornerRadius>, zoom: f32, pan: Vec2) {
+    let (iw, ih) = (pic.img.width() as f32, pic.img.height() as f32);
+    let k = (rect.width() / iw).max(rect.height() / ih) * zoom;
+    let half = vec2(rect.width() / (iw * k), rect.height() / (ih * k)) * 0.5;
+    let c = pos2((0.5 + pan.x).clamp(half.x.min(0.5), 1.0 - half.x.min(0.5)), (0.5 + pan.y).clamp(half.y.min(0.5), 1.0 - half.y.min(0.5)));
+    p.add(RectShape::filled(rect, cr, Color32::WHITE).with_texture(pic_tex(p.ctx(), pic), Rect::from_min_max(c - half, c + half)));
+}
+
+/// A scene as a full-size picture, for copying and downloading.
+pub fn scene_image(k: u8) -> ColorImage {
+    render(1600, 900, 2, |u, v| { let c = scene(k, u, v, 16.0 / 9.0); [c[0], c[1], c[2], 1.0] })
+}
+
 /// Paint a scene cropped to cover `rect`.
 pub fn paint_scene(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>) {
     let asp = rect.width() / rect.height().max(1.0);
@@ -527,6 +555,23 @@ pub fn paint_loop(p: &Painter, rect: Rect, k: usize) {
             p.line_segment([pos2(c.x - 26.0, rect.bottom() - 20.0), pos2(c.x + 26.0, rect.bottom() - 12.0)], Stroke::new(7.0, bg(0x5d3728)));
         }
     }
+}
+
+pub const STICKERS: [(&str, u32, &str); 12] = [("Hello", 5, "wave"), ("Love it", 12, "heart"), ("Party", 21, "tada"), ("Need coffee", 32, "coffee"), ("Nice", 60, "thumbsup"), ("Hm?", 71, "question"), ("On fire", 83, "fire"), ("Won it", 104, "trophy"), ("Good night", 97, "moon"), ("Snack time", 131, "cookie"), ("Making things", 142, "hammer"), ("Idea", 157, "bulb")];
+
+/// A porch critter with a prop, cut out with a white edge.
+pub fn paint_sticker(p: &Painter, rect: Rect, k: usize) {
+    let (_, seed, prop) = STICKERS[k % STICKERS.len()];
+    let t = if pal().motion { animate(p.ctx()); now(p.ctx()) + k as f32 } else { 0.0 };
+    let s = rect.width().min(rect.height());
+    let c = rect.center() + vec2(-s * 0.06, -s * 0.05 + (t * 2.4).sin() * s * 0.018);
+    let q = c + vec2(s * 0.30, s * 0.30);
+    let e = s * 0.40 * (1.0 + 0.05 * (t * 3.1).sin());
+    for (a, rad) in [(c, s * 0.40), (q, e * 0.62)] { p.circle_filled(a + vec2(0.0, s * 0.015), rad, Color32::from_black_alpha(45)); }
+    for (a, rad) in [(c, s * 0.40), (q, e * 0.62)] { p.circle_filled(a, rad, Color32::WHITE); }
+    paint_avatar(p, c, s * 0.365, seed, 0, true);
+    p.circle_filled(q, e * 0.62, Color32::WHITE);
+    paint_emoji(p, Rect::from_center_size(q, Vec2::splat(e)), prop);
 }
 
 /// Corner radii of the lit-doorway shape used for communities.

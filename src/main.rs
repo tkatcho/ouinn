@@ -7,6 +7,7 @@ mod emoji_table;
 #[allow(dead_code)]
 mod icons;
 mod kit;
+mod media;
 mod shots;
 mod theme;
 mod views;

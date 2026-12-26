@@ -1,4 +1,4 @@
-//! Floating direct messages: a window you can move and stretch, or shrink to a bubble.
+//! Direct messages docked on the right: stretch the panel sideways, or shrink it to a bubble.
 use crate::app::*;
 use crate::art;
 use crate::icons as i;
@@ -18,18 +18,46 @@ impl App {
         }
     }
 
-    pub fn float_chat(&mut self, ctx: &Context) {
-        if !self.float.open { return }
-        let p = pal();
-        let scr = ctx.content_rect();
+    /// Up to three conversations with something new, newest first.
+    pub fn rail_dms(&self) -> Vec<usize> {
+        let kept = self.float.kept.filter(|k| self.view() == View::Dm(*k));
+        let mut v: Vec<usize> = (0..self.d.dms.len()).filter(|k| self.d.dms[*k].unread > 0 || kept == Some(*k)).collect();
+        v.sort_by_key(|k| std::cmp::Reverse(self.d.dms[*k].msgs.last().map(|m| (m.day == "Today", crate::views::chat::mins(&m.at))).unwrap_or_default()));
+        // The open one must not be pushed out from under the pointer.
+        if let Some(k) = kept && v.iter().position(|x| *x == k).is_some_and(|p| p > 2) { v.retain(|x| *x != k); v.insert(2, k) }
+        v.truncate(3);
+        v
+    }
+
+    pub fn message_bubble(&mut self, ctx: &Context) {
         if self.float.dm.is_some_and(|k| k >= self.d.dms.len()) { self.float.dm = None }
-        if self.float.bubble { return self.bubble(ctx, scr) }
-        let frame = Frame::new().fill(p.main).stroke(Stroke::new(1.0, p.line)).corner_radius(16).inner_margin(Margin::same(6)).shadow(Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(if p.dark { 130 } else { 60 }) });
-        Window::new("Messages").id(Id::unique("float_chat")).title_bar(false).resizable(true).frame(frame)
-            .default_pos(pos2(scr.right() - 400.0, scr.top() + 56.0)).default_size(vec2(368.0, 500.0)).min_size(vec2(300.0, 330.0)).max_size(scr.size() - vec2(40.0, 60.0)).constrain_to(scr)
-            .show(ctx, |ui| {
+        if self.float.open && self.float.bubble { self.bubble(ctx, ctx.content_rect()) }
+    }
+
+    /// The panel's drag edge, laid over its neighbors so nothing else catches the pointer.
+    pub fn messages_handle(&mut self, ui: &mut Ui) {
+        if !self.float.open || self.float.bubble { return }
+        let full = ui.ctx().content_rect();
+        let max = (full.width() - self.rail_w - 254.0 - 400.0).max(340.0);
+        let x = full.right() - self.msg_w.clamp(340.0, max);
+        let r = Rect::from_min_max(pos2(x - 5.0, full.top() + 46.0), pos2(x + 5.0, full.bottom()));
+        let h = named(ui.interact(r, Id::unique("msg_edge"), Sense::click_and_drag()), Role::Splitter, "Resize messages").on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+        if h.hovered() || h.dragged() { ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(3.0, r.height())), 1.5, pal().accent); }
+        if h.dragged() && let Some(q) = h.interact_pointer_pos() { self.msg_w = (full.right() - q.x).clamp(340.0, max) }
+        if h.double_clicked() { self.msg_w = if self.msg_w > 500.0 { 340.0 } else { max } }
+    }
+
+    /// Part of the window layout, so nothing is covered. Drag its left edge to resize.
+    pub fn messages_panel(&mut self, ui: &mut Ui) {
+        if !self.float.open || self.float.bubble { return }
+        if self.float.dm.is_some_and(|k| k >= self.d.dms.len()) { self.float.dm = None }
+        let p = pal();
+        let max = (ui.available_width() - self.rail_w - 254.0 - 400.0).max(340.0);
+        let w = self.msg_w.clamp(340.0, max);
+        Panel::right("messages").exact_size(w).frame(Frame::new().fill(p.main).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 0 }))
+            .show(ui, |ui| {
                 let wide = ui.available_width() > 560.0;
-                Panel::top("fl_head").exact_size(42.0).frame(Frame::new().inner_margin(Margin::symmetric(6, 0))).show_separator_line(false).show(ui, |ui| ui.horizontal_centered(|ui| {
+                Panel::top("fl_head").exact_size(42.0).frame(Frame::new().inner_margin(Margin::symmetric(12, 0))).show_separator_line(false).show(ui, |ui| ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if self.float.dm.is_some() && !wide && icon_btn_ex(ui, i::ARROW_LEFT, 30.0, "All messages", false, None).clicked() { self.float.dm = None }
                     let title = self.float.dm.map(|k| self.dm_title(k)).unwrap_or("Messages".into());

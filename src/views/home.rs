@@ -1,4 +1,4 @@
-//! Friends, the app shelf, the Plus page and the empty tab.
+//! Friends, the app shelf and the empty tab.
 use crate::app::*;
 use crate::art;
 use crate::data::*;
@@ -117,8 +117,7 @@ impl App {
                         let (r, resp) = row(ui, 62.0, false, &us.name);
                         let bg = if resp.hovered() { p.hover } else { p.main };
                         avatar(ui.painter(), r.left_center() + vec2(32.0, 0.0), 20.0, &us, Some(bg));
-                        let w = fancy(ui.painter(), r.left_center() + vec2(66.0, -10.0), &us.name, 15.5, &us.look, p.text, r.width() - 220.0);
-                        if us.plus { plus_badge(ui.painter(), r.left_center() + vec2(77.0 + w, -10.0), 16.0) }
+                        fancy(ui.painter(), r.left_center() + vec2(66.0, -10.0), &us.name, 15.5, &us.look, p.text, r.width() - 220.0);
                         let s = if us.activity.is_empty() { STATUSES.iter().find(|s| s.0 == us.status).map(|s| if s.0 == Status::Offline { "Offline" } else { s.1 }).unwrap().to_owned() } else { us.activity.clone() };
                         text_l(ui.painter(), r.left_center() + vec2(66.0, 11.0), &s, font(13.5, W::R), p.sub, r.width() - 220.0);
                         let mut act = 0;
@@ -273,49 +272,6 @@ impl App {
         });
     }
 
-    pub fn plus_page(&mut self, ui: &mut Ui) {
-        let p = pal();
-        page(ui, 940.0, |ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 280.0), Sense::hover());
-            art::paint_scene(ui.painter(), r, 4, 22);
-            ui.painter().rect_filled(r, 22.0, Color32::from_black_alpha(80));
-            art::paint_mark(ui.painter(), Rect::from_min_size(r.min + vec2(32.0, 34.0), vec2(50.0, 56.0)), true);
-            text_l(ui.painter(), r.min + vec2(32.0, 132.0), "Porchlight Plus", font(42.0, W::D), Color32::WHITE, r.width() - 60.0);
-            text_l(ui.painter(), r.min + vec2(32.0, 172.0), "Sharper screens, a badge, and a light for a community you love.", font(17.0, W::R), Color32::from_gray(238), r.width() - 60.0);
-            at(ui, UiBuilder::new().max_rect(Rect::from_min_size(r.min + vec2(32.0, 206.0), vec2(300.0, 44.0))), |ui| {
-                if self.plus { ui.horizontal(|ui| { ui.label(icf(i::CHECK_CIRCLE, 21.0, p.accent)); label(ui, "You're a Plus member", 16.0, W::S, Color32::WHITE) }); }
-                else if btn_ex(ui, Kind::Primary, None, "Get Plus", 130.0, 42.0, true).clicked() { self.plus = true; self.my_lumens = 1; self.d.users[ME].plus = true; self.say(ui.ctx(), "Welcome to Plus") }
-            });
-            ui.add_space(16.0);
-            let w = (ui.available_width() - 28.0) / 3.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                for (icon, a, b) in [(i::MONITOR_PLAY, "Share in 1440p", "Stream your screen at up to 1440p and 60 frames a second."), (i::LIGHTBULB, "One lumen to give", "Light up a community and everyone there gets the benefit."), (i::LAMP, "A badge by your name", "A small lamp that says you help keep this place running.")] {
-                    Frame::new().fill(p.raised).corner_radius(16).inner_margin(Margin::same(18)).show(ui, |ui| { ui.set_width(w - 36.0); ui.vertical(|ui| { ui.label(icf(icon, 30.0, p.accent_text())); label(ui, a, 17.0, W::B, p.text); ui.add(Label::new(t(b, 14.5, W::R, p.sub)).wrap()) }) });
-                }
-            });
-            ui.add_space(22.0);
-            label(ui, "Your lumens", 21.0, W::D, p.text);
-            let n = self.my_lumens;
-            label(ui, if n == 0 { "All given away. Move one by taking it back from a community.".to_owned() } else { format!("You have {n} to give. Pick somewhere to put it.") }, 15.0, W::R, p.sub);
-            ui.add_space(4.0);
-            let mut light = None;
-            for c in 0..self.d.comms.len() {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
-                let cm = &self.d.comms[c];
-                ui.painter().rect_filled(r, 13.0, p.raised);
-                let tl = Rect::from_min_size(r.min + vec2(14.0, 11.0), vec2(38.0, 42.0));
-                ui.painter().rect_filled(tl, art::arch(38.0), cm.color);
-                ui.painter().text(tl.center(), Align2::CENTER_CENTER, cm.icon, ico_fill(19.0), ink_on(cm.color));
-                text_l(ui.painter(), r.min + vec2(64.0, 23.0), &cm.name, font(15.5, W::B), p.text, 260.0);
-                text_l(ui.painter(), r.min + vec2(64.0, 43.0), &format!("Level {} with {} lumens", cm.level(), cm.lumens), font(13.0, W::R), p.sub, 260.0);
-                at(ui, UiBuilder::new().id_salt(("lum", c)).max_rect(Rect::from_min_max(pos2(r.right() - 150.0, r.top()), pos2(r.right() - 14.0, r.bottom()))).layout(Layout::right_to_left(Align::Center)), |ui| if btn_s(ui, Kind::Soft, Some(i::LIGHTBULB), "Light it up").clicked() { light = Some(c) });
-                ui.add_space(2.0);
-            }
-            if let Some(c) = light { self.modal = Modal_::Lumens(c) }
-        });
-    }
-
     pub fn blank(&mut self, ui: &mut Ui) {
         let p = pal();
         page(ui, 620.0, |ui| {
@@ -343,7 +299,7 @@ impl App {
         for (k, _) in self.d.dms.iter().enumerate() { out.push((View::Dm(k), self.dm_title(k), "Message".to_owned())) }
         for u in &self.d.friends { if !self.d.dms.iter().any(|d| d.with == [*u]) { out.push((View::Person(*u), self.user(*u).name.clone(), "Friend".to_owned())) } }
         for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans) { out.push((View::Chan(c, ch.id), ch.name.clone(), cm.name.clone())) } }
-        for (v, n) in [(View::Friends, "Friends"), (View::Store(None), "App shelf"), (View::Plus, "Porchlight Plus")] { out.push((v, n.into(), "Home".into())) }
+        for (v, n) in [(View::Friends, "Friends"), (View::Store(None), "App shelf")] { out.push((v, n.into(), "Home".into())) }
         out.retain(|x| x.1.to_lowercase().contains(&q) || (q.len() > 2 && x.2.to_lowercase().contains(&q)));
         out.sort_by_key(|x| (!x.1.to_lowercase().starts_with(&q), !self.unread(x.0)));
         out

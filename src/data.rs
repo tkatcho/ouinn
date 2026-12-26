@@ -27,7 +27,6 @@ pub struct User {
     pub seed: u32,
     pub status: Status,
     pub activity: String,
-    pub plus: bool,
     pub look: Cosmetics,
 }
 
@@ -38,16 +37,19 @@ pub enum AppKind { Boards, Muster, Pages, Console, Jukebox }
 pub enum ChanKind { Text, News, Voice, App(AppKind) }
 
 #[derive(Clone)]
-pub struct Poll { pub q: String, pub opts: Vec<(String, u32)>, pub mine: Option<usize> }
+pub struct Poll { pub q: String, pub opts: Vec<(String, u32)>, pub mine: Option<usize>, pub until: String }
 
 #[derive(Clone)]
 pub enum Att {
     Image(u8, String),
-    File(String, String),
+    Photo(std::sync::Arc<crate::media::Pic>),
+    Clip(crate::media::FileRef),
+    File(crate::media::FileRef),
     Link(String, String, String, u8),
     Video(u8, String),
     Voice(u32),
     Loop(usize),
+    Sticker(usize),
     Poll(Poll),
     Invite(usize),
 }
@@ -101,7 +103,6 @@ pub struct Community {
     pub about: String,
     pub total: u32,
     pub online: u32,
-    pub lumens: u32,
     pub groups: Vec<Group>,
     pub roles: Vec<Rank>,
     pub members: Vec<usize>,
@@ -114,7 +115,6 @@ impl Community {
     pub fn first(&self) -> Option<usize> { self.groups.iter().flat_map(|g| &g.chans).find(|c| c.kind != ChanKind::Voice).map(|c| c.id) }
     pub fn mentions(&self) -> u32 { self.groups.iter().flat_map(|g| &g.chans).map(|c| c.mentions).sum() }
     pub fn unread(&self) -> bool { !self.muted && self.groups.iter().flat_map(|g| &g.chans).any(|c| c.unread > 0 && !c.muted) }
-    pub fn level(&self) -> usize { match self.lumens { 0..=1 => 0, 2..=6 => 1, 7..=13 => 2, _ => 3 } }
     pub fn role_of(&self, u: usize) -> Option<&Rank> { self.roles.iter().find(|r| r.members.contains(&u)) }
 }
 
@@ -167,9 +167,9 @@ pub struct Data {
     pub next: usize,
 }
 
-fn u(name: &str, handle: &str, pr: &str, seed: u32, status: Status, activity: &str, bio: &str, plus: bool, l: (u8, u8, u8, u8), c1: u32, c2: u32) -> User {
-    User { name: name.into(), handle: handle.into(), pronouns: pr.into(), bio: bio.into(), seed, status, activity: activity.into(), plus,
-        look: Cosmetics { banner: l.0, frame: l.1, font: l.2, effect: l.3, c1: hex(c1), c2: hex(c2), animated: plus } }
+fn u(name: &str, handle: &str, pr: &str, seed: u32, status: Status, activity: &str, bio: &str, animated: bool, l: (u8, u8, u8, u8), c1: u32, c2: u32) -> User {
+    User { name: name.into(), handle: handle.into(), pronouns: pr.into(), bio: bio.into(), seed, status, activity: activity.into(),
+        look: Cosmetics { banner: l.0, frame: l.1, font: l.2, effect: l.3, c1: hex(c1), c2: hex(c2), animated } }
 }
 
 struct B { next: usize }
@@ -210,7 +210,7 @@ pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names
         ch
     }).collect() }).collect();
     *next = b.next;
-    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, lumens: 0, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false }
+    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false }
 }
 
 impl Data {
@@ -250,10 +250,10 @@ impl Data {
         let m3 = b.m(13, Y, "7:20 PM", "").a(Att::Loop(7));
         let mut m4 = b.m(3, T, "10:02 AM", "Morning! Two proofs for the winter poster. The left one is louder, the right one is easier to read from across a street. @wren which way are you leaning?").a(Att::Image(5, "poster-a.png".into())).a(Att::Image(8, "poster-b.png".into())).r(&[("heart_eyes", 6, false), ("art", 3, true)]);
         m4.thread = vec![b.m(1, T, "10:06 AM", "Right one. I walked past the left one twice in my head."), b.m(5, T, "10:09 AM", "Left for the shop window, right for the lamp posts?"), b.m(3, T, "10:12 AM", "That is annoyingly sensible")];
-        let m5 = b.m(1, T, "10:31 AM", "Quick vote so Ferry can book the room").a(Att::Poll(Poll { q: "When should we hold the repair night?".into(), opts: vec![("Tuesday, 7 PM".into(), 9), ("Thursday, 7 PM".into(), 14), ("Sunday, 3 PM".into(), 6)], mine: None }));
+        let m5 = b.m(1, T, "10:31 AM", "Quick vote so Ferry can book the room").a(Att::Poll(Poll { q: "When should we hold the repair night?".into(), opts: vec![("Tuesday, 7 PM".into(), 9), ("Thursday, 7 PM".into(), 14), ("Sunday, 3 PM".into(), 6)], mine: None, until: "closes at 9 PM".into() }));
         let m6 = b.m(12, T, "10:32 AM", "Poll closes tonight at 9. I will post the result here and in #bulletin").kind(MsgKind::Bot("Ferry"));
         let m7 = b.m(6, T, "11:18 AM", "Found the original street plan for the block. There used to be a **canal** where the bike racks are").a(Att::Link("Harrow County Archive".into(), "Plan of the lower wharves, 1884".into(), "Hand-colored survey sheet showing the wharves, the ropeworks and the filled canal.".into(), 7)).r(&[("map", 5, false), ("eyes", 7, false)]);
-        let m8 = b.m(6, T, "11:19 AM", "Full scan is 40 MB if anybody wants to print it big").a(Att::File("lower-wharves-1884.pdf".into(), "41.2 MB".into()));
+        let m8 = b.m(6, T, "11:19 AM", "Typed up the notes from the back of it too").a(Att::File(crate::media::FileRef::text("lower-wharves-notes.txt", "Notes from the back of the lower wharves plan, 1884\n\n1. The canal ran where the bike racks are now.\n2. The ropeworks closed in 1891.\n3. North is not where the arrow says it is.\n")));
         let m9 = b.m(5, T, "11:40 AM", "I am absolutely printing it big :fire: :fire:").re(m7.id);
         let m10 = b.m(2, T, "11:52 AM", "").a(Att::Voice(23)).r(&[("headphones", 4, false)]);
         lounge.msgs = vec![m1, m2, m3, m4, m5, m6, m7, m8, m9, m10];
@@ -286,7 +286,7 @@ impl Data {
         v1.msgs = vec![b.m(13, T, "11:30 AM", "Kiln timer goes off at noon, sorry in advance"), b.m(5, T, "11:31 AM", "We will be brave")];
         let v2 = b.ch("Tea break", i::COFFEE, ChanKind::Voice, "");
         let bench = Community {
-            name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212, lumens: 9,
+            name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212,
             groups: vec![Group { name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { name: "Keepers".into(), open: true, chans: vec![keepers] }],
             roles: vec![role("Keeper", 0xFFC145, 2, &[0, 1]), role("Bench lead", 0x83B8EB, 1, &[3, 4]), role("Maker", 0x92CE92, 0, &[5, 6, 13, 2, 8, 7]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[9, 15, 11, 14])],
             members: (0..16).collect(), muted: false,
@@ -311,7 +311,7 @@ impl Data {
         den.msgs = vec![b.m(10, T, "12:20 PM", "Screen is up, watch the left flank")];
         let quiet = b.ch("Lobby", i::SPEAKER_HIGH, ChanKind::Voice, "");
         let salt = Community {
-            name: "Saltmarsh Runners".into(), icon: i::SWORD, color: hex(0x2F7F86), banner: 7, about: "Weekly co-op runs in Saltmarsh Keep. Learners welcome, always.".into(), total: 342, online: 58, lumens: 3,
+            name: "Saltmarsh Runners".into(), icon: i::SWORD, color: hex(0x2F7F86), banner: 7, about: "Weekly co-op runs in Saltmarsh Keep. Learners welcome, always.".into(), total: 342, online: 58,
             groups: vec![Group { name: "Camp".into(), open: true, chans: vec![plans, clips] }, Group { name: "Run planning".into(), open: true, chans: vec![muster, console] }, Group { name: "Voice".into(), open: true, chans: vec![den, quiet] }],
             roles: vec![role("Captain", 0xF2808E, 2, &[1]), role("Runner", 0x83B8EB, 0, &[10, 8, 0, 6]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[4, 15])],
             members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false,
@@ -326,7 +326,7 @@ impl Data {
         let mut stage = b.ch("Night session", i::MOON_STARS, ChanKind::Voice, "Live sets after dark");
         stage.voice = vec![7];
         let tides = Community {
-            name: "Slow Tides".into(), icon: i::MUSIC_NOTE, color: hex(0x5F4BA3), banner: 9, about: "Ambient, drone and other patient music.".into(), total: 806, online: 97, lumens: 15,
+            name: "Slow Tides".into(), icon: i::MUSIC_NOTE, color: hex(0x5F4BA3), banner: 9, about: "Ambient, drone and other patient music.".into(), total: 806, online: 97,
             groups: vec![Group { name: "Listen".into(), open: true, chans: vec![lst, juke, gear] }, Group { name: "Voice".into(), open: true, chans: vec![stage] }],
             roles: vec![role("Host", 0xBAA0F2, 2, &[2]), role("Player", 0x83B8EB, 0, &[7, 5]), role("Everyone", 0xC2B6C4, 0, &[0, 3, 15])],
             members: vec![0, 2, 3, 5, 7, 15], muted: false,
@@ -337,7 +337,7 @@ impl Data {
         let mut wx = b.ch("frost-watch", i::SUN_HORIZON, ChanKind::Text, "");
         wx.msgs = vec![b.m(12, T, "6:00 AM", "Low of 28°F tonight. Cover the brassicas.").kind(MsgKind::Bot("Ferry"))];
         let garden = Community {
-            name: "Alder Lane Garden".into(), icon: i::PLANT, color: hex(0x5C8A4A), banner: 4, about: "Shared plots behind the old school.".into(), total: 64, online: 9, lumens: 0,
+            name: "Alder Lane Garden".into(), icon: i::PLANT, color: hex(0x5C8A4A), banner: 4, about: "Shared plots behind the old school.".into(), total: 64, online: 9,
             groups: vec![Group { name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true,
         };
 
@@ -347,9 +347,9 @@ impl Data {
                 b.m(3, Y, "5:41 PM", "It is under my desk, being used as a doorstop. A *very* elegant doorstop").r(&[("joy", 1, true)]),
                 b.m(3, T, "10:20 AM", "Bringing it Saturday. Also bringing cake").a(Att::Loop(4)) ] },
             Dm { with: vec![1], title: None, unread: 0, msgs: vec![b.m(1, T, "9:40 AM", "Can you cover the desk for twenty minutes at two?"), b.m(0, T, "9:44 AM", "Yes, as long as the kettle is included"), b.m(1, T, "9:44 AM", "The kettle is always included")] },
-            Dm { with: vec![5, 3, 13], title: Some("Poster crew".into()), unread: 0, msgs: vec![b.m(5, Y, "3:12 PM", "Final file by Wednesday?"), b.m(13, Y, "3:15 PM", "Wednesday is good"), b.m(3, Y, "3:18 PM", "Wednesday *evening* is better").a(Att::File("poster-print-final-v7.pdf".into(), "8.3 MB".into()))] },
-            Dm { with: vec![2], title: None, unread: 0, msgs: vec![b.m(2, Y, "11:10 PM", "Could I record the kiln cooling down some time? It makes a sound like a slow bell"), b.m(0, Y, "11:32 PM", "That is the best request I have had all month")] },
-            Dm { with: vec![7], title: None, unread: 0, msgs: vec![b.m(7, Y, "2:04 AM", "Aurora is out. Look up if you are awake").a(Att::Image(4, "from-the-roof.jpg".into()))] },
+            Dm { with: vec![5, 3, 13], title: Some("Poster crew".into()), unread: 1, msgs: vec![b.m(5, Y, "3:12 PM", "Final file by Wednesday?"), b.m(13, Y, "3:15 PM", "Wednesday is good"), b.m(3, Y, "3:18 PM", "Wednesday *evening* is better").a(Att::File(crate::media::FileRef::text("poster-checklist.txt", "Poster checklist\n\n- Bleed on all sides\n- Date is Saturday the 9th\n- Two sizes: shop window and lamp post\n")))] },
+            Dm { with: vec![2], title: None, unread: 1, msgs: vec![b.m(2, Y, "11:10 PM", "Could I record the kiln cooling down some time? It makes a sound like a slow bell"), b.m(0, Y, "11:32 PM", "That is the best request I have had all month")] },
+            Dm { with: vec![7], title: None, unread: 2, msgs: vec![b.m(7, Y, "2:04 AM", "Aurora is out. Look up if you are awake").a(Att::Image(4, "from-the-roof.jpg".into()))] },
         ];
 
         let nid = |c: &Community, n: &str| c.groups.iter().flat_map(|g| &g.chans).find(|c| c.name == n).map(|c| c.id).unwrap();

@@ -376,12 +376,6 @@ pub fn fancy(p: &Painter, at: Pos2, s: &str, size: f32, l: &Cosmetics, base: Col
     x - at.x
 }
 
-pub fn plus_badge(p: &Painter, c: Pos2, s: f32) {
-    let pl = pal();
-    p.rect_filled(Rect::from_center_size(c, Vec2::splat(s)), s * 0.32, alpha(pl.accent, 0.2));
-    p.text(c, Align2::CENTER_CENTER, i::LAMP, ico_fill(s * 0.74), pl.accent_text());
-}
-
 /// Message text with *italic*, **bold**, ~~strike~~, `code`, @mentions, #channels, links and :emoji:.
 /// Returns the mention or channel that was clicked.
 pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<String> {

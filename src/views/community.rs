@@ -9,7 +9,7 @@ use crate::theme::*;
 use crate::views::settings::{head, opt, settings_frame, sub_head};
 use eframe::egui::*;
 
-const NAV: [(&str, &str); 8] = [(i::HOUSE, "Overview"), (i::CROWN, "Roles"), (i::HASH, "Channels"), (i::USERS, "Members"), (i::SMILEY, "Emoji"), (i::PUZZLE_PIECE, "Apps"), (i::SHIELD_CHECK, "Safety"), (i::SCROLL, "Activity log")];
+pub const NAV: [(&str, &str); 8] = [(i::HOUSE, "Overview"), (i::CROWN, "Roles"), (i::HASH, "Channels"), (i::USERS, "Members"), (i::SMILEY, "Emoji"), (i::PUZZLE_PIECE, "Apps"), (i::SHIELD_CHECK, "Safety"), (i::SCROLL, "Activity log")];
 const ROLE_COLORS: [u32; 8] = [0xFFC145, 0xF2808E, 0x83B8EB, 0x92CE92, 0xBAA0F2, 0xF0A070, 0x7FD1C7, 0xC2B6C4];
 
 impl App {

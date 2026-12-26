@@ -7,7 +7,7 @@ use crate::kit::*;
 use crate::theme::*;
 use eframe::egui::*;
 
-const NAV: [(&str, &str); 12] = [
+pub const NAV: [(&str, &str); 12] = [
     (i::USER_CIRCLE, "Account"), (i::PALETTE, "Profile"), (i::PAINT_BRUSH, "Theme"), (i::MICROPHONE, "Voice and video"), (i::BELL, "Notifications"), (i::CHAT_CIRCLE, "Chat"),
     (i::LOCK_SIMPLE, "Privacy"), (i::EYE, "Accessibility"), (i::KEYBOARD, "Shortcuts"), (i::BROADCAST, "Streaming and overlay"), (i::DESKTOP, "Desktop"), (i::TRANSLATE, "Language"),
 ];
@@ -168,7 +168,7 @@ impl App {
                 art::paint_avatar(&ui.painter().with_clip_rect(r.intersect(ui.clip_rect())), pos2(r.center().x, r.bottom() - 62.0), 84.0, self.user(ME).seed, 0, true);
                 ui.add_space(8.0);
                 opt(ui, "Mirror my video", "Only you see it flipped", |ui| { toggle(ui, &mut self.prefs.mirror, "Mirror my video"); });
-                opt(ui, "Screen share quality", if self.plus { "1440p comes with your Plus membership" } else { "1440p comes with Plus" }, |ui| { let old = self.prefs.quality; seg(ui, "ql", &mut self.prefs.quality, &["720p 30", "1080p 60", "1440p 60"]); if self.prefs.quality == 2 && !self.plus { self.prefs.quality = old; self.say(ui.ctx(), "1440p comes with Plus") } });
+                opt(ui, "Screen share quality", "Resolution and frames a second", |ui| { seg(ui, "ql", &mut self.prefs.quality, &["720p 30", "1080p 60", "1440p 60"]); });
             }
             4 => {
                 head(ui, "Notifications", "");

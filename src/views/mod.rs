@@ -6,3 +6,4 @@ pub mod dialogs;
 pub mod home;
 pub mod settings;
 pub mod float;
+pub mod files;
