@@ -11,7 +11,7 @@ use eframe::egui::layers::ShapeIdx;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Event, *};
 
-enum Do { Reply(usize), Edit(usize, String), Delete(usize), Pin(usize), React(usize, &'static str), Thread(usize), Profile(usize, Pos2), Vote(usize, usize), Media(Att0), Copy(String), Save(FileRef), SavePic(Med), CopyPic(Med), Play(FileRef), Zap(usize), Quote(usize, usize, String), Jump(usize), Chan(String), Invite(usize) }
+enum Do { Reply(usize), Edit(usize, String), Delete(usize), Pin(usize), React(usize, &'static str), Thread(usize), Profile(usize, Pos2), Vote(usize, usize), Media(Att0), Copy(String), Save(FileRef), SavePic(Med), CopyPic(Med), Play(FileRef), Zap(usize), Quote(usize, usize, String), Jump(usize), Chan(String), Invite(usize), Fetch(FileRef, usize), Hold([u8; 32], bool), Drop([u8; 32]), Folder(std::path::PathBuf) }
 
 /// Sounds from here up belong to clips, which stop when they are out of sight.
 pub const CLIP: usize = 1 << 40;
@@ -38,6 +38,7 @@ impl App {
         let mut quotes = self.quoted.remove(&format!("{v:?}")).unwrap_or_default();
         quotes.retain(|q| text.contains(&q.0));
         self.fresh.remove(&v);
+        if let Some(k) = self.to(v) { let ctx = self.ctx.clone(); self.post_live(&ctx, k, text, att, reply, quotes); return self.to_end(v) }
         self.d.next += 1;
         let m = Msg { id: self.d.next, by: ME, text, at: "Now".into(), day: "Today", reply, react: vec![], att, edited: false, pinned: false, kind: MsgKind::Normal, thread: vec![], quotes };
         self.msgs_mut(v).push(m);
@@ -48,7 +49,15 @@ impl App {
         let kind = match v { View::Chan(c, ch) => self.d.comms[c].chan(ch).unwrap().kind, _ => ChanKind::Text };
         let dock = self.chan_header(ui, v, kind, popped);
         if kind != ChanKind::Voice && self.call.as_ref().is_some_and(|c| c.at == v) {
-            Panel::top(("dmcall", format!("{v:?}"))).default_size(330.0).size_range(200.0..=560.0).resizable(true).frame(Frame::new().fill(pal().rail)).show(ui, |ui| self.stage(ui, v));
+            if self.call.as_ref().is_some_and(|c| c.open) {
+                // Pins and threads take the place of the chat until they are closed.
+                if matches!(self.side, Side::Pins | Side::Thread(_)) && ui.available_width() > 640.0 { self.side_panel(ui, v) }
+                else if ui.available_width() > 720.0 { Panel::right(("dmchat", popped)).default_size(360.0).size_range(326.0..=(ui.available_width() - 380.0).max(327.0)).resizable(true).frame(Frame::new().fill(pal().main)).show(ui, |ui| self.chat_column(ui, v, true)); }
+                CentralPanel::no_frame().frame(Frame::new().fill(pal().rail)).show(ui, |ui| self.stage(ui, v));
+                return dock;
+            }
+            let h = self.call_bar_height(v);
+            Panel::bottom(("dmcall", format!("{v:?}"), popped)).exact_size(h).frame(Frame::new().fill(pal().rail)).show_separator_line(false).show(ui, |ui| self.call_bar(ui, v));
         }
         match kind {
             ChanKind::Voice => {
@@ -70,6 +79,7 @@ impl App {
 
     fn chan_header(&mut self, ui: &mut Ui, v: View, kind: ChanKind, popped: bool) -> bool {
         let p = pal();
+        let big = self.call.as_ref().is_some_and(|c| c.at == v && c.open);
         let mut dock = false;
         Panel::top(("head", format!("{v:?}"), popped)).exact_size(54.0).frame(Frame::new().fill(p.main).inner_margin(Margin::symmetric(16, 0))).show_separator_line(false).show(ui, |ui| {
             ui.painter().hline(ui.max_rect().expand2(vec2(16.0, 0.0)).x_range(), ui.max_rect().bottom() - 0.5, Stroke::new(1.0, p.line));
@@ -101,14 +111,15 @@ impl App {
                     let mut side = |ui: &mut Ui, icon, tip, s: Side| { if icon_btn_ex(ui, icon, 32.0, tip, self.side == s, None).clicked() { self.side = if self.side == s { Side::None } else { s } } };
                     if kind == ChanKind::Voice { if !popped { side(ui, i::USERS, "People", Side::Members); side(ui, i::CHAT_CIRCLE, "Channel chat", Side::Chat) } }
                     else if !matches!(kind, ChanKind::App(_)) && !popped {
-                        side(ui, i::USERS, "People", Side::Members);
+                        // An open call shows its people already.
+                        if !big { side(ui, i::USERS, "People", Side::Members) }
                         side(ui, i::PUSH_PIN, "Pinned messages", Side::Pins);
                         if icon_btn_ex(ui, i::MAGNIFYING_GLASS, 32.0, "Search (Ctrl F)", false, None).clicked() { self.open_find() }
                     }
                     match v {
                         View::Chan(c, ch) if kind != ChanKind::Voice => { let x = self.d.comms[c].chan_mut(ch).unwrap(); if icon_btn(ui, if x.muted { i::BELL_SLASH } else { i::BELL }, if x.muted { "Unmute channel" } else { "Mute channel" }).clicked() { x.muted = !x.muted } }
                         View::Dm(_) if self.call.as_ref().is_none_or(|c| c.at != v) => {
-                            if icon_btn(ui, i::VIDEO_CAMERA, "Start a video call").clicked() { self.join(ui.ctx(), v); if let Some(c) = &mut self.call { c.cam = true } }
+                            if icon_btn(ui, i::VIDEO_CAMERA, "Start a video call").clicked() { self.join(ui.ctx(), v); if self.peer(v).is_some() { let ctx = ui.ctx().clone(); self.cam_button(&ctx) } else if let Some(c) = &mut self.call { c.cam = true; c.open = true } }
                             if icon_btn(ui, i::PHONE, "Start a call").clicked() { self.join(ui.ctx(), v) }
                         }
                         _ => {}
@@ -234,6 +245,21 @@ impl App {
 
     fn apply_act(&mut self, ctx: &Context, v: View, a: Do) {
         let key = format!("{v:?}");
+        if let Some(k) = self.to(v) {
+            let m = |id: usize| self.msgs(v).iter().find(|m| m.id == id);
+            match &a {
+                Do::Edit(id, s) => { if m(*id).is_some_and(|m| m.text != *s) { self.edit_live(ctx, k, *id, s.clone()) } return }
+                Do::Pin(id) => { let on = m(*id).is_some_and(|m| !m.pinned); self.pin_live(ctx, k, *id, on); return self.say(ctx, if on { "Pinned" } else { "Unpinned" }) }
+                Do::React(id, n) => { let on = !m(*id).is_some_and(|m| m.react.iter().any(|r| r.name == *n && r.mine)); self.fx = Some((*id, n, ctx.input(|i| i.time))); return self.react_live(ctx, k, *id, n, on) }
+                Do::Vote(id, o) => {
+                    let Some(q) = m(*id).and_then(|m| m.att.iter().find_map(|a| if let Att::Poll(q) = a { Some(q.clone()) } else { None })) else { return };
+                    if q.until == "closed" { return self.say(ctx, "This poll is closed") }
+                    return self.vote_live(ctx, k, *id, (q.mine != Some(*o)).then_some(*o));
+                }
+                Do::Fetch(f, by) => { if let Some(k) = self.key_of(*by) { self.fetch_big(ctx, k, f) } return }
+                _ => {}
+            }
+        }
         match a {
             Do::Reply(id) => { self.reply.insert(key.clone(), id); ctx.memory_mut(|m| m.request_focus(Id::unique(("draft", key, self.salt)))) }
             Do::Edit(id, s) => if let Some(m) = self.msgs_mut(v).iter_mut().find(|m| m.id == id) && m.text != s { m.text = s; m.edited = true },
@@ -254,6 +280,10 @@ impl App {
             Do::Jump(id) => if self.msgs(v).iter().any(|m| m.id == id) { self.flash = Some((id, ctx.input(|i| i.time))); self.jump_to = Some((id, 4)); ctx.request_repaint() } else { self.say(ctx, "That message was deleted") },
             Do::Chan(n) => if let View::Chan(c, _) = v && let Some(id) = self.d.comms[c].groups.iter().flat_map(|g| &g.chans).find(|x| x.name == n && self.sees(c, x.id)).map(|x| x.id) { self.go(View::Chan(c, id)) },
             Do::Invite(k) => self.go_comm(k),
+            Do::Fetch(..) => {}
+            Do::Hold(h, on) => self.big_do(&h, Some(on)),
+            Do::Drop(h) => self.big_do(&h, None),
+            Do::Folder(p) => self.show_in_folder(&p),
         }
     }
 
@@ -373,9 +403,11 @@ impl App {
                     ui.allocate_ui_with_layout(vec2(maxw, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_max_width(maxw);
                         if let Some((id, buf)) = &mut self.editing && *id == m.id {
+                            let enter = self.prefs.send_enter == 0;
+                            let done = ui.memory(|m| m.has_focus(Id::unique(("edit", *id, self.salt)))) && enter_with(ui, |m| if enter { !m.shift } else { m.command });
                             let r = area_field(ui, ("edit", *id, self.salt), buf, "Edit your message", 1, maxw);
-                            let (mut save, mut cancel) = (false, false);
-                            ui.horizontal(|ui| { save = btn_s(ui, Kind::Primary, None, "Save").clicked(); cancel = btn_s(ui, Kind::Ghost, None, "Cancel").clicked() });
+                            let (mut save, mut cancel) = (done, false);
+                            ui.horizontal(|ui| { save |= btn_s(ui, Kind::Primary, None, "Save").clicked(); cancel = btn_s(ui, Kind::Ghost, None, "Cancel").clicked() });
                             if !r.has_focus() && !r.lost_focus() && !save { r.request_focus() }
                             if ui.input(|i| i.key_pressed(Key::Escape)) { cancel = true }
                             if save { let (id, s) = self.editing.take().unwrap(); acts.push(Do::Edit(id, s)) } else if cancel { self.editing = None }
@@ -420,7 +452,7 @@ impl App {
                             who.dedup();
                             for (k, u) in who.iter().take(3).enumerate() { let c = pos2(r.left() + 18.0 + k as f32 * 15.0, r.center().y); ui.painter().circle_filled(c, 11.0, p.raised); art::paint_avatar(ui.painter(), c, 9.5, self.user(*u).seed, 0, false); }
                             let x = r.left() + 34.0 + who.len().min(3) as f32 * 14.0;
-                            let w = text_l(ui.painter(), pos2(x, r.center().y), &format!("{} replies", m.thread.len()), font(13.5, W::S), p.sky, 100.0);
+                            let w = text_l(ui.painter(), pos2(x, r.center().y), &if m.thread.len() == 1 { "1 reply".to_owned() } else { format!("{} replies", m.thread.len()) }, font(13.5, W::S), p.sky, 100.0);
                             text_l(ui.painter(), pos2(x + w + 8.0, r.center().y), &format!("last at {}", m.thread.last().unwrap().at), font(12.5, W::R), p.faint, 120.0);
                             if resp.clicked() { acts.push(Do::Thread(m.id)) }
                         }
@@ -470,7 +502,7 @@ impl App {
             if menu_item(ui, i::IMAGE, "Copy picture", "", false).clicked() { acts.push(Do::CopyPic(x.clone())) }
             if menu_item(ui, i::DOWNLOAD_SIMPLE, "Save picture", "", false).clicked() { acts.push(Do::SavePic(x)) }
         }
-        if let Some(f) = m.att.iter().find_map(|a| match a { Att::File(f) | Att::Clip(f) => Some(f.clone()), _ => None }) && menu_item(ui, i::DOWNLOAD_SIMPLE, "Download file", "", false).clicked() { acts.push(Do::Save(f)) }
+        if let Some(f) = m.att.iter().find_map(|a| match a { Att::File(f) | Att::Clip(f) if f.big.is_none() => Some(f.clone()), _ => None }) && menu_item(ui, i::DOWNLOAD_SIMPLE, "Download file", "", false).clicked() { acts.push(Do::Save(f)) }
         if (sel.is_some() || !m.text.is_empty()) && menu_item(ui, i::COPY, if sel.is_some() { "Copy selection" } else { "Copy text" }, "", false).clicked() { acts.push(Do::Copy(sel.unwrap_or(m.text.clone()))) }
         if menu_item(ui, i::LINK, "Copy link", "", false).clicked() { acts.push(Do::Copy(format!("porchlight://message/{}", m.id))) }
         if comm.is_none_or(|c| self.can(c, "Pin and remove messages")) && menu_item(ui, i::PUSH_PIN, if m.pinned { "Unpin" } else { "Pin" }, "", false).clicked() { acts.push(Do::Pin(m.id)) }
@@ -594,6 +626,7 @@ impl App {
                     }
                     ui.data_mut(|d| d.insert_temp(id, st));
                 }
+                Att::File(f) if f.big.is_some() => self.big_file(ui, f, ai, m.by, full, acts),
                 Att::File(f) => {
                     let (r, _) = ui.allocate_exact_size(vec2(full.min(360.0), 58.0), Sense::hover());
                     ui.painter().rect_filled(r, 11.0, p.raised);
@@ -680,7 +713,8 @@ impl App {
                             if mine { ui.painter().text(r.right_center() - vec2(56.0, 0.0), Align2::CENTER_CENTER, i::CHECK_CIRCLE, ico_fill(16.0), p.accent_text()); }
                             if resp.clicked() { acts.push(Do::Vote(m.id, k)) }
                         }
-                        label(ui, if q.until.is_empty() { format!("{total} votes") } else { format!("{total} votes · {}", q.until) }, 12.5, W::R, p.sub);
+                        let words = if total == 1 { "1 vote".to_owned() } else { format!("{total} votes") };
+                        label(ui, if q.until.is_empty() { words } else { format!("{words} · {}", q.until) }, 12.5, W::R, p.sub);
                     });
                 }
                 Att::Invite(k) => {
@@ -694,6 +728,58 @@ impl App {
                     at(ui, UiBuilder::new().id_salt(("inv", ai)).max_rect(Rect::from_min_size(pos2(r.right() - 78.0, r.center().y - 15.0), vec2(66.0, 30.0))), |ui| if btn_s(ui, Kind::Primary, None, "Visit").clicked() { acts.push(Do::Invite(*k)) });
                 }
             }
+        }
+    }
+
+    /// A file too big to copy to everyone, which comes straight from whoever shared it.
+    fn big_file(&mut self, ui: &mut Ui, f: &FileRef, ai: usize, by: usize, full: f32, acts: &mut Vec<Do>) {
+        use crate::media::Src;
+        use porchlight_core::files::State;
+        let p = pal();
+        let Some(h) = f.big else { return };
+        let mine = by == ME;
+        let (st, here) = self.big_state(&h, mine, ui.input(|i| i.time));
+        let film = crate::media::is_video(&f.name);
+        let name = self.user(by).name.split(' ').next().unwrap_or("").to_owned();
+        let (r, _) = ui.allocate_exact_size(vec2(full.min(420.0), 72.0), Sense::hover());
+        ui.painter().rect_filled(r, 11.0, p.raised);
+        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(10.0, 12.0), Vec2::splat(46.0)), 10.0, alpha(p.rose, 0.2));
+        ui.painter().text(r.min + vec2(33.0, 35.0), Align2::CENTER_CENTER, if film { i::FILM_STRIP } else { i::FILE_TEXT }, ico_fill(24.0), p.rose);
+        let part = |n: u64| FileRef { name: String::new(), src: Src::Bytes(Default::default()), len: n, big: None }.size();
+        let left = |g: &porchlight_core::files::Progress| if g.speed == 0 { String::new() } else { let s = (g.len - g.got.min(g.len)) / g.speed.max(1); if s >= 3600 { format!(", {} h {} min left", s / 3600, s % 3600 / 60) } else if s >= 60 { format!(", {} min left", s.div_ceil(60)) } else { format!(", {} s left", s.max(1)) } };
+        // What it says, the buttons, and how full the bar is.
+        let (words, btns, bar): (String, Vec<(&str, &str, Do)>, Option<f32>) = match &st {
+            _ if mine => (if here { format!("{}. Shared from your computer, so leave it where it is", f.size()) } else { "You moved or changed it, so nobody can get it".into() }, vec![], None),
+            None => (format!("{}. Comes straight from {name}'s computer", f.size()), vec![(i::DOWNLOAD_SIMPLE, "Download", Do::Fetch(f.clone(), by))], None),
+            Some(g) => {
+                let much = g.got as f32 / g.len.max(1) as f32;
+                match &g.state {
+                    State::Going => (format!("{} of {}, {}/s{}", part(g.got), f.size(), part(g.speed), left(g)), vec![(i::X, "Stop and throw away", Do::Drop(h)), (i::PAUSE, "Pause", Do::Hold(h, true))], Some(much)),
+                    State::Waiting => (format!("{} of {}. Goes on when {name} is online", part(g.got), f.size()), vec![(i::X, "Stop and throw away", Do::Drop(h)), (i::PAUSE, "Pause", Do::Hold(h, true))], Some(much)),
+                    State::Paused => (format!("Paused at {} of {}", part(g.got), f.size()), vec![(i::X, "Stop and throw away", Do::Drop(h)), (i::PLAY, "Go on", Do::Hold(h, false))], Some(much)),
+                    State::Checking => ("Checking that everything arrived".into(), vec![], Some(1.0)),
+                    State::Failed(e) => (e.clone(), vec![(i::X, "Stop and throw away", Do::Drop(h)), (i::ARROW_CLOCKWISE, "Try again", Do::Fetch(f.clone(), by))], None),
+                    State::Done(at) if !at.exists() => (format!("{}. No longer in your Downloads", f.size()), vec![(i::DOWNLOAD_SIMPLE, "Download again", Do::Fetch(f.clone(), by))], None),
+                    State::Done(at) => {
+                        let mut b = vec![(i::FOLDER_OPEN, "Show in folder", Do::Folder(at.clone()))];
+                        if film { b.push((i::PLAY, "Play", Do::Play(FileRef { src: Src::Path(at.clone()), ..f.clone() }))) }
+                        (format!("{}. In your Downloads", f.size()), b, None)
+                    }
+                }
+            }
+        };
+        let end = r.right() - 10.0 - btns.len() as f32 * 36.0;
+        text_l(ui.painter(), pos2(r.left() + 68.0, r.top() + if bar.is_some() { 21.0 } else { 27.0 }), &f.name, font(14.0, W::S), p.text, end - r.left() - 74.0);
+        text_l(ui.painter(), pos2(r.left() + 68.0, r.top() + if bar.is_some() { 40.0 } else { 47.0 }), &words, font(12.5, W::R), if matches!(st, Some(porchlight_core::files::Progress { state: State::Failed(_), .. })) || mine && !here { p.rose } else { p.sub }, end - r.left() - 74.0);
+        if let Some(b) = bar {
+            let t = Rect::from_min_size(pos2(r.left() + 68.0, r.top() + 54.0), vec2(end - r.left() - 76.0, 6.0));
+            ui.painter().rect_filled(t, 3.0, p.active);
+            ui.painter().rect_filled(t.with_max_x(t.left() + (t.width() * b).max(6.0)), 3.0, p.accent);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        for (k, (icon, tip, what)) in btns.into_iter().enumerate() {
+            let b = Rect::from_center_size(pos2(r.right() - 26.0 - k as f32 * 36.0, r.center().y), Vec2::splat(34.0));
+            at(ui, UiBuilder::new().id_salt(("big", ai, k)).max_rect(b), |ui| if icon_btn_ex(ui, icon, 34.0, tip, false, None).clicked() { acts.push(what) });
         }
     }
 
@@ -874,7 +960,7 @@ impl App {
                     }
                     if on { if icon_btn_ex(ui, i::STOP, 34.0, "Stop recording", false, None).clicked() { self.audio.stop() } }
                     else { let _ = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover()); }
-                    if icon_btn_ex(ui, i::PAPER_PLANE_RIGHT, 34.0, "Send voice message", false, Some(p.accent_text())).clicked() {
+                    if icon_btn_ex(ui, i::PAPER_PLANE_RIGHT, 34.0, "Send voice message", false, Some(p.accent_text())).clicked() | (ui.memory(|m| m.focused().is_none()) && enter_with(ui, |_| true)) {
                         self.rec = None;
                         match self.audio.finish() { Some(v) => post_att = Some(Att::Voice(v)), None => self.say(ui.ctx(), "Too short. Hold on a moment longer") }
                     }
@@ -964,12 +1050,14 @@ impl App {
         });
         // Both message boxes keep this line, so they stay level with each other.
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), Sense::hover());
-        let typing = match v { View::Chan(0, ch) if ch == self.d.comms[0].groups[0].chans.get(1).map_or(0, |c| c.id) => Some("Odalys"), View::Dm(k) if self.d.dms[k].with == [3] => Some("Priya"), _ => None };
-        if let Some(n) = typing.filter(|_| self.prefs.typing) {
+        let time = ui.input(|i| i.time);
+        if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_)))) && focus { self.typed(v, time) }
+        let under = if self.real() { self.under_box(v, time) } else { match v { View::Chan(0, ch) if ch == self.d.comms[0].groups[0].chans.get(1).map_or(0, |c| c.id) => Some("Odalys"), View::Dm(k) if self.d.dms[k].with == [3] => Some("Priya"), _ => None }.map(|n| (true, format!("{n} is typing"))) };
+        if let Some((dots, s)) = under.filter(|u| !u.0 || self.prefs.typing) {
             let t = if p.motion { art::now(ui.ctx()) } else { 0.0 };
-            for k in 0..3 { let y = (t * 5.0 - k as f32 * 0.8).sin().max(0.0) * 3.0; ui.painter().circle_filled(pos2(r.left() + 12.0 + k as f32 * 7.0, r.center().y + 1.0 - y), 2.3, p.sub); }
-            art::animate(ui.ctx());
-            text_l(ui.painter(), pos2(r.left() + 36.0, r.center().y + 1.0), &format!("{n} is typing"), font(12.5, W::M), p.sub, r.width() - 40.0);
+            if dots { for k in 0..3 { let y = (t * 5.0 - k as f32 * 0.8).sin().max(0.0) * 3.0; ui.painter().circle_filled(pos2(r.left() + 12.0 + k as f32 * 7.0, r.center().y + 1.0 - y), 2.3, p.sub); } art::animate(ui.ctx()) }
+            else { ui.painter().text(pos2(r.left() + 18.0, r.center().y + 1.0), Align2::CENTER_CENTER, i::CLOCK, ico(14.0), p.sub); }
+            text_l(ui.painter(), pos2(r.left() + if dots { 36.0 } else { 32.0 }, r.center().y + 1.0), &s, font(12.5, W::M), p.sub, r.width() - 40.0);
         }
         if send {
             let s = draft.trim().to_owned();
@@ -1142,6 +1230,7 @@ impl App {
             let r = field(ui, "th", self.s("th"), "Reply in thread", None, w);
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.s("th").trim().is_empty() {
                 let s = std::mem::take(self.s("th"));
+                if let Some(k) = self.to(v) { let ctx = ui.ctx().clone(); self.answer_in(&ctx, k, id, s.trim().into()); return r.request_focus() }
                 self.d.next += 1;
                 let n = Msg { id: self.d.next, by: ME, text: s, at: "Now".into(), day: "Today", reply: None, react: vec![], att: vec![], edited: false, pinned: false, kind: MsgKind::Normal, thread: vec![], quotes: vec![] };
                 if let Some(m) = self.msgs_mut(v).iter_mut().find(|m| m.id == id) { m.thread.push(n) }
@@ -1167,7 +1256,7 @@ impl App {
                     });
                 });
                 ui.add_space(6.0);
-                if k == 0 { ui.horizontal(|ui| { label(ui, format!("{} replies", m.thread.len()), 12.5, W::S, p.sub); let r = ui.available_rect_before_wrap(); ui.painter().hline(r.x_range(), r.top() + 9.0, Stroke::new(1.0, p.line)) }); ui.add_space(6.0) }
+                if k == 0 { ui.horizontal(|ui| { label(ui, match m.thread.len() { 0 => "No replies yet".to_owned(), 1 => "1 reply".into(), n => format!("{n} replies") }, 12.5, W::S, p.sub); let r = ui.available_rect_before_wrap(); ui.painter().hline(r.x_range(), r.top() + 9.0, Stroke::new(1.0, p.line)) }); ui.add_space(6.0) }
             }
         }));
     }

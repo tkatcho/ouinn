@@ -5,18 +5,23 @@ use crate::capture::{Feed, Finder, Quality, Sound, Source, Tap, What};
 use crate::icons as i;
 use crate::kit::*;
 use crate::theme::*;
+use crate::video::{Sending, Slot};
+use porchlight_core::show::{CAMERA, SCREEN};
 use eframe::egui::*;
 
 pub const TALLS: [&str; 4] = ["720p", "1080p", "1440p", "Full size"];
 pub const RATES: [&str; 3] = ["15", "30", "60"];
 const CAMS: [&str; 2] = ["720p", "1080p"];
 
+/// Pictures on their way to a friend, the slot they come from, and how they are made.
+type Out = Option<(Sending, std::sync::Arc<Slot>)>;
+
 /// Everything this computer is showing or listening to for a call.
 #[derive(Default)]
 pub struct Eyes {
     share: Option<Feed>, cam: Option<Feed>, tap: Option<Tap>,
     share_tex: Option<TextureHandle>, cam_tex: Option<TextureHandle>,
-    finder: Finder, found: Vec<(Source, Option<TextureHandle>)>, turn: u32, looked: f64,
+    out: [Out; 2], finder: Finder, found: Vec<(Source, Option<TextureHandle>)>, turn: u32, looked: f64,
     pick: Option<Source>, sound: Sound, /// They chose the sound themselves, so picking something else leaves it alone.
     own_sound: bool,
     /// The settings page wants to see the camera, and when it last said so.
@@ -46,8 +51,24 @@ fn bars(q: &Painter, r: Rect, level: f32, on: Color32, off: Color32) {
 }
 
 impl App {
+    /// Send what I show to the friend in the call, and stop when it is over.
+    fn send_out(&mut self) {
+        let who = (!self.mates().is_empty()).then_some(());
+        let on = [self.call.as_ref().is_some_and(|c| c.sharing.is_some()), self.call.as_ref().is_some_and(|c| c.cam)];
+        for (k, kind) in [SCREEN, CAMERA].into_iter().enumerate() {
+            let feed = if k == 0 { &self.eyes.share } else { &self.eyes.cam };
+            let want = feed.as_ref().filter(|_| on[k]).map(|f| (f.slot(), f.quality.fps)).filter(|_| who.is_some());
+            let Some(l) = &self.live else { continue };
+            let Some((slot, fps)) = want else { if self.eyes.out[k].take().is_some() { l.core.unshow(kind) } continue };
+            if self.eyes.out[k].as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(&o.1, &slot)) { continue }
+            self.eyes.out[k] = None;
+            self.eyes.out[k] = Some((Sending::start(slot.clone(), l.core.show(kind), fps), slot));
+        }
+        if let Some(t) = &self.eyes.tap { t.line(who.filter(|_| on[0]).and_then(|_| Some(self.live.as_ref()?.core.voices()))) }
+    }
     /// Open and close what the call needs, and bring in new pictures. Runs once a frame.
-    pub fn eyes(&mut self, ctx: &Context) {
+    pub fn eyes(&mut self, ctx: &Context) { self.open_eyes(ctx); self.send_out() }
+    fn open_eyes(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         let sharing = self.call.as_ref().is_some_and(|c| c.sharing.is_some());
         let asking = self.modal == Modal_::ShareScreen;
@@ -86,6 +107,7 @@ impl App {
         if let Some(c) = &mut self.call && c.cam { c.cam = false; self.say(ctx, why) }
     }
     pub fn stop_share(&mut self) { if let Some(c) = &mut self.call { c.sharing = None; if c.watching == Some(ME) { c.watching = None } c.split.retain(|w| *w != ME); c.out.retain(|w| *w != ME); } }
+    pub fn cam_button(&mut self, _: &Context) { if let Some(c) = &mut self.call { c.cam = !c.cam } }
     pub fn share_button(&mut self) { if self.call.as_ref().is_some_and(|c| c.sharing.is_some()) { self.stop_share() } else { self.modal = Modal_::ShareScreen } }
 
     /// My camera, if it is on and has sent something. Everyone else sees it the right way around.
@@ -95,7 +117,11 @@ impl App {
         true
     }
     /// How wide my shared picture is for its height.
-    pub fn my_shape(&self) -> Option<f32> { self.eyes.share_tex.as_ref().map(|t| t.aspect_ratio()) }
+    pub fn shape_of(&self, who: usize) -> f32 { if who == ME { self.eyes.share_tex.as_ref() } else { self.picture_of(who, SCREEN) }.map_or(16.0 / 9.0, |t| t.aspect_ratio()) }
+    /// How sharp a friend's screen arrives.
+    pub fn their_share(&self, who: usize) -> Option<(String, String, String)> { let t = self.picture_of(who, SCREEN)?; let [w, h] = t.resolution(); Some((String::new(), format!("{h}p"), format!("Arriving at {w} x {h}. It gets smaller by itself when the connection can't keep up"))) }
+    /// A friend's camera. `false` until the first picture is here.
+    pub fn their_camera(&self, q: &Painter, r: Rect, who: usize, round: impl Into<CornerRadius>) -> bool { let Some(t) = self.picture_of(who, CAMERA) else { return false }; cover(q, r, t, round.into(), false); true }
     /// What I am sharing. `false` if there is nothing real to draw.
     pub fn my_screen(&self, q: &Painter, r: Rect, round: impl Into<CornerRadius>) -> bool {
         if self.eyes.share.is_none() { return false }
@@ -111,7 +137,11 @@ impl App {
         let [w, h] = f.size();
         let name = if f.from.what == What::Window { cased(&f.from.app) } else { f.from.name.clone() };
         let tall = if f.quality.tall == 0 { format!("{h}p") } else { format!("{}p", f.quality.tall) };
-        Some((name, format!("{tall} {}", f.quality.fps), format!("Sending {w} x {h}. {} new pictures in the last second. A still screen needs fewer", f.fps())))
+        let words = match self.eyes.out[0].as_ref().map(|o| o.0.stats()) {
+            Some(s) if s.w > 0 => format!("Sending {} x {}, {} pictures and {:.1} Mbit in the last second. {}", s.w, s.h, s.fps, s.bits as f32 / 1e6, if s.held { "Held back because the connection can't keep up" } else { "A still screen needs fewer" }),
+            _ => format!("Sending {w} x {h}. {} new pictures in the last second. A still screen needs fewer", f.fps()),
+        };
+        Some((name, format!("{tall} {}", f.quality.fps), words))
     }
     pub fn my_sound(&self) -> Option<(String, f32)> { self.eyes.tap.as_ref().filter(|t| t.from != Sound::Off).map(|t| (t.from.name(), t.level())) }
 
@@ -292,6 +322,10 @@ impl App {
     /// Someone's shared screen, real or made up.
     pub fn paint_share(&self, q: &Painter, r: Rect, who: usize, round: impl Into<CornerRadius> + Copy) {
         if who == ME && self.my_screen(q, r, round) { return }
+        if self.real() && who != ME {
+            match self.picture_of(who, SCREEN) { Some(t) => cover(q, r, t, round.into(), false), None => { q.rect_filled(r, round, pal().side); q.text(r.center(), Align2::CENTER_CENTER, "Waiting for the picture", font(15.0, W::S), pal().sub); } }
+            return;
+        }
         art::paint_scene(q, r, self.stream_scene(who), round);
     }
 }

@@ -8,11 +8,13 @@ use crate::media::Med;
 use crate::theme::*;
 use eframe::egui::{self, *};
 
-const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, bool)])]); 4] = [
-    ("Friends", "A handful of people and one good voice channel", i::CAMPFIRE, 0xD97757, 0, &[("Hangout", &[("general", false), ("pictures", false)]), ("Voice", &[("Sofa", true)])]),
-    ("Game group", "Runs, clips and a place to plan them", i::GAME_CONTROLLER, 0x2F7F86, 7, &[("Camp", &[("general", false), ("clips", false), ("strategy", false)]), ("Voice", &[("Main room", true), ("Side room", true)])]),
-    ("Club or class", "Announcements, questions and shared notes", i::GRADUATION_CAP, 0x5F4BA3, 5, &[("Start here", &[("bulletin", false), ("introductions", false)]), ("Together", &[("questions", false), ("resources", false)]), ("Voice", &[("Study hall", true)])]),
-    ("From scratch", "One channel. The rest is up to you", i::HOUSE, 0x8A4A6B, 2, &[("Start", &[("general", false)])]),
+// 0 text, 1 voice, 2 tea room, 3 jukebox, 4 boards, 5 sign-ups, 6 pages, 7 news. See `SORTS`.
+const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, u8)])]); 5] = [
+    ("Hangout", "Chat, a jukebox, two voice rooms and a tea room", i::CAMPFIRE, 0xD97757, 0, &[("The porch", &[("general", 0), ("pictures", 0), ("links", 0)]), ("Together", &[("jukebox", 3), ("plans", 5)]), ("Voice", &[("Sofa", 1), ("Kitchen", 1), ("Tea room", 2)])]),
+    ("Game group", "Clips, runs to sign up for, and music while you play", i::GAME_CONTROLLER, 0x2F7F86, 7, &[("Camp", &[("general", 0), ("clips", 0), ("strategy", 0)]), ("Plans", &[("runs", 5), ("jukebox", 3)]), ("Voice", &[("Main room", 1), ("Side room", 1), ("Tea room", 2)])]),
+    ("Club or class", "News, questions, shared notes and a board", i::GRADUATION_CAP, 0x5F4BA3, 5, &[("Start here", &[("bulletin", 7), ("introductions", 0)]), ("Together", &[("questions", 0), ("notes", 6), ("tasks", 4), ("jukebox", 3)]), ("Voice", &[("Study hall", 1), ("Tea room", 2)])]),
+    ("Music room", "The jukebox first, and people around it", i::MUSIC_NOTE, 0x7A5BB5, 9, &[("Listen", &[("jukebox", 3), ("finds", 0)]), ("Talk", &[("general", 0)]), ("Voice", &[("Listening room", 1), ("Tea room", 2)])]),
+    ("From scratch", "One channel. The rest is up to you", i::HOUSE, 0x8A4A6B, 2, &[("Start", &[("general", 0)])]),
 ];
 
 /// The box near the top of the window that Ctrl K and Ctrl F open. Returns true when it should close.
@@ -26,6 +28,7 @@ impl App {
     pub fn overlays(&mut self, ctx: &Context) {
         self.profile_pop(ctx);
         self.undo_bar(ctx);
+        self.ringing(ctx);
         let p = pal();
         if let Some((s, at)) = self.toast.clone() {
             let age = (ctx.input(|i| i.time) - at) as f32;
@@ -40,6 +43,38 @@ impl App {
                 q.galley_with_override_text_color(r.center() - g.size() * 0.5, g, alpha(p.main, a));
             }
         }
+    }
+
+    /// Somebody is calling.
+    fn ringing(&mut self, ctx: &Context) {
+        let Some(crate::live::Line::In(k, ..)) = self.live.as_ref().map(|l| l.line) else { return };
+        if ctx.viewport_id() != ViewportId::ROOT { return }
+        let p = pal();
+        let Some(u) = (0..self.d.users.len()).find(|u| self.key_of(*u) == Some(k)) else { return };
+        let us = self.user(u).clone();
+        let now = art::now(ctx);
+        art::animate(ctx);
+        let mut act = 0;
+        Area::new(Id::unique("ringing")).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 64.0)).show(ctx, |ui| {
+            Frame::new().fill(p.raised).stroke(Stroke::new(1.5, p.leaf)).corner_radius(18).shadow(Shadow { offset: [0, 12], blur: 44, spread: 0, color: Color32::from_black_alpha(150) }).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                    for n in 0..2 { let k = (now * 0.8 + n as f32 * 0.5).fract(); ui.painter().circle_stroke(r.center(), 24.0 + 10.0 * k, Stroke::new(2.5, alpha(p.leaf, 1.0 - k))); }
+                    avatar(ui.painter(), r.center(), 23.0, &us, None);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| { ui.add_space(8.0); ui.spacing_mut().item_spacing.y = 2.0; label(ui, &us.name, 17.0, W::B, p.text); label(ui, if self.call.is_some() { "is calling. Answering leaves your call" } else { "is calling you" }, 13.5, W::R, p.sub) });
+                    ui.add_space(16.0);
+                    for (k, icon, name, col) in [(2, i::PHONE_DISCONNECT, "Decline", p.rose), (1, i::PHONE, "Answer", p.leaf)] {
+                        let (r, b) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::click());
+                        let b = named(b, Role::Button, name).on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(r, 15.0, if b.hovered() { mix(col, Color32::WHITE, 0.18) } else { col });
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, ico_fill(23.0), ink_on(col));
+                        if b.on_hover_text(name).clicked() { act = k }
+                    }
+                });
+            });
+        });
+        match act { 1 => self.answer(ctx), 2 => self.decline(), _ => {} }
     }
 
     /// A few seconds to take back a removed message.
@@ -166,6 +201,8 @@ impl App {
     pub fn act(&mut self, ctx: &Context, a: Act) {
         match a {
             Act::DeleteMsg(v, id) => self.remove_msg(ctx, v, id),
+            Act::Kick(c, u) | Act::Ban(c, u) if self.space_of(c).is_some() => { let n = self.user(u).name.clone(); let ban = matches!(a, Act::Ban(..)); self.expel(ctx, c, u, ban); self.say(ctx, format!("{n} was {}", if ban { "banned" } else { "removed" })) }
+            Act::Own(c, u) if self.space_of(c).is_some() => { let n = self.user(u).name.clone(); self.hand_to(ctx, c, u); self.say(ctx, format!("{n} is the owner now")) }
             Act::Kick(c, u) | Act::Ban(c, u) => {
                 let cm = &mut self.d.comms[c];
                 cm.members.retain(|x| *x != u);
@@ -189,12 +226,7 @@ impl App {
             Act::DeleteChan(c, id) => {
                 if let Some(n) = self.d.comms[c].chan(id).map(|x| x.name.clone()) { self.d.comms[c].note(i::TRASH, format!("deleted **{n}**")) }
                 for g in &mut self.d.comms[c].groups { g.chans.retain(|x| x.id != id) }
-                self.tabs.retain(|v| *v != View::Chan(c, id));
-                if self.tabs.is_empty() { self.tabs.push(View::Blank) }
-                self.cur = self.cur.min(self.tabs.len() - 1);
-                self.last_chan.remove(&c);
-                if self.call.as_ref().is_some_and(|k| k.at == View::Chan(c, id)) { self.leave_call() }
-                self.back.clear(); self.fwd.clear();
+                self.close_room(c, id);
                 self.say(ctx, "Channel deleted");
             }
             Act::SignOut => { self.leave_call(); self.page = Page::Welcome }
@@ -214,10 +246,45 @@ impl App {
                 modal(ctx, "confirm", 400.0, title, body, |ui| {
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let go = btn(ui, if danger { Kind::Danger } else { Kind::Primary }, None, word).clicked();
+                        let go = btn(ui, if danger { Kind::Danger } else { Kind::Primary }, None, word).clicked() || ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Enter));
                         if go { self.act(ctx, *a) }
                         go | btn(ui, Kind::Ghost, None, "Cancel").clicked()
                     }).inner
+                })
+            }
+            Modal_::Invited(s) => {
+                let Some((s, name, from)) = self.asked().into_iter().find(|x| x.0 == *s) else { self.modal = Modal_::None; return };
+                modal(ctx, "invited", 400.0, &format!("Join {name}?"), &format!("{from} invited you. Everyone in a server keeps a copy of what is said there, and your computers connect to each other."), |ui| {
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let yes = btn(ui, Kind::Primary, None, "Join").clicked();
+                        let no = btn(ui, Kind::Ghost, None, "No thanks").clicked();
+                        if yes || no { self.answer_invite(ctx, s, yes) }
+                        yes || no || btn(ui, Kind::Ghost, None, "Later").clicked()
+                    }).inner
+                })
+            }
+            Modal_::Invite(c) if self.space_of(*c).is_some() => {
+                let (c, s) = (*c, self.space_of(*c).unwrap());
+                let name = self.d.comms[c].name.clone();
+                modal(ctx, "invite", 460.0, "Invite friends", &format!("They get a card asking whether to join {name}."), |ui| {
+                    if !self.can(c, "Invite people") { label(ui, "Your role can't invite people here.", 14.5, W::R, p.sub); return false }
+                    let list = self.d.friends.clone();
+                    if list.is_empty() { empty(ui, i::USERS, "No friends yet", "Add someone with a friend code first, then invite them here."); return false }
+                    ScrollArea::vertical().max_height(330.0).show(ui, |ui| for u in list {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
+                        avatar(ui.painter(), r.left_center() + vec2(20.0, 0.0), 16.0, self.user(u), Some(p.main));
+                        text_l(ui.painter(), r.left_center() + vec2(48.0, 0.0), &self.user(u).name, font(15.0, W::M), p.text, 250.0);
+                        let Some(k) = self.key_of(u) else { continue };
+                        let (let_in, here) = self.rules(c, |s| (s.members.contains_key(&k), s.here().contains(&k))).unwrap_or_default();
+                        let on = self.user(u).status != Status::Offline;
+                        at(ui, UiBuilder::new().id_salt(u).max_rect(Rect::from_min_max(pos2(r.right() - 116.0, r.top() + 9.0), r.max)), |ui| if here { label(ui, "In here", 13.5, W::M, p.sub); } else if btn_ex(ui, if let_in { Kind::Ghost } else { Kind::Soft }, None, if let_in { "Ask again" } else { "Invite" }, 100.0, 30.0, true).clicked() {
+                            let l = self.live.as_ref().unwrap();
+                            let r = l.core.invite(&s, &k);
+                            self.say(ui.ctx(), match r { Ok(_) if on => "Invitation sent".into(), Ok(_) => "They get it when you are both online".into(), Err(e) => e });
+                        });
+                    });
+                    false
                 })
             }
             Modal_::Invite(c) => {
@@ -248,7 +315,7 @@ impl App {
                 let groups: Vec<String> = self.d.comms[*c].groups.iter().map(|g| g.name.clone()).collect();
                 modal(ctx, "newch", 480.0, "Add a channel", "", |ui| {
                     let mut k = *self.i("newch");
-                    let kinds: [(&str, &str, &str, ChanKind); 7] = [(i::HASH, "Text", "Messages, pictures and files", ChanKind::Text), (i::SPEAKER_HIGH, "Voice", "Talk, video and screen sharing", ChanKind::Voice), (i::KANBAN, "Boards", "Cards and columns", ChanKind::App(AppKind::Boards)), (i::CALENDAR_CHECK, "Muster", "Events with sign-ups", ChanKind::App(AppKind::Muster)), (i::BOOK_OPEN, "Pages", "Shared notes", ChanKind::App(AppKind::Pages)), (i::MUSIC_NOTE, "Jukebox", "A shared music queue", ChanKind::App(AppKind::Jukebox)), (i::TERMINAL_WINDOW, "Keepside", "Your game server", ChanKind::App(AppKind::Console))];
+                    let kinds: [(&str, &str, &str, ChanKind); 8] = [(i::HASH, "Text", "Messages, pictures and files", ChanKind::Text), (i::SPEAKER_HIGH, "Voice", "Talk, video and screen sharing", ChanKind::Voice), (i::COFFEE, "Tea room", "A voice room for being away", ChanKind::Voice), (i::KANBAN, "Boards", "Cards and columns", ChanKind::App(AppKind::Boards)), (i::CALENDAR_CHECK, "Muster", "Events with sign-ups", ChanKind::App(AppKind::Muster)), (i::BOOK_OPEN, "Pages", "Shared notes", ChanKind::App(AppKind::Pages)), (i::MUSIC_NOTE, "Jukebox", "A shared music queue", ChanKind::App(AppKind::Jukebox)), (i::TERMINAL_WINDOW, "Keepside", if self.real() { "Not available yet" } else { "Your game server" }, ChanKind::App(AppKind::Console))];
                     for l in kinds.chunks(2).enumerate() { ui.horizontal(|ui| for (j, (icon, n, d, _)) in l.1.iter().enumerate() {
                         let id = l.0 * 2 + j;
                         let (r, resp) = ui.allocate_exact_size(vec2(236.0, 56.0), Sense::click());
@@ -258,12 +325,14 @@ impl App {
                         ui.painter().text(r.left_center() + vec2(25.0, 0.0), Align2::CENTER_CENTER, *icon, ico_fill(22.0), p.accent_text());
                         text_l(ui.painter(), r.left_center() + vec2(48.0, -9.0), n, font(14.5, W::S), p.text, 180.0);
                         text_l(ui.painter(), r.left_center() + vec2(48.0, 10.0), d, font(12.5, W::R), p.sub, 180.0);
-                        if resp.clicked() { k = id }
+                        if resp.clicked() { if self.real() && id == 7 { self.say(ui.ctx(), "Keepside isn't available yet") } else if self.real() && kinds[id].3 == ChanKind::App(AppKind::Jukebox) && self.juke_room(*c).is_some() { self.say(ui.ctx(), "This server has a jukebox already") } else { k = id } }
                     }); }
+                    if self.real() && (k == 7 || kinds[k].3 == ChanKind::App(AppKind::Jukebox) && self.juke_room(*c).is_some()) { k = 0 }
                     *self.i("newch") = k;
                     ui.add_space(6.0);
                     label(ui, "Name", 13.5, W::S, p.sub);
-                    field(ui, "ncn", self.s("ncn"), if k == 1 { "Sofa" } else { "new-ideas" }, Some(kinds[k].0), 480.0);
+                    first(ui, "ncn", self.s("ncn").is_empty());
+                    field(ui, "ncn", self.s("ncn"), match k { 1 => "Sofa", 2 => "Tea room", _ => "new-ideas" }, Some(kinds[k].0), 480.0);
                     let mut g = (*self.i("newch_group")).min(groups.len().saturating_sub(1));
                     ui.horizontal(|ui| { label(ui, "In", 14.0, W::M, p.sub); ComboBox::from_id_salt("grp").selected_text(groups.get(g).cloned().unwrap_or_default()).show_ui(ui, |ui| for (n, x) in groups.iter().enumerate() { ui.selectable_value(&mut g, n, x); }) });
                     *self.i("newch_group") = g;
@@ -272,15 +341,15 @@ impl App {
                     role_chips(ui, &self.d.comms[*c], &mut who);
                     self.new_access = who;
                     let ok = !self.s("ncn").trim().is_empty();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add channel", 0.0, 38.0, ok).clicked() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add channel", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)) {
                         let mut n = std::mem::take(self.s("ncn")).trim().to_owned();
-                        if k != 1 { n = n.to_lowercase().replace(' ', "-") }
+                        if k != 1 && k != 2 { n = n.to_lowercase().replace(' ', "-") }
                         self.d.next += 1;
                         let id = self.d.next;
                         let access = std::mem::take(&mut self.new_access);
                         self.d.comms[*c].note(i::HASH, format!("added **{n}**"));
-                        if self.d.comms[*c].groups.is_empty() { self.d.comms[*c].groups.push(Group { name: "Channels".into(), open: true, chans: vec![] }) }
-                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: kinds[k].0, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, access, writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] });
+                        if self.d.comms[*c].groups.is_empty() { self.d.comms[*c].groups.push(Group { id: 0, name: "Channels".into(), open: true, chans: vec![] }) }
+                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: kinds[k].0, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, access, writers: vec![], away: k == 2, muted: false, msgs: vec![], voice: vec![] });
                         self.go(View::Chan(*c, id));
                         true
                     } else { false }).inner
@@ -356,12 +425,13 @@ impl App {
             Modal_::HandOver(c) => self.hand_over(ctx, *c),
             Modal_::Install(k) => {
                 let a = &STORE[*k];
+                if self.real() && !app_works(*k) { self.modal = Modal_::None; return self.say(ctx, format!("{} isn't available yet", a.name)) }
                 modal(ctx, "install", 440.0, &format!("Add {}", a.name), "Pick a community you help run.", |ui| {
                     let mine: Vec<usize> = (0..self.d.comms.len()).filter(|c| self.can(*c, "Manage apps")).collect();
                     let mut sel = *self.i("inst");
                     if !mine.contains(&sel) { let Some(c) = mine.first() else { label(ui, "None of your roles can add apps yet.", 14.5, W::R, p.sub); return false }; sel = *c }
                     for c in mine {
-                        let has = self.installed.contains(&(c, *k));
+                        let has = self.has_app(c, *k);
                         let cm = &self.d.comms[c];
                         let (r, resp) = row(ui, 50.0, sel == c, &cm.name);
                         let tl = Rect::from_center_size(r.left_center() + vec2(26.0, 0.0), vec2(32.0, 36.0));
@@ -375,14 +445,14 @@ impl App {
                     label(ui, format!("{} will be able to", a.name), 14.0, W::S, p.sub);
                     for n in a.needs { ui.horizontal(|ui| { ui.label(icf(i::CHECK_CIRCLE, 17.0, p.leaf)); label(ui, *n, 14.5, W::R, p.text) }); }
                     ui.add_space(6.0);
-                    let has = self.installed.contains(&(sel, *k));
+                    let has = self.has_app(sel, *k);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add", 90.0, 38.0, !has).clicked() {
                         self.installed.insert((sel, *k));
                         self.say(ui.ctx(), format!("{} is ready", a.name));
                         if let Some(kind) = a.kind {
                             self.d.next += 1;
                             let id = self.d.next;
-                            if self.d.comms[sel].groups.is_empty() { self.d.comms[sel].groups.push(Group { name: "Apps".into(), open: true, chans: vec![] }) }
+                            if self.d.comms[sel].groups.is_empty() { self.d.comms[sel].groups.push(Group { id: 0, name: "Apps".into(), open: true, chans: vec![] }) }
                             self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] });
                             self.go(View::Chan(sel, id));
                         }
@@ -394,6 +464,7 @@ impl App {
             Modal_::NewCard(col) => {
                 let col = *col;
                 modal(ctx, "card", 420.0, "New card", "", |ui| {
+                    first(ui, "nc", self.s("nc").is_empty());
                     field(ui, "nc", self.s("nc"), "What needs doing?", None, 420.0);
                     let mut tag = *self.i("nctag");
                     ui.add_space(4.0);
@@ -402,7 +473,7 @@ impl App {
                     *self.i("nctag") = tag;
                     ui.add_space(8.0);
                     let ok = !self.s("nc").trim().is_empty();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); self.d.cards.push(BoardCard { title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } go }).inner
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); { let c = Self::comm_of(self.view()); self.load_stuff(c); } self.d.cards.push(BoardCard { id: 0, title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } go }).inner
                 })
             }
             Modal_::NewPoll(v) => self.poll_editor(ctx, *v),
@@ -434,16 +505,7 @@ impl App {
                 modal(ctx, "leave", 400.0, &format!("Leave {name}?"), "You'll need a new invite to come back.", |ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let go = btn(ui, Kind::Danger, None, "Leave").clicked();
                     if go {
-                        self.leave_call();
-                        self.d.comms.remove(c);
-                        let fix = |v: &View| match *v { View::Chan(x, _) | View::Mod(x) if x == c => None, View::Chan(x, ch) if x > c => Some(View::Chan(x - 1, ch)), View::Mod(x) if x > c => Some(View::Mod(x - 1)), v => Some(v) };
-                        self.tabs = self.tabs.iter().filter_map(fix).collect();
-                        self.popped.retain_mut(|x| if let Some(v) = fix(&x.1) { x.1 = v; true } else { false });
-                        if self.tabs.is_empty() { self.tabs.push(View::Friends) }
-                        self.cur = self.cur.min(self.tabs.len() - 1);
-                        self.back.clear(); self.fwd.clear(); self.last_chan.clear();
-                        self.installed = self.installed.iter().filter(|x| x.0 != c).map(|x| (if x.0 > c { x.0 - 1 } else { x.0 }, x.1)).collect();
-                        for n in &mut self.d.notices { n.go = n.go.and_then(|(x, h)| if x == c { None } else { Some((if x > c { x - 1 } else { x }, h)) }) }
+                        self.leave_space(c);
                         self.page = Page::App;
                     }
                     go | btn(ui, Kind::Ghost, None, "Stay").clicked()
@@ -511,7 +573,7 @@ impl App {
                     if resp.clicked() { *self.i("tmpl") = k; *self.i("create") = 2; self.s("cname").clear() }
                 }
                 ui.add_space(8.0);
-                if btn_ex(ui, Kind::Soft, Some(i::DOWNLOAD_SIMPLE), "Import from a server template", 500.0, 40.0, true).clicked() { *self.i("create") = 1; self.s("import").clear() }
+                if !self.real() && btn_ex(ui, Kind::Soft, Some(i::DOWNLOAD_SIMPLE), "Import from a server template", 500.0, 40.0, true).clicked() { *self.i("create") = 1; self.s("import").clear() }
                 false
             }
             1 => {
@@ -529,7 +591,7 @@ impl App {
             }
             _ => {
                 let k = *self.i("tmpl");
-                let s = STARTERS.get(k).copied().unwrap_or(("Imported", "", i::DOOR_OPEN, 0x34608A, 1, &[("Information", &[("rules", false), ("news", false)]), ("Chat", &[("general", false), ("off-topic", false)]), ("Voice", &[("Lounge", true), ("Gaming", true)])]));
+                let s = STARTERS.get(k).copied().unwrap_or(("Imported", "", i::DOOR_OPEN, 0x34608A, 1, &[("Information", &[("rules", 0), ("news", 0)]), ("Chat", &[("general", 0), ("off-topic", 0)]), ("Voice", &[("Lounge", 1), ("Gaming", 1)])]));
                 let (r, _) = ui.allocate_exact_size(vec2(500.0, 120.0), Sense::hover());
                 art::paint_scene(ui.painter(), r, s.4, 14);
                 let t0 = Rect::from_center_size(r.center(), vec2(66.0, 74.0));
@@ -575,37 +637,41 @@ impl App {
                 for (k, s) in ["Text, voice and shared tools in one window,", "for groups that make things, play things or just talk."].iter().enumerate() { ui.painter().text(pos2(x, y + 148.0 + k as f32 * 27.0), Align2::LEFT_CENTER, *s, font(19.0, W::M), Color32::from_rgb(255, 240, 226)); }
             }
             let w = 384.0;
-            let cr = Rect::from_center_size(if wide { pos2(r.right() - r.width() * 0.07 - w * 0.5, r.center().y) } else { r.center() }, vec2(w, 470.0));
+            let cr = Rect::from_center_size(if wide { pos2(r.right() - r.width() * 0.07 - w * 0.5, r.center().y) } else { r.center() }, vec2(w, if *self.i("auth") == 0 { 376.0 } else { 440.0 }));
             ui.painter().add(Shadow { offset: [0, 18], blur: 60, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(cr, 22));
             ui.painter().rect_filled(cr, 22.0, p.main);
             at(ui, UiBuilder::new().max_rect(cr.shrink(30.0)), |ui| {
                 let iw = w - 60.0;
-                let mut mode = *self.i("auth");
+                let mode = *self.i("auth");
                 if !wide { art::paint_mark(ui.painter(), Rect::from_min_size(ui.cursor().min, vec2(34.0, 38.0)), true); ui.add_space(46.0) }
-                label(ui, if mode == 0 { "Welcome back" } else { "Make an account" }, 28.0, W::D, p.text);
-                ui.add_space(8.0);
-                seg(ui, "auth", &mut mode, &["Sign in", "New here"]);
-                *self.i("auth") = mode;
-                ui.add_space(8.0);
-                if mode == 1 { label(ui, "What should people call you?", 13.5, W::S, p.sub); field(ui, "a_n", self.s("a_n"), "Wren", None, iw); }
-                label(ui, "Email", 13.5, W::S, p.sub);
-                field(ui, "a_e", self.s("a_e"), "you@example.com", None, iw);
+                label(ui, if mode == 0 { "Come in" } else { "Welcome back" }, 28.0, W::D, p.text);
+                ui.add_space(6.0);
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                let ctx = ui.ctx().clone();
                 if mode == 0 {
-                    label(ui, "Password", 13.5, W::S, p.sub);
-                    let mut pw = std::mem::take(self.s("a_p"));
-                    Frame::new().fill(if p.dark { p.rail } else { p.raised }).stroke(Stroke::new(1.0, p.line)).corner_radius(9).inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| ui.horizontal(|ui| { ui.set_height(34.0); ui.add(TextEdit::singleline(&mut pw).password(true).frame(Frame::NONE).desired_width(iw - 20.0).font(font(14.0, W::R)).text_color(p.text)) }));
-                    *self.s("a_p") = pw;
+                    label(ui, "What should people call you?", 13.5, W::S, p.sub);
+                    field(ui, "a_n", self.s("a_n"), "Wren", None, iw);
+                    ui.add_space(8.0);
+                    let ok = !self.s("a_n").trim().is_empty();
+                    if btn_ex(ui, Kind::Primary, None, "Start", iw, 44.0, ok).clicked() || ok && enter { let n = std::mem::take(self.s("a_n")); if let Err(e) = self.move_in(&ctx, &n, None) { self.say(&ctx, e) } }
+                    ui.add_space(4.0);
+                    ui.add(Label::new(t("No email, no password. Your app makes a key that stays on this computer.", 13.5, W::R, p.sub)).wrap());
+                } else {
+                    label(ui, "Your recovery text", 13.5, W::S, p.sub);
+                    field(ui, "a_r", self.s("a_r"), "porch-secret-", None, iw);
+                    label(ui, "What should people call you?", 13.5, W::S, p.sub);
+                    field(ui, "a_n", self.s("a_n"), "Wren", None, iw);
+                    ui.add_space(8.0);
+                    let ok = !self.s("a_n").trim().is_empty() && !self.s("a_r").trim().is_empty();
+                    if btn_ex(ui, Kind::Primary, None, "Bring me back", iw, 44.0, ok).clicked() || ok && enter {
+                        let (n, r) = (self.s("a_n").clone(), self.s("a_r").clone());
+                        if !porchlight_core::is_recovery(&r) { self.say(&ctx, "That isn't a recovery text") }
+                        else { match self.move_in(&ctx, &n, Some(&r)) { Ok(()) => { self.s("a_r").clear(); self.say(&ctx, "Add your friends again and your messages come back") } Err(e) => self.say(&ctx, e) } }
+                    }
                 }
-                ui.add_space(12.0);
-                if btn_ex(ui, Kind::Primary, None, if mode == 0 { "Sign in" } else { "Come in" }, iw, 44.0, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let n = std::mem::take(self.s("a_n"));
-                    if mode == 1 && !n.trim().is_empty() { self.d.users[ME].name = n.trim().into() }
-                    self.s("a_p").clear();
-                    self.page = Page::App;
-                    let v = self.view(); self.to_end(v);
-                }
-                ui.add_space(8.0);
-                ui.add(Label::new(t("This is a demo of the interface. Nothing you type here is checked or sent anywhere.", 13.5, W::R, p.sub)).wrap());
+                ui.add_space(14.0);
+                if btn_ex(ui, Kind::Soft, None, if mode == 0 { "I have a recovery text" } else { "I'm new here" }, iw, 38.0, true).clicked() { *self.i("auth") = 1 - mode }
+                if btn_ex(ui, Kind::Ghost, None, "Look around with made-up people", iw, 38.0, true).clicked() { self.page = Page::App; let v = self.view(); self.to_end(v) }
             });
         });
     }

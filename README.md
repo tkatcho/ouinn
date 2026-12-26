@@ -1,9 +1,9 @@
 # Porchlight
 
-A desktop community chat interface in pure Rust, built with [egui](https://github.com/emilk/egui).
-It is the interface only: no server, no network and no calls between people. The microphone, camera, screen
-sharing and voice messages are real, but stay on your computer. Everything else runs on
-in-memory demo data and resets when you close it.
+A desktop chat app in pure Rust, built with [egui](https://github.com/emilk/egui).
+
+Direct messages, calls and shared servers are real and go straight from computer to computer. There is no company
+server in the middle that keeps anything.
 
 ## Run it
 
@@ -12,12 +12,72 @@ in-memory demo data and resets when you close it.
 Needs Rust 1.95 or newer (`rustup update stable`). On Windows, use the default MSVC toolchain.
 On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 
+## How friends work
+
+- Start with a name. The app makes a secret key, and your friend code (`porch-...`) comes from it.
+- Send a friend your code. It is hidden in Settings, Account, with a copy button. They add it under Friends, you say yes, and you are connected.
+- Everyone keeps their own copy of the conversation. What you write while a friend is away waits on your computer
+  and is handed over when you are both online. Each message is signed, and both sides end up with the same order.
+- On Windows, closing the window leaves the app running by the clock, so messages and calls still arrive. Quit from
+  the icon there, or from the menu on the lantern.
+- Settings, Account has a recovery text. It is the only way to be yourself again on another computer. Whoever has
+  it can be you, so keep it private.
+- Connections use [iroh](https://github.com/n0-computer/iroh). It finds a direct way between the two computers, and
+  uses its public relays when there is none. What passes through a relay is encrypted and cannot be read there.
+- Files up to 25 MB are copied to both of you. Bigger ones stay on the computer of whoever shares them and are fetched
+  straight from there, so leave them where they are. A download can be paused, and goes on after a restart.
+- Screens, cameras and drawings go along in calls. The picture gets smaller by itself when the connection cannot keep up.
+
+Your data is in `%LOCALAPPDATA%\Porchlight` on Windows and `~/.local/share/Porchlight` on Linux. Messages are not
+encrypted on your own disk. On Windows the secret key is locked to your Windows account.
+
+## Servers
+
+- Make one from a template, then invite friends from the menu on its name. They say yes, and everyone in it keeps a copy.
+- People in a server connect to each other even when they are not friends. Whoever is online passes on what was
+  missed, so the more people are around, the sooner everybody is up to date.
+- Channels, roles, boards, sign-ups, pages and the jukebox are shared. Every change is signed, and each computer
+  checks for itself whether that person was allowed to make it.
+- A private channel is hidden by the app from people without the right role, but their computers do hold its
+  messages. Don't use one for real secrets.
+- Voice rooms connect everyone with everyone. Four people is comfortable. More works, but asks a lot of upload.
+
+## Jukebox
+
+Paste a link from YouTube or YouTube Music and vote. The song with most votes is next. Opening the
+jukebox joins in where the song is now, and leaving it stops the music. A server has one jukebox, and a small note on its
+icon shows that something is playing. It plays in YouTube's own player, which stays visible while it plays. Some songs may not
+be played outside YouTube. Those are passed over and stay in the list with the reason. The player is only on Windows so far and uses WebView2, which is part of Windows 11.
+
+## Updates
+
+Settings, Account, Updates looks at the releases page of this project, only when you ask. A download is only
+installed when its checksum matches. To publish one, raise `version` in `Cargo.toml` and push a tag like `v0.2.1`.
+`.github/workflows/release.yml` does the rest.
+
+## Not there yet
+
+Several apps on the shelf (they say so), invite links, webhooks, phone apps, and big calls that don't lean on
+everyone's upload.
+
+Pictures in calls are made small by the processor. With [NASM](https://nasm.us) installed while building, that takes
+about half the work.
+
+`PORCHLIGHT_HOME=folder` runs with its data somewhere else, which is how two copies can run on one computer.
+
 ## Where things are
 
 | File | What it holds |
 | --- | --- |
+| `core/` | Everything without a window: messages, saving, keys, connections and voice packets |
+| `src/live.rs` | Joins the window to the core |
+| `src/world.rs` | Servers shared with others: what changed here, and what others changed |
+| `src/juke.rs` | The jukebox: links, votes, staying in step, YouTube's player |
+| `src/update.rs` | Looking for and installing new versions |
+| `src/keep.rs` | What the window remembers between starts |
+| `src/door.rs` | The icon by the clock, hiding, one copy at a time |
 | `src/app.rs` | State, tabs, pop-out windows, community rail, sidebar, shortcuts |
-| `src/data.rs` | Data types and all demo content. Replace `Data::demo()` to connect a backend |
+| `src/data.rs` | Data types and all demo content. `Data::demo()` is the made-up world |
 | `src/theme.rs` | Palettes, custom theme builder, fonts |
 | `src/kit.rs` | Buttons, toggles, fields, rich text, dialogs |
 | `src/art.rs` | Generated avatars, scenes, frames and loops |
@@ -25,11 +85,12 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
 | `src/audio.rs` | Microphone and speakers: voice messages, call sounds, microphone test, choosing devices |
 | `src/clean.rs` | Echo removal, noise removal and an even level |
+| `src/video.rs` | Making pictures small for sending, and large again |
 | `src/capture.rs` | Real screens, windows and cameras, and the sound of a share |
 | `src/views/share.rs` | Choosing what to share, how sharp, with which sound, and the camera |
 | `vendor/deep_filter` | DeepFilterNet 3, the network that takes noise out of voices |
 | `src/views/roles.rs` | What roles allow, private channels, handing over ownership |
-| `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity until there is a network |
+| `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity in the made-up world |
 | `src/views/find.rs` | Search panel |
 | `src/media.rs`, `src/views/files.rs` | Loading, pasting, saving and copying files, plus polls |
 | `src/views/float.rs` | Docked messages panel and bubble |
@@ -43,5 +104,5 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 
 ## Credits
 
-Code: MIT. Noise network: DeepFilterNet (MIT or Apache 2.0). Echo removal: sonora, from WebRTC (BSD). Fonts: SIL Open Font License. Icons: Phosphor (MIT). Emoji: Twemoji (CC-BY 4.0).
+Code: MIT. Noise network: DeepFilterNet (MIT or Apache 2.0). Echo removal: sonora, from WebRTC (BSD). Connections: iroh (MIT or Apache 2.0). Database: redb (MIT or Apache 2.0). Voice codec: Opus (BSD). Video codec: OpenH264 (BSD). Fonts: SIL Open Font License. Icons: Phosphor (MIT). Emoji: Twemoji (CC-BY 4.0).
 License texts are in `assets/licenses`. Avatars, banners and the logo are original and drawn by the code.

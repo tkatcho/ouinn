@@ -46,14 +46,15 @@ impl App {
             ui.horizontal_centered(|ui| {
                 label(ui, "Friends", 19.0, W::D, p.text);
                 ui.add_space(10.0);
-                let n = self.d.incoming.len();
+                let n = self.d.incoming.len() + self.asked().len();
                 let req = if n > 0 { format!("Requests ({n})") } else { "Requests".into() };
                 let mut tab = *self.i("friends");
                 seg(ui, "fr", &mut tab, &["Online", "Everyone", &req, "Blocked"]);
                 *self.i("friends") = tab;
+                if self.real() { self.my_code(ui) }
             });
         });
-        if ui.available_width() > 760.0 {
+        if !self.real() && ui.available_width() > 760.0 {
             Panel::right("fr_now").exact_size(286.0).frame(Frame::new().fill(p.main).inner_margin(Margin::same(16))).show_separator_line(true).show(ui, |ui| {
                 label(ui, "Happening now", 17.0, W::D, p.text);
                 ui.add_space(4.0);
@@ -82,9 +83,16 @@ impl App {
         Frame::new().inner_margin(Margin { left: 18, right: 18, top: 14, bottom: 0 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 128.0;
-                let r = field(ui, "fq", self.s("fq"), if tab == 2 { "Add someone by their name, like teo" } else { "Search friends" }, Some(i::MAGNIFYING_GLASS), w);
+                let real = self.real();
+                let r = field(ui, "fq", self.s("fq"), if tab == 2 && real { "Paste a friend code, like porch-abcd" } else if tab == 2 { "Add someone by their name, like teo" } else { "Search friends" }, Some(i::MAGNIFYING_GLASS), w);
                 if btn(ui, Kind::Primary, Some(i::USER_PLUS), "Add").clicked() || (tab == 2 && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
                     let q = std::mem::take(self.s("fq")).trim().trim_start_matches('@').to_lowercase();
+                    if let Some(l) = self.live.as_ref().filter(|_| !q.is_empty()) {
+                        let r = l.core.ask(&q);
+                        *self.i("friends") = 2;
+                        let s = match r { Ok(_) => "Request sent. It arrives when you are both online".into(), Err(e) => { *self.s("fq") = q; e } };
+                        return self.say(ui.ctx(), s)
+                    }
                     match self.d.users.iter().position(|u| u.handle == q) {
                         _ if q.is_empty() => { *self.i("friends") = 2; ui.memory_mut(|m| m.request_focus(Id::unique("fq"))) }
                         Some(u) if self.d.friends.contains(&u) || u == ME => self.say(ui.ctx(), "You already know each other"),
@@ -99,11 +107,11 @@ impl App {
             let sections: Vec<(&str, Vec<usize>, u8)> = match tab {
                 0 => vec![("Online", self.d.friends.iter().copied().filter(|u| self.user(*u).status != Status::Offline && ok(self, *u)).collect(), 0)],
                 1 => vec![("Everyone", self.d.friends.iter().copied().filter(|u| ok(self, *u)).collect(), 0)],
-                2 => vec![("Waiting for you", self.d.incoming.clone(), 1), ("Sent", self.d.outgoing.clone(), 2)],
+                2 => { self.server_invites(ui); vec![("Waiting for you", self.d.incoming.clone(), 1), ("Sent", self.d.outgoing.clone(), 2)] }
                 _ => vec![("Blocked", self.d.blocked.clone(), 3)],
             };
-            if sections.iter().all(|s| s.1.is_empty()) {
-                let (a, b, c) = match tab { 2 => (i::USER_PLUS, "No requests", "Add someone by the name they go by."), 3 => (i::PROHIBIT, "Nobody is blocked", "People you block cannot message or call you."), _ => (i::USERS, "Nobody here", "Try another name.") };
+            if sections.iter().all(|s| s.1.is_empty()) && !(tab == 2 && !self.asked().is_empty()) {
+                let (a, b, c) = match tab { 2 => (i::USER_PLUS, "No requests", if self.real() { "Send someone your code from Settings, or paste theirs above." } else { "Add someone by the name they go by." }), 3 => (i::PROHIBIT, "Nobody is blocked", "People you block cannot message or call you."), _ if self.real() && self.d.friends.is_empty() => (i::USERS, "No friends yet", "Swap codes with someone to get started. Yours is in Settings."), 0 if self.real() && q.is_empty() => (i::USERS, "Nobody is online", "Messages you write wait here until they are."), _ => (i::USERS, "Nobody here", "Try another name.") };
                 empty(ui, a, b, c);
                 return;
             }
@@ -118,7 +126,7 @@ impl App {
                         let bg = if resp.hovered() { p.hover } else { p.main };
                         avatar(ui.painter(), r.left_center() + vec2(32.0, 0.0), 20.0, &us, Some(bg));
                         fancy(ui.painter(), r.left_center() + vec2(66.0, -10.0), &us.name, 15.5, &us.look, p.text, r.width() - 220.0);
-                        let s = if us.activity.is_empty() { STATUSES.iter().find(|s| s.0 == us.status).map(|s| if s.0 == Status::Offline { "Offline" } else { s.1 }).unwrap().to_owned() } else { us.activity.clone() };
+                        let s = if self.real() && kind == 1 { "Wants to be friends".to_owned() } else if self.real() && kind == 2 { "Waiting for an answer".to_owned() } else if us.activity.is_empty() { STATUSES.iter().find(|s| s.0 == us.status).map(|s| if s.0 == Status::Offline { "Offline" } else { s.1 }).unwrap().to_owned() } else { us.activity.clone() };
                         text_l(ui.painter(), r.left_center() + vec2(66.0, 11.0), &s, font(13.5, W::R), p.sub, r.width() - 220.0);
                         let mut act = 0;
                         at(ui, UiBuilder::new().id_salt(("fa", u)).max_rect(Rect::from_min_max(pos2(r.right() - 200.0, r.top()), pos2(r.right() - 10.0, r.bottom()))).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -161,6 +169,44 @@ impl App {
         });
     }
 
+    fn server_invites(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let list = self.asked();
+        if list.is_empty() { return }
+        label(ui, "Servers you are invited to", 13.5, W::S, p.sub);
+        for (s, name, from) in list {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+            ui.painter().rect_filled(r, 12.0, p.raised);
+            let t = Rect::from_center_size(r.left_center() + vec2(30.0, 0.0), vec2(34.0, 38.0));
+            ui.painter().rect_filled(t, art::arch(34.0), p.accent);
+            ui.painter().text(t.center(), Align2::CENTER_CENTER, i::DOOR_OPEN, ico_fill(19.0), p.accent_ink);
+            text_l(ui.painter(), r.left_center() + vec2(60.0, -9.0), &name, font(15.0, W::S), p.text, r.width() - 260.0);
+            text_l(ui.painter(), r.left_center() + vec2(60.0, 11.0), &format!("{from} invited you"), font(13.0, W::R), p.sub, r.width() - 260.0);
+            at(ui, UiBuilder::new().id_salt(s).max_rect(r.shrink2(vec2(12.0, 14.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
+                let ctx = ui.ctx().clone();
+                if btn_s(ui, Kind::Primary, None, "Join").clicked() { self.answer_invite(&ctx, s, true) }
+                if btn_s(ui, Kind::Ghost, None, "No thanks").clicked() { self.answer_invite(&ctx, s, false) }
+            });
+        }
+        ui.add_space(12.0);
+    }
+
+    /// Whether friends can reach me, and the way to my code.
+    fn my_code(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let Some(reach) = self.live.as_ref().map(|l| l.reach) else { return };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(2.0);
+            if btn_s(ui, Kind::Soft, Some(i::USER_CIRCLE), "My friend code").clicked() { *self.i("set") = 0; self.page = Page::Settings }
+            let (col, s, note) = match reach { Some(true) => (p.leaf, "Connected", "Friends can reach you"), Some(false) => (p.rose, "No connection", "Trying again by itself"), None => (p.accent, "Connecting", "This can take a few seconds") };
+            ui.add_space(8.0);
+            if ui.available_width() > 110.0 { label(ui, s, 13.5, W::M, p.sub).on_hover_text(note); }
+            let (r, x) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
+            x.on_hover_text(note);
+            ui.painter().circle_filled(r.center(), 4.5, col);
+        });
+    }
+
     pub fn store(&mut self, ui: &mut Ui, sel: Option<usize>) {
         if let Some(k) = sel { return self.store_app(ui, k) }
         let p = pal();
@@ -182,7 +228,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 268.0), Sense::hover());
                 let big = Rect::from_min_size(r.min, vec2(w * 0.62 - 7.0, 268.0));
                 let s1 = Rect::from_min_size(pos2(big.right() + 14.0, r.top()), vec2(w * 0.38 - 7.0, 127.0));
-                for (k, rc, line2) in [(0, big, "Plan the whole thing where you already talk about it"), (4, s1, "Votes decide what plays next"), (3, s1.translate(vec2(0.0, 141.0)), "Watch your world from the channel")] {
+                for (k, rc, line2) in [(0, big, "Plan the whole thing where you already talk about it"), (4, s1, "Votes decide what plays next"), (3, s1.translate(vec2(0.0, 141.0)), "Not available yet")] {
                     let a = &STORE[k];
                     let resp = named(ui.interact(rc, ui.scope_id().with(("feat", k)), Sense::click()), Role::Button, a.name).on_hover_cursor(CursorIcon::PointingHand);
                     art::paint_scene(ui.painter(), rc, a.scene, 18);
@@ -223,7 +269,7 @@ impl App {
                         text_l(ui.painter(), r.min + vec2(80.0, 22.0), a.name, font(15.5, W::B), p.text, w - 100.0);
                         text_l(ui.painter(), r.min + vec2(80.0, 42.0), a.tag, font(13.0, W::R), p.sub, w - 94.0);
                         ui.painter().text(r.min + vec2(86.0, 61.0), Align2::CENTER_CENTER, i::STAR, ico_fill(12.0), p.accent_text());
-                        text_l(ui.painter(), r.min + vec2(96.0, 61.0), &format!("{:.1} in {} communities", a.stars, short(a.homes)), font(12.5, W::M), p.faint, w - 110.0);
+                        if self.real() { let on = app_works(k); ui.painter().rect_filled(Rect::from_center_size(r.min + vec2(86.0, 61.0), Vec2::splat(16.0)), 0.0, if resp.hovered() { p.active } else { p.raised }); text_l(ui.painter(), r.min + vec2(80.0, 61.0), if on { "Ready to use" } else { "Not available yet" }, font(12.5, W::M), if on { p.leaf } else { p.faint }, w - 94.0); } else { text_l(ui.painter(), r.min + vec2(96.0, 61.0), &format!("{:.1} in {} communities", a.stars, short(a.homes)), font(12.5, W::M), p.faint, w - 110.0); }
                         if resp.clicked() { open = Some(k) }
                     }
                 }); ui.add_space(4.0); }
@@ -252,17 +298,17 @@ impl App {
                     label(ui, a.name, 28.0, W::D, p.text);
                     label(ui, format!("{} by {}", if a.bot { "Bot" } else { "App" }, a.by), 14.0, W::R, p.sub);
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, Some(i::PLUS), "Add to a community").clicked() { self.modal = Modal_::Install(k) });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if self.real() && !app_works(k) { label(ui, "Not available yet", 15.0, W::S, p.sub); } else if btn(ui, Kind::Primary, Some(i::PLUS), "Add to a community").clicked() { self.modal = Modal_::Install(k) });
             });
             ui.add_space(18.0);
             label(ui, a.tag, 20.0, W::B, p.text);
             ui.add(Label::new(t(a.desc, 16.0, W::R, p.sub)).wrap());
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            if !self.real() { ui.horizontal(|ui| {
                 for (v, n) in [(format!("{:.1}", a.stars), "Rating"), (short(a.homes), "Communities"), (APP_CATS[a.cat].to_owned(), "Kind")] {
                     ui.vertical(|ui| { ui.set_width(130.0); ui.spacing_mut().item_spacing.y = 0.0; label(ui, v, 21.0, W::D, p.text); label(ui, n, 13.0, W::R, p.sub) });
                 }
-            });
+            }); }
             ui.add_space(12.0);
             label(ui, "What it can do", 17.0, W::B, p.text);
             for n in a.needs { ui.horizontal(|ui| { ui.label(icf(i::CHECK_CIRCLE, 18.0, p.leaf)); label(ui, *n, 15.0, W::R, p.text) }); }

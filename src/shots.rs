@@ -12,7 +12,9 @@ const TOUR: &[(&str, Setup)] = &[
     ("chat", |a, _| { a.page = Page::App; let v = a.tabs[0]; a.go(v); a.to_end(v) }),
     ("thread", |a, _| { let v = a.view(); let id = a.msgs(v).iter().find(|m| !m.thread.is_empty()).unwrap().id; a.side = Side::Thread(id); a.flash = None }),
     ("dm", |a, _| { a.side = Side::Members; a.go(View::Dm(0)) }),
-    ("friends", |a, _| a.go(View::Friends)),
+    ("dm_call", |a, c| { a.go(View::Dm(0)); a.join(c, View::Dm(0)); a.call.as_mut().unwrap().sharing = Some(2) }),
+    ("dm_call_open", |a, _| { let c = a.call.as_mut().unwrap(); c.open = true; c.watching = Some(ME) }),
+    ("friends", |a, _| { a.call = None; a.go(View::Friends) }),
     ("call_share", |a, c| { let v = a.d.comms[1].groups[2].chans[0].id; a.go(View::Chan(1, v)); a.join(c, View::Chan(1, v)); a.call.as_mut().unwrap().tool = 1 }),
     ("call_grid", |a, _| { let c = a.call.as_mut().unwrap(); c.watching = None; c.cam = true }),
     ("boards", |a, _| { let v = a.d.comms[0].groups[1].chans[0].id; a.go(View::Chan(0, v)) }),
@@ -65,11 +67,13 @@ impl Shots {
         std::fs::create_dir_all(&dir).ok()?;
         Some(Self { dir, k: 0, wait: 0, only: std::env::var("PORCHLIGHT_ONLY").ok() })
     }
+    pub fn name(&self) -> &'static str { TOUR.get(self.k).map_or("", |t| t.0) }
     pub fn tick(&mut self, ctx: &Context, app: &mut App) {
         ctx.request_repaint();
         let Some((name, setup)) = TOUR.get(self.k) else { ctx.send_viewport_cmd(ViewportCommand::Close); return };
         let skip = self.only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == *name));
         if self.wait == 0 { setup(app, ctx) }
+        if self.wait == 13 && crate::art::drawing() { return }
         self.wait += 1;
         if skip { if self.wait > 2 { self.k += 1; self.wait = 0 } return }
         if self.wait == 14 {

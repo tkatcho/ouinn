@@ -1,12 +1,15 @@
 //! Plain data types plus the demo content the interface runs on.
 use crate::icons as i;
 use eframe::egui::Color32;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize)]
 pub enum Status { Online, Idle, Busy, Offline }
 pub const STATUSES: [(Status, &str); 4] = [(Status::Online, "Online"), (Status::Idle, "Away"), (Status::Busy, "Do not disturb"), (Status::Offline, "Invisible")];
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Cosmetics {
     pub banner: u8,
     pub frame: u8,
@@ -19,6 +22,7 @@ pub struct Cosmetics {
 }
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct User {
     pub name: String,
     pub handle: String,
@@ -28,25 +32,34 @@ pub struct User {
     pub status: Status,
     pub activity: String,
     pub look: Cosmetics,
+    /// A picture of one's own, by its hash and size.
+    #[serde(default)]
+    pub pic: Option<([u8; 32], u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Hash, Eq)]
+#[derive(Serialize, Deserialize)]
 pub enum AppKind { Boards, Muster, Pages, Console, Jukebox }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize)]
 pub enum ChanKind { Text, News, Voice, App(AppKind) }
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Poll { pub q: String, pub opts: Vec<(String, u32)>, pub mine: Option<usize>, pub until: String }
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub enum Att {
     Image(u8, String),
+    #[serde(with = "crate::keep::pic")]
     Photo(std::sync::Arc<crate::media::Pic>),
     Clip(crate::media::FileRef),
     File(crate::media::FileRef),
     Link(String, String, String, u8),
     Video(u8, String),
+    #[serde(with = "crate::keep::voice")]
     Voice(std::sync::Arc<crate::audio::Voice>),
     /// An event from the sign-ups app, by id. Always shows its current state.
     Event(usize),
@@ -57,12 +70,15 @@ pub enum Att {
 }
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Reaction { pub name: &'static str, pub n: u32, pub mine: bool }
 
 #[derive(Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize)]
 pub enum MsgKind { Normal, Join, Bot(&'static str) }
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Msg {
     pub id: usize,
     pub by: usize,
@@ -80,6 +96,7 @@ pub struct Msg {
     pub quotes: Vec<(String, usize)>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Channel {
     pub id: usize,
     pub name: String,
@@ -99,12 +116,16 @@ pub struct Channel {
     pub voice: Vec<usize>,
 }
 
-pub struct Group { pub name: String, pub open: bool, pub chans: Vec<Channel> }
+#[derive(Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
+pub struct Group { #[serde(default)] pub id: usize, pub name: String, pub open: bool, pub chans: Vec<Channel> }
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Rank { /// Stays the same when roles are moved or renamed. Everyone is 0.
     pub id: usize, pub name: String, pub color: Color32, pub perms: Vec<u8>, pub members: Vec<usize>, pub separate: bool, pub self_assign: bool }
 
+#[derive(Serialize, Deserialize)]
 pub struct Community {
     pub name: String,
     pub icon: &'static str,
@@ -119,11 +140,23 @@ pub struct Community {
     pub muted: bool,
     pub owner: usize,
     /// Personal pictures, used in place of the built-in banner and icon.
+    #[serde(with = "crate::keep::maybe_pic")]
     pub banner_pic: Option<std::sync::Arc<crate::media::Pic>>,
+    #[serde(with = "crate::keep::maybe_pic")]
     pub icon_pic: Option<std::sync::Arc<crate::media::Pic>>,
     pub log: Vec<(usize, &'static str, String, &'static str)>,
     pub banned: Vec<(usize, String)>,
+    /// The number it has for everyone, once it is shared.
+    #[serde(default)]
+    pub space: Option<[u8; 32]>,
+    #[serde(default)]
+    pub stuff: Stuff,
 }
+
+/// What the apps of a server hold.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, bound(deserialize = "'de: 'static"))]
+pub struct Stuff { pub cards: Vec<BoardCard>, pub events: Vec<Event>, pub docs: Vec<Doc>, pub tracks: Vec<Track>, pub now: crate::world::Now }
 
 /// Stands for "no role at all" in a channel's list, leaving only people who manage channels.
 pub const NOBODY: usize = usize::MAX;
@@ -148,17 +181,31 @@ impl Community {
     pub fn role_of(&self, u: usize) -> Option<&Rank> { self.roles.iter().find(|r| r.id != 0 && r.members.contains(&u)) }
 }
 
-pub struct Dm { pub with: Vec<usize>, pub title: Option<String>, pub msgs: Vec<Msg>, pub unread: u32 }
+#[derive(Serialize, Deserialize)]
+pub struct Dm { pub with: Vec<usize>, pub title: Option<String>, /// Kept by the core.
+    #[serde(skip)] pub msgs: Vec<Msg>, pub unread: u32 }
 
-pub struct BoardCard { pub title: String, pub tag: usize, pub who: Vec<usize>, pub due: String, pub done: (u32, u32), pub col: usize }
+#[derive(Serialize, Deserialize)]
+pub struct BoardCard { #[serde(default)] pub id: usize, pub title: String, pub tag: usize, pub who: Vec<usize>, pub due: String, pub done: (u32, u32), pub col: usize }
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
 pub struct Event { pub id: usize, pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool }
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Slot { pub name: String, pub icon: &'static str, pub max: u32 }
 pub fn slot(name: &str, icon: &'static str, max: u32) -> Slot { Slot { name: name.into(), icon, max } }
-pub struct Doc { pub title: String, pub icon: &'static str, pub body: String, pub by: usize, pub checks: Vec<(String, bool)> }
-pub struct Track { pub title: String, pub by: String, pub len: u32, pub votes: i32, pub from: usize, pub art: u8, pub mine: bool }
+#[derive(Serialize, Deserialize)]
+pub struct Doc { #[serde(default)] pub id: usize, pub title: String, pub icon: &'static str, pub body: String, pub by: usize, pub checks: Vec<(String, bool)> }
+#[derive(Serialize, Deserialize)]
+pub struct Track { pub title: String, pub by: String, pub len: u32, pub votes: i32, pub from: usize, pub art: u8, pub mine: bool, #[serde(default)] pub id: usize, /// Which YouTube video it is.
+    #[serde(default)] pub vid: String, #[serde(default)] pub at: i64, /// Everyone who voted for it.
+    #[serde(default)] pub fans: Vec<usize> }
+#[derive(Serialize, Deserialize)]
 pub struct Notice { pub icon: &'static str, pub who: usize, pub title: String, pub body: String, pub at: String, pub read: bool, pub go: Option<(usize, usize)> }
+
+/// Apps that do something. The others are ideas for later.
+pub fn app_works(k: usize) -> bool { matches!(STORE[k].kind, Some(AppKind::Boards | AppKind::Muster | AppKind::Pages | AppKind::Jukebox)) }
 
 pub struct StoreApp {
     pub name: &'static str, pub by: &'static str, pub icon: &'static str, pub color: Color32, pub tag: &'static str, pub cat: usize,
@@ -183,7 +230,7 @@ pub fn decide<'a>(ranks: impl Iterator<Item = &'a Rank>, p: usize) -> bool { ran
 pub fn perm(name: &str) -> usize { PERMS.iter().flat_map(|g| g.1).position(|p| p.0 == name).unwrap_or(0) }
 
 impl Event {
-    pub fn when(&self) -> String { format!("{}, January {} at {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][self.day], crate::views::apps::DAYS[self.day].1, self.time) }
+    pub fn when(&self) -> String { { let d = crate::views::apps::week()[self.day % 7]; format!("{} at {}", d.format("%A, %B %-d"), self.time) } }
     pub fn count(&self, slot: usize) -> u32 { self.signed.iter().filter(|x| x.1 == slot).count() as u32 }
     /// Places filled and places there are.
     pub fn filled(&self) -> (u32, u32) { ((0..self.slots.len()).map(|k| self.count(k).min(self.slots[k].max)).sum(), self.slots.iter().map(|s| s.max).sum()) }
@@ -197,6 +244,8 @@ impl Event {
 
 pub fn hex(h: u32) -> Color32 { Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
 
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, bound(deserialize = "'de: 'static"))]
 pub struct Data {
     pub users: Vec<User>,
     pub comms: Vec<Community>,
@@ -210,12 +259,13 @@ pub struct Data {
     pub events: Vec<Event>,
     pub docs: Vec<Doc>,
     pub tracks: Vec<Track>,
+    pub now: crate::world::Now,
     pub next: usize,
 }
 
 fn u(name: &str, handle: &str, pr: &str, seed: u32, status: Status, activity: &str, bio: &str, animated: bool, l: (u8, u8, u8, u8), c1: u32, c2: u32) -> User {
     User { name: name.into(), handle: handle.into(), pronouns: pr.into(), bio: bio.into(), seed, status, activity: activity.into(),
-        look: Cosmetics { banner: l.0, frame: l.1, font: l.2, effect: l.3, c1: hex(c1), c2: hex(c2), animated } }
+        look: Cosmetics { banner: l.0, frame: l.1, font: l.2, effect: l.3, c1: hex(c1), c2: hex(c2), animated }, pic: None }
 }
 
 struct B { next: usize }
@@ -252,19 +302,30 @@ impl Community {
     fn numbered(mut self) -> Self { for (k, r) in self.roles.iter_mut().enumerate() { if r.id != 0 { r.id = k + 1 } } self }
 }
 
+/// What a starter channel can be.
+pub const SORTS: [(&str, ChanKind, &str); 8] = [(i::HASH, ChanKind::Text, ""), (i::SPEAKER_HIGH, ChanKind::Voice, ""), (i::COFFEE, ChanKind::Voice, "Away from the keyboard"), (i::MUSIC_NOTE, ChanKind::App(AppKind::Jukebox), "One queue, votes decide what plays next"), (i::KANBAN, ChanKind::App(AppKind::Boards), "Who is doing what"), (i::CALENDAR_CHECK, ChanKind::App(AppKind::Muster), "Plans with sign-ups"), (i::BOOK_OPEN, ChanKind::App(AppKind::Pages), "Notes to keep"), (i::MEGAPHONE, ChanKind::News, "")];
+const TEA: u8 = 2;
+
 /// A new community with a sensible set of starter channels.
-pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names: &[(&str, &[(&str, bool)])], next: &mut usize) -> Community {
+pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names: &[(&str, &[(&str, u8)])], next: &mut usize) -> Community {
     let mut b = B { next: *next };
-    let groups = names.iter().map(|(g, cs)| Group { name: (*g).into(), open: true, chans: cs.iter().map(|(c, v)| {
-        let mut ch = b.ch(c, if *v { i::SPEAKER_HIGH } else { i::HASH }, if *v { ChanKind::Voice } else { ChanKind::Text }, "");
-        if !*v { ch.msgs.push(b.m(0, "Today", "Now", &format!("Lights on. Welcome to #{c}")).kind(MsgKind::Join)); }
+    let groups = names.iter().map(|(g, cs)| Group { id: 0, name: (*g).into(), open: true, chans: cs.iter().map(|(c, k)| {
+        let (icon, kind, topic) = SORTS[*k as usize];
+        let mut ch = b.ch(c, icon, kind, topic);
+        ch.away = *k == TEA;
         ch
     }).collect() }).collect();
     *next = b.next;
-    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![] }.numbered()
+    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default() }.numbered()
 }
 
 impl Data {
+    /// Only me, in a place with nothing in it yet.
+    pub fn fresh(name: &str) -> Self {
+        let handle: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).take(20).collect();
+        let seed = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4000;
+        Self { users: vec![u(name, if handle.is_empty() { "me" } else { &handle }, "", seed, Status::Online, "", "", true, ((seed % 10) as u8, 0, 0, 0), 0xFFC145, 0xEF7F8E)], next: 100, ..Default::default() }
+    }
     pub fn demo() -> Self {
         use Status::*;
         let users = vec![
@@ -340,9 +401,9 @@ impl Data {
         v2.away = true;
         let bench = Community {
             name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212,
-            groups: vec![Group { name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { name: "Keepers".into(), open: true, chans: vec![keepers] }],
+            groups: vec![Group { id: 0, name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { id: 0, name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { id: 0, name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { id: 0, name: "Keepers".into(), open: true, chans: vec![keepers] }],
             roles: vec![role("Keeper", 0xFFC145, 2, &[0, 1]), role("Bench lead", 0x83B8EB, 1, &[3, 4]), role("Maker", 0x92CE92, 0, &[5, 6, 13, 2, 8, 7]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[9, 15, 11, 14])],
-            members: (0..16).collect(), muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+            members: (0..16).collect(), muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
         }.numbered();
 
         // ---- Saltmarsh
@@ -365,9 +426,9 @@ impl Data {
         let quiet = b.ch("Lobby", i::SPEAKER_HIGH, ChanKind::Voice, "");
         let salt = Community {
             name: "Saltmarsh Runners".into(), icon: i::SWORD, color: hex(0x2F7F86), banner: 7, about: "Weekly co-op runs in Saltmarsh Keep. Learners welcome, always.".into(), total: 342, online: 58,
-            groups: vec![Group { name: "Camp".into(), open: true, chans: vec![plans, clips] }, Group { name: "Run planning".into(), open: true, chans: vec![muster, console] }, Group { name: "Voice".into(), open: true, chans: vec![den, quiet] }],
+            groups: vec![Group { id: 0, name: "Camp".into(), open: true, chans: vec![plans, clips] }, Group { id: 0, name: "Run planning".into(), open: true, chans: vec![muster, console] }, Group { id: 0, name: "Voice".into(), open: true, chans: vec![den, quiet] }],
             roles: vec![role("Captain", 0xF2808E, 2, &[1]), role("Runner", 0x83B8EB, 0, &[10, 8, 0, 6]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[4, 15])],
-            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false, owner: 1, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false, owner: 1, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
         }.numbered();
 
         // ---- Slow Tides
@@ -380,9 +441,9 @@ impl Data {
         stage.voice = vec![7];
         let tides = Community {
             name: "Slow Tides".into(), icon: i::MUSIC_NOTE, color: hex(0x5F4BA3), banner: 9, about: "Ambient, drone and other patient music.".into(), total: 806, online: 97,
-            groups: vec![Group { name: "Listen".into(), open: true, chans: vec![lst, juke, gear] }, Group { name: "Voice".into(), open: true, chans: vec![stage] }],
+            groups: vec![Group { id: 0, name: "Listen".into(), open: true, chans: vec![lst, juke, gear] }, Group { id: 0, name: "Voice".into(), open: true, chans: vec![stage] }],
             roles: vec![role("Host", 0xBAA0F2, 2, &[2]), role("Player", 0x83B8EB, 0, &[7, 5]), role("Everyone", 0xC2B6C4, 0, &[0, 3, 15])],
-            members: vec![0, 2, 3, 5, 7, 15], muted: false, owner: 2, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+            members: vec![0, 2, 3, 5, 7, 15], muted: false, owner: 2, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
         }.numbered();
 
         let mut gard = b.ch("plot-talk", i::PLANT, ChanKind::Text, "What is coming up, what is not");
@@ -391,7 +452,7 @@ impl Data {
         wx.msgs = vec![b.m(12, T, "6:00 AM", "Low of 28°F tonight. Cover the brassicas.").kind(MsgKind::Bot("Ferry"))];
         let garden = Community {
             name: "Alder Lane Garden".into(), icon: i::PLANT, color: hex(0x5C8A4A), banner: 4, about: "Shared plots behind the old school.".into(), total: 64, online: 9,
-            groups: vec![Group { name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true, owner: 5, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+            groups: vec![Group { id: 0, name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true, owner: 5, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
         }.numbered();
 
         let dms = vec![
@@ -414,7 +475,7 @@ impl Data {
             n(i::USER_PLUS, 6, "Bastian accepted your friend request", "Say hello", "Yesterday", true, None),
             n(i::KANBAN, 3, "Priya assigned you a card", "Print the winter posters", "Yesterday", true, Some((0, nid(&bench, "winter-open-bench")))),
         ];
-        let k = |title: &str, tag, who: &[usize], due: &str, done, col| BoardCard { title: title.into(), tag, who: who.to_vec(), due: due.into(), done, col };
+        let k = |title: &str, tag, who: &[usize], due: &str, done, col| BoardCard { id: 0, title: title.into(), tag, who: who.to_vec(), due: due.into(), done, col };
         let cards = vec![
             k("Print the winter posters", 0, &[3, 0], "Wed", (2, 5), 2), k("Borrow folding chairs from the school", 4, &[1], "Fri", (0, 0), 1), k("Write the beginner's safety sheet", 2, &[4], "Thu", (3, 4), 2),
             k("Fix the flickering light over bench 4", 3, &[6], "Today", (0, 2), 1), k("Snack table: who is bringing what", 4, &[5, 13], "Fri", (4, 9), 1), k("Open mic corner?", 4, &[2], "", (0, 0), 0),
@@ -427,17 +488,17 @@ impl Data {
             Event { id: 3, title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false },
         ];
         let docs = vec![
-            Doc { title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },
-            Doc { title: "Kiln guide".into(), icon: i::FIRE, by: 13, body: "Load from the back. Leave a finger's width between pieces, two if you are unsure of the glaze.\n\nThe slow program takes eleven hours. Do not open the door above 200°F, no matter how curious you are.".into(), checks: vec![("Check the cone".into(), false), ("Vent open".into(), false), ("Write your name on the log".into(), false)] },
-            Doc { title: "Tool library".into(), icon: i::WRENCH, by: 4, body: "Tools go out for a week at a time. Renew by posting in #ask-the-bench.\n\nIf it comes back sharp, you get to skip the queue next time.".into(), checks: vec![] },
+            Doc { id: 0, title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },
+            Doc { id: 0, title: "Kiln guide".into(), icon: i::FIRE, by: 13, body: "Load from the back. Leave a finger's width between pieces, two if you are unsure of the glaze.\n\nThe slow program takes eleven hours. Do not open the door above 200°F, no matter how curious you are.".into(), checks: vec![("Check the cone".into(), false), ("Vent open".into(), false), ("Write your name on the log".into(), false)] },
+            Doc { id: 0, title: "Tool library".into(), icon: i::WRENCH, by: 4, body: "Tools go out for a week at a time. Renew by posting in #ask-the-bench.\n\nIf it comes back sharp, you get to skip the queue next time.".into(), checks: vec![] },
         ];
-        let tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false };
+        let tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false, id: 0, vid: String::new(), at: 0, fans: vec![] };
         let tracks = vec![tr("Harbor, 4 AM", "Mika Sato", 412, 0, 2, 9), tr("Kettle Hymn", "Low Ceiling", 268, 12, 5, 6), tr("Snowblind Radio", "Lumi H.", 355, 9, 7, 4), tr("Paper Boats", "The Undertow Club", 301, 7, 3, 1), tr("Orchard in Reverse", "Fen & Daughters", 224, 4, 0, 8)];
         let log = vec![(1, i::USER_MINUS, "removed **quickdeals_88** for spam".into(), "12:14 PM"), (3, i::HASH, "changed the topic of #letterpress".into(), "11:03 AM"), (0, i::CROWN, "gave **Bench lead** to Jonah Pike".into(), "Yesterday"), (1, i::PUSH_PIN, "pinned a message in #bulletin".into(), "Yesterday"), (12, i::KANBAN, "archived 6 finished cards in #winter-open-bench".into(), "Yesterday"), (0, i::SMILEY, "added the emoji **:tent:**".into(), "Monday"), (4, i::FOLDER, "created the group **Projects**".into(), "Monday")];
         let mut bench = bench;
         bench.log = log;
         bench.banned = vec![(14, "Repeated spam links".into())];
-        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, next: b.next }
+        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, now: Default::default(), next: b.next }
     }
 }
 

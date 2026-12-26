@@ -182,6 +182,9 @@ pub fn slider(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, wi
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Put the cursor in an empty box when a dialog opens and nothing else has it.
+pub fn first(ui: &Ui, id: &str, empty: bool) { ui.memory_mut(|m| if empty && m.focused().is_none() { m.request_focus(Id::unique(id)) }) }
+
 pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, v: &mut String, hint: &str, icon: Option<&str>, w: f32) -> Response {
     let p = pal();
     let id = Id::unique(id);

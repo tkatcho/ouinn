@@ -80,6 +80,7 @@ impl App {
         let v = View::Chan(c, to);
         if u == ME { if self.call.as_ref().is_none_or(|k| k.at != v) { self.join(ctx, v) } return }
         if self.d.comms[c].chan(to).is_none_or(|x| x.kind != ChanKind::Voice || x.voice.contains(&u)) || !self.can(c, "Move people") { return }
+        if let (Some(s), Some(k)) = (self.space_of(c), self.key_of(u)) { if let Some(l) = &self.live && let Ok(b) = postcard::to_stdvec(&crate::live::Passing::Come(s, to as u64)) { l.core.extra(&k, b) } return }
         for x in self.d.comms[c].groups.iter_mut().flat_map(|g| &mut g.chans) { x.voice.retain(|w| *w != u) }
         let x = self.d.comms[c].chan_mut(to).unwrap();
         x.voice.push(u);
@@ -134,6 +135,7 @@ impl App {
 
     /// There is no network yet, so people in a call mute, deafen, step out and come back by themselves.
     fn pretend(&mut self, ctx: &Context) {
+        if self.real() { return }
         let t = ctx.input(|i| i.time);
         let Some(at) = self.call.as_ref().map(|c| c.at) else {
             for (v, u) in std::mem::take(&mut self.away) { if let View::Chan(c, ch) = v && let Some(x) = self.d.comms.get_mut(c).and_then(|c| c.chan_mut(ch)) && !x.voice.contains(&u) { x.voice.push(u) } }

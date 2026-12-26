@@ -79,12 +79,80 @@ pub fn settings_frame(ui: &mut Ui, title: &str, nav: &[(&str, &str)], cur: &mut 
     close
 }
 
+fn secret_box(ui: &mut Ui, s: &str) {
+    let p = pal();
+    Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(12)).show(ui, |ui| { ui.set_width(ui.available_width()); ui.add(Label::new(RichText::new(s).font(mono(13.0)).color(p.text)).wrap_mode(TextWrapMode::Wrap)); });
+    ui.add_space(6.0);
+}
+
 impl App {
     pub fn settings(&mut self, ui: &mut Ui) {
         let mut cur = *self.i("set");
         let wide = if cur == 1 { 900.0 } else { 690.0 };
         if settings_frame(ui, "Settings", &NAV, &mut cur, wide, |_| true, |ui, k| self.set_page(ui, k)) { self.page = Page::App }
         *self.i("set") = cur;
+    }
+
+    /// There is no account anywhere else. A key on this computer is who I am.
+    fn updates(&mut self, ui: &mut Ui) {
+        use crate::update::{Update, VERSION};
+        let p = pal();
+        let ctx = ui.ctx().clone();
+        let s = self.update.clone();
+        let words = match &s {
+            Update::Idle => "Looks for a newer one when you ask".to_owned(), Update::Looking => "Looking".into(), Update::Newest => "This is the newest version".into(),
+            Update::Found(n) => format!("Version {} is out", n.version), Update::Getting(n, f) => format!("Downloading version {}, {:.0}%", n.version, f * 100.0), Update::Ready(v) => format!("Version {v} is ready. It starts when you restart"), Update::Failed(e) => e.clone(),
+        };
+        opt(ui, &format!("Version {VERSION}"), &words, |ui| match &s {
+            Update::Found(_) => if btn_s(ui, Kind::Primary, Some(i::DOWNLOAD_SIMPLE), "Update").clicked() { self.get_update(&ctx) },
+            Update::Ready(_) => if btn_s(ui, Kind::Primary, None, "Restart now").clicked() { self.restart_into_update(&ctx) },
+            Update::Looking | Update::Getting(..) => { ui.add(Spinner::new().size(18.0).color(p.accent)); }
+            _ => if btn_s(ui, Kind::Soft, None, "Check for updates").clicked() { self.look_for_update(&ctx) },
+        });
+        if let Update::Found(n) = &s && !n.notes.trim().is_empty() { Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(12)).show(ui, |ui| { ui.set_width(ui.available_width()); ui.add(Label::new(t(n.notes.trim(), 14.0, W::R, p.sub)).wrap()) }); }
+    }
+
+    /// Choose a picture for my profile. It is made anew at a small size on a thread of its own.
+    fn choose_face(&mut self, ctx: &Context) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let Some(f) = std::env::var_os("PORCHLIGHT_TEST_FACE").map(Into::into).or_else(|| rfd::FileDialog::new().set_title("Your picture").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()) else { return };
+            let _ = tx.send(crate::media::Back::MyFace(crate::media::make_face(&f)));
+            ctx.request_repaint();
+        });
+    }
+    pub fn my_face(&mut self, ctx: &Context, r: Result<(Vec<u8>, std::sync::Arc<crate::media::Pic>), String>) {
+        let (raw, p) = match r { Ok(x) => x, Err(e) => return self.say(ctx, e) };
+        let hash = match &self.live { Some(l) => match l.core.store.keep_file(&raw) { Ok(h) => h, Err(e) => return self.say(ctx, e) }, None => *blake3::hash(&raw).as_bytes() };
+        let seed = crate::live::pic_seed(&hash);
+        art::set_face(ctx, seed, &p);
+        let u = &mut self.d.users[ME];
+        (u.pic, u.seed) = (Some((hash, raw.len() as u64)), seed);
+    }
+
+    fn set_account(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let Some(l) = &self.live else { return };
+        let (code, secret) = (l.core.code(), l.core.recovery());
+        let shown = *self.i("code") == 1;
+        opt(ui, "Friend code", "Send it to someone, they add it under Friends, and you say yes", |ui| {
+            if btn_s(ui, Kind::Soft, None, if shown { "Hide" } else { "Show" }).clicked() { *self.i("code") = !shown as usize }
+            if btn_s(ui, Kind::Primary, Some(i::COPY), "Copy").clicked() { ui.ctx().copy_text(code.clone()); self.say(ui.ctx(), "Copied. Send it to a friend") }
+        });
+        if shown { secret_box(ui, &code) }
+        sub_head(ui, "If you lose this computer");
+        ui.add(Label::new(t("There is no password to reset. This recovery text is the only way back to being you. Keep it somewhere safe, like on paper or in a password manager.", 14.0, W::R, p.sub)).wrap());
+        ui.add_space(6.0);
+        let shown = *self.i("secret") == 1;
+        opt(ui, "Recovery text", "Whoever has it can be you. Never send it to anyone", |ui| {
+            if btn_s(ui, Kind::Soft, None, if shown { "Hide" } else { "Show" }).clicked() { *self.i("secret") = !shown as usize }
+            if shown && btn_s(ui, Kind::Soft, Some(i::COPY), "Copy").clicked() { ui.ctx().copy_text(secret.clone()); self.say(ui.ctx(), "Copied. Put it somewhere safe") }
+        });
+        if shown { secret_box(ui, &secret) }
+        sub_head(ui, "Updates");
+        self.updates(ui);
+        sub_head(ui, "Your data");
+        opt(ui, "Saved on this computer", "Messages, files and settings. Nothing is kept anywhere else", |ui| if btn_s(ui, Kind::Soft, Some(i::FOLDER_OPEN), "Open folder").clicked() { let _ = open::that(crate::live::home()); });
     }
 
     fn set_page(&mut self, ui: &mut Ui, k: usize) {
@@ -102,6 +170,7 @@ impl App {
                     });
                 });
                 ui.add_space(14.0);
+                if self.real() { self.set_account(ui) } else {
                 for (a, b) in [("Email", if hide { "Hidden while streaming" } else { "wren@porchlight.example" }), ("Phone", if hide { "Hidden while streaming" } else { "Not added" })] { opt(ui, a, b, |ui| if btn_s(ui, Kind::Soft, None, if b == "Not added" { "Add" } else { "Change" }).clicked() { self.say(ui.ctx(), "This needs a server, so it is just for show") }); }
                 opt(ui, "Password", "Last changed in October", |ui| if btn_s(ui, Kind::Soft, None, "Change").clicked() { self.say(ui.ctx(), "This needs a server, so it is just for show") });
                 opt(ui, "Two-step sign-in", "Ask for a code when you sign in somewhere new", |ui| { let mut on = self.n.get("2fa").copied().unwrap_or(1) == 1; if toggle(ui, &mut on, "Two-step sign-in").changed() { self.n.insert("2fa", on as usize); } });
@@ -109,6 +178,7 @@ impl App {
                 for (icon, a, b) in [(i::DESKTOP, "This computer", "Active now"), (i::DEVICE_MOBILE, "Phone", "Two hours ago")] { ui.horizontal(|ui| { ui.set_height(46.0); ui.label(ic(icon, 22.0, p.sub)); ui.vertical(|ui| { ui.add_space(4.0); ui.spacing_mut().item_spacing.y = 0.0; label(ui, a, 15.0, W::M, p.text); label(ui, b, 13.0, W::R, p.sub) }) }); }
                 ui.add_space(12.0);
                 if btn(ui, Kind::Danger, Some(i::SIGN_OUT), "Sign out").clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
+                }
             }
             1 => self.set_profile(ui),
             2 => {
@@ -295,6 +365,7 @@ impl App {
         head(ui, "Profile", "Everything here is free.");
         let w = ui.available_width();
         let side = 312.0;
+        let mut pick = false;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 let cw = (w - side - 34.0).max(260.0);
@@ -307,6 +378,16 @@ impl App {
                 label(ui, "About you", 13.5, W::S, p.sub);
                 area_field(ui, "pb", &mut u.bio, "A line or two", 2, cw);
                 sub_head(ui, "Avatar");
+                let (mut choose, mut clear) = (false, false);
+                ui.horizontal(|ui| {
+                    if u.pic.is_some() { let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover()); art::paint_avatar(ui.painter(), r.center(), 26.0, u.seed, 0, false); }
+                    choose = btn(ui, Kind::Soft, Some(i::IMAGE), if u.pic.is_some() { "Change picture" } else { "Use your own picture" }).clicked();
+                    if u.pic.is_some() { clear = btn(ui, Kind::Ghost, None, "Take it off").clicked() }
+                });
+                label(ui, "PNG, JPG, WebP or GIF. Moving ones keep moving.", 13.0, W::R, p.sub);
+                ui.add_space(4.0);
+                if clear { u.pic = None; u.seed = 5 }
+                if choose { pick = true }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     for s in [5u32, 12, 21, 32, 60, 71, 83, 97, 104, 131, 142, 157] {
@@ -314,7 +395,7 @@ impl App {
                         let resp = named(resp, Role::RadioButton, "Avatar").on_hover_cursor(CursorIcon::PointingHand);
                         if u.seed == s { ui.painter().circle_stroke(r.center(), 25.0, Stroke::new(2.5, p.accent)); }
                         art::paint_avatar(ui.painter(), r.center(), if resp.hovered() { 22.5 } else { 21.0 }, s, 0, false);
-                        if resp.clicked() { u.seed = s }
+                        if resp.clicked() { u.seed = s; u.pic = None }
                     }
                 });
                 ui.add_space(4.0);
@@ -394,5 +475,6 @@ impl App {
                 });
             });
         });
+        if pick { let ctx = ui.ctx().clone(); self.choose_face(&ctx) }
     }
 }

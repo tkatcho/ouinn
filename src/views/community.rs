@@ -97,7 +97,7 @@ impl App {
             }
             1 => self.roles_page(ui, c),
             2 => {
-                ui.horizontal(|ui| { label(ui, "Channels", 28.0, W::D, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.add_space(26.0); if btn(ui, Kind::Primary, Some(i::PLUS), "Add a channel").clicked() { self.modal = Modal_::NewChannel(c) } if btn(ui, Kind::Soft, Some(i::FOLDER), "New group").clicked() { self.d.comms[c].groups.push(Group { name: "New group".into(), open: true, chans: vec![] }) } }) });
+                ui.horizontal(|ui| { label(ui, "Channels", 28.0, W::D, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.add_space(26.0); if btn(ui, Kind::Primary, Some(i::PLUS), "Add a channel").clicked() { self.modal = Modal_::NewChannel(c) } if btn(ui, Kind::Soft, Some(i::FOLDER), "New group").clicked() { self.d.comms[c].groups.push(Group { id: 0, name: "New group".into(), open: true, chans: vec![] }) } }) });
                 label(ui, "Drag channels in the sidebar to reorder them.", 15.0, W::R, p.sub);
                 ui.add_space(10.0);
                 let w = ui.available_width();
@@ -148,8 +148,7 @@ impl App {
             5 => {
                 ui.horizontal(|ui| { label(ui, "Apps", 28.0, W::D, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.add_space(26.0); if btn(ui, Kind::Primary, Some(i::PLUS), "Add an app").clicked() { self.open_tab(View::Store(None)) } }) });
                 ui.add_space(10.0);
-                let mut mine: Vec<usize> = self.installed.iter().filter(|x| x.0 == c).map(|x| x.1).collect();
-                mine.sort();
+                let mine: Vec<usize> = (0..STORE.len()).filter(|k| self.has_app(c, *k)).collect();
                 if mine.is_empty() { empty(ui, i::PUZZLE_PIECE, "No apps yet", "Add boards, sign-ups, music and more from the app shelf.") }
                 for k in mine {
                     let a = &STORE[k];
@@ -160,13 +159,13 @@ impl App {
                             ui.painter().rect_filled(r, 13.0, a.color);
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, a.icon, ico_fill(25.0), ink_on(a.color));
                             ui.vertical(|ui| { ui.add_space(3.0); ui.spacing_mut().item_spacing.y = 1.0; label(ui, a.name, 16.0, W::B, p.text); label(ui, a.needs.join(", "), 13.5, W::R, p.sub) });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if btn_s(ui, Kind::Danger, None, "Remove").clicked() { self.installed.remove(&(c, k)); self.say(ui.ctx(), format!("Removed {}", a.name)) } if btn_s(ui, Kind::Soft, None, "Details").clicked() { self.go(View::Store(Some(k))) } });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if !self.real() && btn_s(ui, Kind::Danger, None, "Remove").clicked() { self.installed.remove(&(c, k)); self.say(ui.ctx(), format!("Removed {}", a.name)) } if btn_s(ui, Kind::Soft, None, "Details").clicked() { self.go(View::Store(Some(k))) } });
                         });
                     });
                 }
             }
             6 => {
-                head(ui, "Safety", "Settings that work quietly in the background.");
+                head(ui, "Safety", if self.real() { "Not available yet. Nothing on this page does anything so far." } else { "Settings that work quietly in the background." });
                 card(ui, 16, |ui| { ui.set_width(ui.available_width()); ui.horizontal(|ui| { ui.label(icf(i::SHIELD_STAR, 30.0, p.accent_text())); ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 1.0; label(ui, "The watch", 16.5, W::B, p.text); label(ui, "A live view for busy or worrying moments, with a drill to practice on.", 14.0, W::R, p.sub) }); ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, None, "Open").clicked() { self.open_tab(View::Mod(c)) }) }); });
                 ui.add_space(14.0);
                 opt(ui, "New members must have", "Checked when they join", |ui| { let mut k = self.n.get("verify").copied().unwrap_or(1); seg(ui, "vf", &mut k, &["Nothing", "Email", "Phone"]); self.n.insert("verify", k); });

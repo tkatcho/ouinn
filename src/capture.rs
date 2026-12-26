@@ -27,12 +27,14 @@ impl Quality {
 }
 
 #[derive(Default)]
-struct Inner { latest: Mutex<Option<ColorImage>>, stop: AtomicBool, over: AtomicBool, err: Mutex<Option<String>>, /// Pictures so far, and when each of the last few came.
+struct Inner { latest: Mutex<Option<Arc<ColorImage>>>, slot: Arc<crate::video::Slot>, stop: AtomicBool, over: AtomicBool, err: Mutex<Option<String>>, /// Pictures so far, and when each of the last few came.
     ticks: Mutex<Vec<Instant>>, size: Mutex<[usize; 2]> }
 
 impl Inner {
     fn put(&self, ctx: &Context, img: ColorImage) {
         *hold(&self.size) = img.resolution();
+        let img = Arc::new(img);
+        self.slot.put(&img);
         *hold(&self.latest) = Some(img);
         { let now = Instant::now(); let mut t = hold(&self.ticks); t.push(now); t.retain(|x| now - *x < Duration::from_secs(1)) }
         ctx.request_repaint();
@@ -56,7 +58,9 @@ impl Feed {
         Self { me, from: from.clone(), quality, cursor }
     }
     /// The newest picture, if there is one that was not drawn yet.
-    pub fn fresh(&self) -> Option<ColorImage> { hold(&self.me.latest).take() }
+    /// Where whoever sends the pictures finds them.
+    pub fn slot(&self) -> Arc<crate::video::Slot> { self.me.slot.clone() }
+    pub fn fresh(&self) -> Option<Arc<ColorImage>> { hold(&self.me.latest).take() }
     pub fn error(&self) -> Option<String> { hold(&self.me.err).clone() }
     /// The window was closed, or the camera unplugged.
     pub fn over(&self) -> bool { self.me.over.load(Relaxed) }
@@ -136,8 +140,10 @@ impl Sound {
 /// Sound on its way into a share. It stops when this is dropped.
 pub struct Tap { me: Arc<TapInner>, pub from: Sound }
 #[derive(Default)]
-struct TapInner { stop: AtomicBool, level: Mutex<f32>, err: Mutex<Option<String>> }
+struct TapInner { line: Mutex<Option<Arc<porchlight_core::voice::Voices>>>, stop: AtomicBool, level: Mutex<f32>, err: Mutex<Option<String>> }
 impl TapInner {
+    /// On to a friend: left and right taking turns, at 48 kHz.
+    fn send(&self, pcm: &[f32]) { if let Some(v) = &*hold(&self.line) { v.play(pcm) } }
     /// Loudness of the last few milliseconds, the way ears hear it.
     fn heard(&self, sum: f32, n: usize) {
         let now = ((10.0 * (sum / n.max(1) as f32).max(1e-9).log10() + 60.0) / 55.0).clamp(0.0, 1.0);
@@ -156,13 +162,15 @@ impl Tap {
         }); }
         Self { me, from: from.clone() }
     }
+    /// Who gets to hear it.
+    pub fn line(&self, v: Option<Arc<porchlight_core::voice::Voices>>) { *hold(&self.me.line) = v }
     pub fn level(&self) -> f32 { *hold(&self.me.level) }
     pub fn error(&self) -> Option<String> { hold(&self.me.err).clone() }
 }
 
 fn device(name: &str, me: &Arc<TapInner>) -> Result<(), String> {
     let m = me.clone();
-    let s = crate::audio::raw_input(name, move |b| m.heard(b.iter().map(|x| x * x).sum(), b.len())).map_err(|e| format!("Couldn't use {name}: {e}"))?;
+    let s = crate::audio::raw_input(name, move |b, two| { m.heard(b.iter().map(|x| x * x).sum(), b.len()); m.send(two) }).map_err(|e| format!("Couldn't use {name}: {e}"))?;
     while !me.stop.load(Relaxed) { std::thread::sleep(Duration::from_millis(60)) }
     drop(s);
     Ok(())
@@ -414,7 +422,9 @@ mod sys {
                 while cap.get_next_packet_size()?.unwrap_or(0) > 0 { cap.read_from_device_to_deque(&mut q)?; }
                 let n = q.len() / 4;
                 let b: Vec<u8> = q.drain(..n * 4).collect();
-                me.heard(b.chunks_exact(4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).map(|x| x * x).sum(), n);
+                let pcm: Vec<f32> = b.chunks_exact(4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect();
+                me.heard(pcm.iter().map(|x| x * x).sum(), n);
+                me.send(&pcm);
             }
             c.stop_stream()?;
             Ok(())

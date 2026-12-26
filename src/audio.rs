@@ -3,6 +3,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use crate::clean::{BLOCK, Cleaner, Noise, Wish};
+use porchlight_core::voice::{Decoder, Encoder, FRAME, Voices};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -10,7 +11,8 @@ use std::time::Duration;
 
 /// A voice message.
 pub struct Voice { pub rate: u32, pub secs: f32, /// How tall each bar of the waveform is, from 0 to 1.
-    pub bars: Vec<f32>, pcm: OnceLock<Vec<i16>>, seed: u32 }
+    pub bars: Vec<f32>, pcm: OnceLock<Vec<i16>>, seed: u32, /// Made small, for keeping and sending.
+    small: OnceLock<Vec<u8>> }
 
 const BARS: usize = 42;
 pub const RAIN: u32 = 0;
@@ -25,7 +27,29 @@ impl Voice {
     /// Stands in for a recording in the demo messages: a quiet plucked tune.
     pub fn demo(secs: u32, seed: u32) -> Arc<Self> {
         let bars = (0..BARS).map(|k| { let k = k as f32; ((k * 0.9 + seed as f32).sin() * (k * 0.37 + 1.0).cos()).abs() }).collect();
-        Arc::new(Self { rate: 24000, secs: secs as f32, bars, pcm: OnceLock::new(), seed })
+        Arc::new(Self { rate: 24000, secs: secs as f32, bars, pcm: OnceLock::new(), seed, small: OnceLock::new() })
+    }
+
+    pub fn packed(&self) -> Vec<u8> {
+        self.small.get_or_init(|| {
+            let mut e = Encoder::new(48_000);
+            let (mut step, mut pcm, mut out) = (Step::new(self.rate, RATE), vec![], vec![]);
+            for s in self.samples() { step.feed(*s as f32 / 32768.0, |s| pcm.push(s)) }
+            pcm.resize(pcm.len().div_ceil(FRAME) * FRAME, 0.0);
+            for f in pcm.chunks_exact(FRAME) { if let Some(p) = e.run(f) { out.extend((p.len() as u16).to_le_bytes()); out.extend(p) } }
+            out
+        }).clone()
+    }
+    pub fn unpack(secs: f32, bars: Vec<f32>, small: Vec<u8>) -> Arc<Self> {
+        let (mut d, mut pcm, mut at) = (Decoder::default(), Vec::<i16>::new(), &small[..]);
+        while at.len() > 2 && pcm.len() < (LIMIT as usize + 2) * RATE as usize {
+            let n = u16::from_le_bytes([at[0], at[1]]) as usize;
+            let Some(p) = at.get(2..2 + n) else { break };
+            pcm.extend(d.run(Some(p)).iter().map(|s| (s * 32767.0) as i16));
+            at = &at[2 + n..];
+        }
+        let bars = if bars.is_empty() { vec![0.2; BARS] } else { bars };
+        Arc::new(Self { rate: RATE, secs, bars, pcm: OnceLock::from(pcm), seed: 0, small: OnceLock::from(small) })
     }
 
     fn samples(&self) -> &[i16] {
@@ -75,7 +99,7 @@ impl Voice {
             levels.get(a..b).unwrap_or_default().iter().fold(0.0f32, |a, b| a.max(*b)) / top
         }).collect();
         let v: Vec<i16> = pcm.iter().map(|s| ((s * gain).clamp(-1.0, 1.0) * 32767.0) as i16).collect();
-        Some(Arc::new(Self { rate, secs, bars, pcm: OnceLock::from(v), seed: 0 }))
+        Some(Arc::new(Self { rate, secs, bars, pcm: OnceLock::from(v), seed: 0, small: OnceLock::new() }))
     }
 }
 
@@ -99,7 +123,8 @@ struct Shared { /// Short sounds on their way out, and how far along each one is
     keep: AtomicBool, /// Listening for a call, and for a microphone test.
     call: AtomicBool, test: AtomicBool,
     choice: Mutex<Choice>, live: Mutex<Live>, /// Microphones and speakers found, by name.
-    found: Mutex<(Vec<String>, Vec<String>)>, /// The thread that cleans, and the microphone it is working for.
+    found: Mutex<(Vec<String>, Vec<String>)>, /// The voices of a call with a friend, and how loud they are.
+    line: Mutex<Option<(Arc<Voices>, f32)>>, /// The thread that cleans, and the microphone it is working for.
     wash: OnceLock<Sender<Wash>>,
     /// What the speakers are about to play, for echo removal, and the microphone on its way back to the ears.
     heard: Mutex<VecDeque<f32>>, back: Mutex<VecDeque<f32>>, take: Mutex<Take>, play: Mutex<Option<Playing>>, err: Mutex<Option<String>> }
@@ -191,6 +216,8 @@ impl Audio {
     pub fn current(&self) -> Option<usize> { hold(&self.sh.play).as_ref().filter(|p| !p.paused).map(|p| p.id) }
 
     pub fn in_call(&self, on: bool) { if self.sh.keep.swap(on, Ordering::Relaxed) != on && on { self.send(Cmd::Play) } }
+    /// Connect the microphone and speakers to a call with a friend.
+    pub fn line(&self, v: Option<Arc<Voices>>, gain: f32) { *hold(&self.sh.line) = v.map(|v| (v, gain)) }
     /// Listen for speech during a call. Off while muted, so the microphone really is off.
     pub fn listen(&self, on: bool) { if self.sh.call.swap(on, Ordering::Relaxed) != on { self.send(Cmd::Mic) } }
     pub fn testing(&self) -> bool { self.sh.test.load(Ordering::Relaxed) }
@@ -286,16 +313,21 @@ fn open_mic(sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
     Ok(s)
 }
 
-/// Sound straight from a device, as it is. Used for what goes along with a share.
-pub fn raw_input(name: &str, mut f: impl FnMut(&[f32]) + Send + 'static) -> Result<cpal::Stream, cpal::Error> {
+/// Sound straight from a device, as it is and as left and right at 48 kHz. Used for what goes along with a share.
+pub fn raw_input(name: &str, mut f: impl FnMut(&[f32], &[f32]) + Send + 'static) -> Result<cpal::Stream, cpal::Error> {
     let host = cpal::default_host();
     let dev = named(host.input_devices().ok(), name).ok_or(ErrorKind::DeviceNotAvailable)?;
     let c = dev.default_input_config()?;
     let (kind, cfg) = (c.sample_format(), StreamConfig::from(c));
+    let ch = cfg.channels.max(1) as usize;
+    let (mut l, mut r) = (Step::new(cfg.sample_rate, RATE), Step::new(cfg.sample_rate, RATE));
     let s = dev.build_input_stream_raw(cfg, kind, move |d, _| {
         fn all<T: SizedSample>(d: &cpal::Data) -> Vec<f32> where f32: FromSample<T> { d.as_slice::<T>().unwrap_or_default().iter().map(|x| f32::from_sample_(*x)).collect() }
         let v = match kind { SampleFormat::F32 => all::<f32>(d), SampleFormat::I16 => all::<i16>(d), SampleFormat::I32 => all::<i32>(d), SampleFormat::I24 => all::<cpal::I24>(d), SampleFormat::U8 => all::<u8>(d), _ => vec![] };
-        f(&v)
+        let (mut a, mut b) = (vec![], vec![]);
+        for x in v.chunks_exact(ch) { l.feed(x[0], |s| a.push(s)); r.feed(x[1.min(ch - 1)], |s| b.push(s)) }
+        let two: Vec<f32> = a.into_iter().zip(b).flat_map(|(a, b)| [a, b]).collect();
+        f(&v, &two)
     }, |_| {}, None)?;
     s.play()?;
     Ok(s)
@@ -360,6 +392,8 @@ fn block(sh: &Shared, clean: &mut Cleaner, b: &mut [f32]) {
         if t.pcm.len() as f32 > LIMIT * RATE as f32 { t.on = false }
     }
     drop(t);
+    // Nobody hears a microphone test.
+    if !testing && sh.call.load(Ordering::Relaxed) { let v = hold(&sh.line).as_ref().map(|l| l.0.clone()); if let Some(v) = v { v.say(b) } }
     if testing {
         let mut q = hold(&sh.back);
         q.extend(b.iter());
@@ -391,6 +425,9 @@ fn open_speaker(sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
 
 fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig, sh: &Arc<Shared>) -> Result<cpal::Stream, cpal::Error> {
     let (ch, rate, me) = (cfg.channels.max(1) as usize, cfg.sample_rate as f64, sh.clone());
+    let (mut theirs, mut talk) = (Step::new(RATE, cfg.sample_rate), VecDeque::<f32>::new());
+    // What a friend shares keeps its left and right.
+    let (mut left, mut right, mut show) = (Step::new(RATE, cfg.sample_rate), Step::new(RATE, cfg.sample_rate), (VecDeque::<f32>::new(), VecDeque::<f32>::new()));
     let (mut down, mut played, mut from, mut mon, mut ready) = (Step::new(cfg.sample_rate, RATE), Vec::<f32>::new(), Step::new(RATE, cfg.sample_rate), VecDeque::<f32>::new(), false);
     dev.build_output_stream(cfg, move |out: &mut [T], _: &_| {
         let mut g = hold(&me.play);
@@ -402,22 +439,33 @@ fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig
             if q.len() > RATE as usize / 50 { ready = true } else if q.is_empty() { ready = false }
             if ready { let need = (out.len() / ch) as f64 * RATE as f64 / rate; for _ in 0..need as usize + 2 { if mon.len() > out.len() / ch { break } let Some(s) = q.pop_front() else { break }; from.feed(s, |s| mon.push_back(s)) } }
         }
+        let line = hold(&me.line).as_ref().map(|l| (l.0.clone(), l.1));
+        if let Some((v, gain)) = &line {
+            while talk.len() < out.len() / ch { let mut b = [0.0; FRAME]; v.hear(&mut b); for s in b { theirs.feed(s * gain, |s| talk.push_back(s)) } }
+            while show.0.len() < out.len() / ch {
+                let mut b = [0.0; FRAME * 2];
+                if !v.hear_shares(&mut b) && show.0.is_empty() { break }
+                for s in b.chunks_exact(2) { left.feed(s[0] * gain, |s| show.0.push_back(s)); right.feed(s[1] * gain, |s| show.1.push_back(s)) }
+            }
+        } else { talk.clear(); show.0.clear(); show.1.clear() }
         for f in out.chunks_mut(ch) {
-            let mut s = 0.0;
+            // Friends count as what the speakers play, so they do not hear themselves back.
+            let mut s = talk.pop_front().unwrap_or(0.0);
             if let Some(p) = g.as_mut().filter(|p| !p.paused) {
                 let pcm = p.voice.samples();
                 let k = p.at as usize;
                 if k + 1 < pcm.len() {
                     let u = p.at.fract() as f32;
-                    s = (pcm[k] as f32 * (1.0 - u) + pcm[k + 1] as f32 * u) / 32768.0 * p.gain;
+                    s += (pcm[k] as f32 * (1.0 - u) + pcm[k + 1] as f32 * u) / 32768.0 * p.gain;
                     p.at += p.voice.rate as f64 / rate;
                 } else { over = true }
             }
             for (b, at) in fx.iter_mut() { s += b.get(*at as usize).copied().unwrap_or(0.0); *at += FX as f64 / rate }
             // The test voice is left out of what echo removal hears, or it would remove the voice itself.
-            down.feed(s, |s| played.push(s));
+            let (l, r) = (show.0.pop_front().unwrap_or(0.0), show.1.pop_front().unwrap_or(0.0));
+            down.feed(s + (l + r) * 0.5, |s| played.push(s));
             s += mon.pop_front().unwrap_or(0.0);
-            f.fill(T::from_sample_(s.clamp(-1.0, 1.0)));
+            for (k, x) in f.iter_mut().enumerate() { *x = T::from_sample_((s + if ch == 1 { (l + r) * 0.5 } else { match k { 0 => l, 1 => r, _ => 0.0 } }).clamp(-1.0, 1.0)) }
         }
         { let mut q = hold(&me.heard); q.extend(played.drain(..)); while q.len() > RATE as usize / 5 { q.pop_front(); } }
         if over { *g = None }

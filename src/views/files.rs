@@ -101,7 +101,21 @@ impl App {
     }
 
     pub fn play_file(&mut self, ctx: &Context, f: &FileRef) {
-        if let Src::Path(path) = &f.src && open::that_detached(path).is_err() { self.say(ctx, "No video player could open that") }
+        let Src::Path(path) = &f.src else { return };
+        if !media::is_video(&f.name) { return self.say(ctx, "Save it first, then open it yourself") }
+        // What came from a friend is kept under a name that no player knows.
+        let named = if media::is_video(&path.to_string_lossy()) { path.clone() } else {
+            let to = std::env::temp_dir().join("Porchlight").join(path.file_name().unwrap_or_default().to_string_lossy().chars().take(12).collect::<String>()).join(porchlight_core::files::tidy(&f.name));
+            if !to.exists() && (std::fs::create_dir_all(to.parent().unwrap()).is_err() || std::fs::copy(path, &to).is_err()) { return self.say(ctx, "Couldn't open that. Try saving it first") }
+            to
+        };
+        if open::that_detached(&named).is_err() { self.say(ctx, "No video player could open that") }
+    }
+    /// Open the folder that a finished download is in, with the file picked out where that is possible.
+    pub fn show_in_folder(&self, path: &std::path::Path) {
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; if std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn().is_ok() { return } }
+        let _ = open::that_detached(path.parent().unwrap_or(path));
     }
 
     pub fn save_file(&mut self, ctx: &Context, f: FileRef) {

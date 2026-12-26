@@ -1,0 +1,21 @@
+[package]
+name = "porchlight-core"
+version = "0.1.0"
+edition = "2024"
+description = "Porchlight without a window: keys, saved messages, connections and voice"
+license = "MIT"
+rust-version = "1.95"
+
+[dependencies]
+iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util"] }
+redb = "5"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+blake3 = { version = "1", features = ["mmap", "rayon"] }
+data-encoding = "2"
+bytes = "1"
+unsafe-libopus = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

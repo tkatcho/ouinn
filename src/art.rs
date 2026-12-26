@@ -4,7 +4,9 @@ use crate::emoji_table::{COLS, EMOJI, ROWS};
 use crate::theme::{alpha, mix, pal};
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, Painter, Pos2, Rect, Stroke, TextureHandle, TextureId, TextureOptions, Vec2, epaint::RectShape, pos2, vec2};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::f32::consts::TAU;
 
 type C3 = [f32; 3];
@@ -229,8 +231,8 @@ const DUO: [(u32, u32, u32); 10] = [
 
 /// Little porch critters. `blink` closes the eyes.
 fn critter(seed: u32, x: f32, y: f32, blink: bool) -> C3 {
-    let h = |n: i32| hash(seed as i32 * 7 + n, n * 13 + seed as i32);
-    let (bg, body, acc) = DUO[(seed as usize * 3 + 1) % DUO.len()];
+    let h = |n: i32| hash((seed as i32).wrapping_mul(7).wrapping_add(n), (seed as i32).wrapping_add(n * 13));
+    let (bg, body, acc) = DUO[(seed as usize % 1000 * 3 + 1) % DUO.len()];
     let (bg, body, acc) = (rgb(bg), rgb(body), rgb(acc));
     let mut col = bg;
     let pat = seed % 4;
@@ -283,13 +285,13 @@ fn critter(seed: u32, x: f32, y: f32, blink: bool) -> C3 {
 
 #[derive(Hash, PartialEq, Eq, Clone, Copy)]
 enum Key {
-    Scene(u8, u8),
+    Scene(u8, u8, bool),
     Critter(u32, bool),
     Emoji,
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<Key, TextureHandle>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<Key, (TextureHandle, bool)>> = RefCell::new(HashMap::new());
 }
 
 fn render(w: usize, h: usize, ss: usize, f: impl Fn(f32, f32) -> [f32; 4]) -> ColorImage {
@@ -311,30 +313,77 @@ fn render(w: usize, h: usize, ss: usize, f: impl Fn(f32, f32) -> [f32; 4]) -> Co
     ColorImage::new([w, h], px)
 }
 
+/// Draw one piece. `quick` is a rough one that takes no time and stands in until the real one is there.
+fn draw(key: Key, quick: bool) -> ColorImage {
+    match key {
+        Key::Scene(k, a, small) => {
+            let asp = [1.0, 16.0 / 9.0, 2.8, 6.0][a as usize];
+            let h = if quick { 14 } else if small { 128 } else { [260, 400, 400, 300][a as usize] };
+            render((h as f32 * asp) as usize, h, if quick { 1 } else { 2 }, |u, v| { let c = scene(k, u, v, asp); [c[0], c[1], c[2], 1.0] })
+        }
+        Key::Critter(s, b) => render(if quick { 18 } else { 112 }, if quick { 18 } else { 112 }, if quick { 2 } else { 3 }, |u, v| {
+            let (x, y) = (u * 2.0 - 1.0, v * 2.0 - 1.0);
+            let c = critter(s, x, y, b);
+            [c[0], c[1], c[2], if x * x + y * y < 0.985 { 1.0 } else { 0.0 }]
+        }),
+        Key::Emoji => {
+            let im = image::load_from_memory(include_bytes!("../assets/emoji.png")).expect("emoji atlas").to_rgba8();
+            ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())
+        }
+    }
+}
+
+/// Art is drawn on other threads, so that a page opens at once however much there is on it.
+#[derive(Default)]
+struct Studio { jobs: Mutex<VecDeque<(Key, Option<egui::Context>)>>, bell: Condvar, done: Mutex<HashMap<Key, ColorImage>>, open: AtomicUsize }
+fn studio() -> &'static Studio {
+    static S: OnceLock<&'static Studio> = OnceLock::new();
+    S.get_or_init(|| {
+        let s: &'static Studio = Box::leak(Default::default());
+        for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).clamp(1, 4) {
+            std::thread::spawn(move || loop {
+                let (key, ctx) = { let mut j = s.jobs.lock().unwrap(); loop { if let Some(x) = j.pop_front() { break x } j = s.bell.wait(j).unwrap() } };
+                let img = draw(key, false);
+                s.done.lock().unwrap().insert(key, img);
+                if let Some(c) = ctx { s.open.fetch_sub(1, Ordering::Relaxed); c.request_repaint() }
+            });
+        }
+        s
+    })
+}
+/// Draw the small versions before anybody asks, while there is nothing else to do.
+pub fn warm() {
+    let s = studio();
+    let mut j = s.jobs.lock().unwrap();
+    for a in [1, 2, 0] { for k in 0..SCENES.len() as u8 { j.push_back((Key::Scene(k, a, true), None)) } }
+    s.bell.notify_all();
+}
+/// Some art on screen is still a stand-in.
+pub fn drawing() -> bool { studio().open.load(Ordering::Relaxed) > 0 }
+
 fn tex(ctx: &egui::Context, key: Key) -> TextureId {
+    let load = |img| ctx.load_texture("art", img, TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR });
     CACHE.with(|c| {
-        c.borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let img = match key {
-                    Key::Scene(k, a) => {
-                        let asp = if a == 0 { 1.0 } else if a == 1 { 16.0 / 9.0 } else if a == 2 { 2.8 } else { 6.0 };
-                        let h = [260, 400, 400, 300][a as usize];
-                        render((h as f32 * asp) as usize, h, 2, |u, v| { let c = scene(k, u, v, asp); [c[0], c[1], c[2], 1.0] })
-                    }
-                    Key::Critter(s, b) => render(112, 112, 3, |u, v| {
-                        let (x, y) = (u * 2.0 - 1.0, v * 2.0 - 1.0);
-                        let c = critter(s, x, y, b);
-                        [c[0], c[1], c[2], if x * x + y * y < 0.985 { 1.0 } else { 0.0 }]
-                    }),
-                    Key::Emoji => {
-                        let im = image::load_from_memory(include_bytes!("../assets/emoji.png")).expect("emoji atlas").to_rgba8();
-                        ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())
-                    }
-                };
-                ctx.load_texture("art", img, TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR })
-            })
-            .id()
+        let mut c = c.borrow_mut();
+        if let Some((t, true)) = c.get(&key) { return t.id() }
+        if key == Key::Emoji { return c.entry(key).or_insert_with(|| (load(draw(key, false)), true)).0.id() }
+        let s = studio();
+        if let Some(img) = s.done.lock().unwrap().remove(&key) {
+            let t = load(img);
+            let id = t.id();
+            c.insert(key, (t, true));
+            return id;
+        }
+        c.entry(key).or_insert_with(|| {
+            // What is being looked at now goes before everything else.
+            let mut j = s.jobs.lock().unwrap();
+            j.retain(|x| x.0 != key);
+            s.open.fetch_add(1, Ordering::Relaxed);
+            j.push_front((key, Some(ctx.clone())));
+            s.bell.notify_one();
+            drop(j);
+            (load(draw(key, true)), false)
+        }).0.id()
     })
 }
 
@@ -370,7 +419,6 @@ pub fn scene_image(k: u8) -> ColorImage {
 pub fn paint_scene(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>) {
     let asp = rect.width() / rect.height().max(1.0);
     let (a, ta) = if asp < 1.35 { (0, 1.0) } else if asp < 2.3 { (1, 16.0 / 9.0) } else if asp < 4.4 { (2, 2.8) } else { (3, 6.0) };
-    let id = tex(p.ctx(), Key::Scene(k % SCENES.len() as u8, a));
     let uv = if asp > ta {
         let h = ta / asp;
         Rect::from_min_max(pos2(0.0, (1.0 - h) * 0.62), pos2(1.0, (1.0 - h) * 0.62 + h))
@@ -378,12 +426,14 @@ pub fn paint_scene(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>) 
         let w = asp / ta;
         Rect::from_min_max(pos2((1.0 - w) * 0.5, 0.0), pos2((1.0 + w) * 0.5, 1.0))
     };
+    let small = rect.height() * p.ctx().pixels_per_point() / uv.height().max(0.01) <= 150.0;
+    let id = tex(p.ctx(), Key::Scene(k % SCENES.len() as u8, a, small));
     p.add(RectShape::filled(rect, cr, Color32::WHITE).with_texture(id, uv));
 }
 
 /// A scene with a slow camera move, for clips that are playing.
 pub fn paint_moving(p: &Painter, rect: Rect, k: u8, cr: impl Into<CornerRadius>, t: f32) {
-    let id = tex(p.ctx(), Key::Scene(k % SCENES.len() as u8, 1));
+    let id = tex(p.ctx(), Key::Scene(k % SCENES.len() as u8, 1, false));
     let z = 0.80 + 0.06 * (t * 0.31).cos();
     let c = vec2(0.5 + (0.5 - z * 0.5) * (t * 0.22).sin(), 0.5 + (0.5 - z * 0.5) * (t * 0.17 + 1.0).sin());
     p.add(RectShape::filled(rect, cr, Color32::WHITE).with_texture(id, Rect::from_center_size(c.to_pos2(), Vec2::splat(z))));
@@ -410,7 +460,35 @@ pub fn animate(ctx: &egui::Context) {
     }
 }
 
+thread_local! { /// Pictures that people use as their face, by the number they go by.
+    static FACES: std::cell::RefCell<std::collections::HashMap<u32, Vec<(TextureHandle, f32)>>> = Default::default(); }
+pub fn has_face(seed: u32) -> bool { FACES.with(|f| f.borrow().contains_key(&seed)) }
+pub fn set_face(ctx: &eframe::egui::Context, seed: u32, p: &crate::media::Pic) {
+    let one = |img: &std::sync::Arc<ColorImage>| ctx.load_texture("face", img.clone(), TextureOptions::LINEAR.with_mipmap_mode(Some(eframe::egui::TextureFilter::Linear)));
+    let v = if p.frames.is_empty() { vec![(one(&p.img), 1.0)] } else { p.frames.iter().map(|(i, ms)| (one(i), *ms as f32 / 1000.0)).collect() };
+    FACES.with(|f| f.borrow_mut().insert(seed, v));
+}
+fn paint_face(p: &Painter, c: Pos2, r: f32, seed: u32) -> bool {
+    FACES.with(|f| {
+        let f = f.borrow();
+        let Some(v) = f.get(&seed) else { return false };
+        let mut k = 0;
+        if v.len() > 1 && pal().motion {
+            let mut t = now(p.ctx()) % v.iter().map(|x| x.1).sum::<f32>().max(0.02);
+            k = v.iter().position(|x| { t -= x.1; t < 0.0 }).unwrap_or(0);
+            p.ctx().request_repaint_after(std::time::Duration::from_secs_f32(v[k].1.max(0.02)));
+        }
+        let t = &v[k].0;
+        // The middle of the picture, in a circle.
+        let s = t.resolution_vec2();
+        let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(s.min_elem()) / s);
+        p.add(eframe::egui::epaint::RectShape::filled(Rect::from_center_size(c, Vec2::splat(r * 2.0)), CornerRadius::same(r.min(255.0) as u8), Color32::WHITE).with_texture(t.id(), uv));
+        true
+    })
+}
+
 pub fn paint_avatar(p: &Painter, c: Pos2, r: f32, seed: u32, frame: u8, animated: bool) {
+    if paint_face(p, c, r, seed) { if frame > 0 { paint_frame(p, c, r, frame, if pal().motion { now(p.ctx()) } else { 0.6 }); animate(p.ctx()) } return }
     let motion = pal().motion;
     let tm = if motion { now(p.ctx()) } else { 0.6 };
     let mut off = Vec2::ZERO;
@@ -613,3 +691,4 @@ pub fn app_icon() -> egui::IconData {
     });
     egui::IconData { rgba: img.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect(), width: 128, height: 128 }
 }
+

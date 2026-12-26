@@ -9,7 +9,7 @@ use eframe::egui::{self, *};
 
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum View { Friends, Dm(usize), Chan(usize, usize), Store(Option<usize>), Mod(usize), Blank,
     /// A friend without a conversation yet. Navigating here opens one.
     Person(usize) }
@@ -19,7 +19,7 @@ pub enum Side { None, Members, Pins, Thread(usize), Chat }
 
 #[derive(Clone, PartialEq)]
 pub enum Modal_ {
-    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), ShareEvent(usize), Access(usize, usize), MyRoles(usize), HandOver(usize), Find,
+    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), Invited([u8; 32]), ShareEvent(usize), Access(usize, usize), MyRoles(usize), HandOver(usize), Find,
 }
 #[derive(Clone, PartialEq)]
 pub struct Att0 { pub what: Med, pub caption: String }
@@ -58,6 +58,7 @@ impl Plugin for Selected {
     }
 }
 
+#[derive(Clone)]
 pub struct Stroke_ { pub color: Color32, pub w: f32, pub pts: Vec<Pos2>, pub who: usize, /// Whose stream it is drawn on.
     pub on: usize, /// Straight corners, for boxes and arrows.
     pub hard: bool }
@@ -87,6 +88,8 @@ pub struct Call {
     pub split: Vec<usize>,
     /// Streams in windows of their own.
     pub out: Vec<usize>,
+    /// A private call takes the middle of the page, with the chat beside it. Otherwise it is a bar at the bottom.
+    pub open: bool,
     /// What was on before going back, so forward can return to it.
     pub last: Option<(usize, Vec<usize>)>,
     /// Whoever spoke most recently.
@@ -95,6 +98,8 @@ pub struct Call {
     pub floaters: Vec<Floater>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Prefs {
     pub theme: usize, pub custom_bg: [u8; 3], pub custom_accent: [u8; 3], pub zoom: f32, pub compact: bool, pub reduce_motion: bool, pub lite: bool, pub role_colors: usize, pub gap: f32,
     pub input: f32, pub output: f32, /// How loud clips and voice messages are.
@@ -106,8 +111,15 @@ pub struct Prefs {
     pub streamer: bool, pub stream_hide: [bool; 4], pub overlay: bool, pub overlay_pos: usize, pub overlay_alpha: f32, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
 }
 
+impl Default for Prefs { fn default() -> Self { Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
+
 pub struct App {
     pub d: Data,
+    pub ctx: Context,
+    /// Real friends, once somebody has moved in. Without it everyone is made up.
+    pub live: Option<crate::live::Live>,
+    #[cfg(windows)]
+    pub tray: Option<tray_icon::TrayIcon>,
     pub page: Page,
     pub tabs: Vec<View>,
     pub cur: usize,
@@ -140,6 +152,8 @@ pub struct App {
     pub held: Vec<(String, u32, &'static str)>,
     pub console: Vec<(String, u8)>,
     pub playing: (bool, f64),
+    /// Which server's boards and songs are loaded, and one to open once it has arrived.
+    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, pub update: crate::update::Update,
     
     pub shots: Option<crate::shots::Shots>,
     pub started: bool,
@@ -239,13 +253,21 @@ impl App {
         let mut a = Self {
             page: Page::Welcome, tabs: vec![View::Chan(0, porch), View::Chan(1, den), View::Dm(0)], cur: 0, popped: vec![], back: vec![], fwd: vec![], last_chan: HashMap::new(), side: Side::Members, modal: Modal_::None,
             drafts: HashMap::new(), reply: HashMap::new(), editing: None, fmt_bar: false, picker_q: String::new(), picker_tab: 0, q: HashMap::new(), n: HashMap::new(), profile: None, call: None, eyes: Default::default(), volumes: HashMap::new(),
-            prefs: Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, tray: true, boot: false, hw: true, dev: false, lang: 0 },
+            prefs: Prefs::default(),
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d,
+            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: cc.egui_ctx.clone(), live: None, #[cfg(windows)] tray: None,
         };
         a.last_chan.insert(0, porch);
+        crate::door::know(cc);
+        art::warm();
+        if a.shots.is_none() {
+            #[cfg(windows)]
+            { a.tray = crate::door::tray(&cc.egui_ctx) }
+            crate::door::listen(cc.egui_ctx.clone());
+            if crate::live::lived_in() && let Err(e) = a.move_in(&cc.egui_ctx, "", None) { a.toast = Some((e, 0.0)) }
+        }
         a
     }
 
@@ -348,7 +370,7 @@ impl App {
         } else {
             if self.modal != Modal_::None || self.profile.is_some() { return "Close".into() }
             if self.over_messages.is_some() { return "All messages".into() }
-            if let Some(c) = c { if c.full { return "Leave full screen".into() } if !c.split.is_empty() { return "One stream".into() } if c.watching.is_some() { return "Everyone".into() } }
+            if let Some(c) = c { if c.full { return "Leave full screen".into() } if (c.open || !matches!(c.at, View::Dm(_))) && !c.split.is_empty() { return "One stream".into() } if (c.open || !matches!(c.at, View::Dm(_))) && c.watching.is_some() { return "Everyone".into() } if c.open { return "Small call".into() } }
         }
         self.nav_target(forward).map(|v| self.spot_name(v)).unwrap_or(if forward { "Nothing ahead".into() } else { "Nothing to go back to".into() })
     }
@@ -359,9 +381,12 @@ impl App {
         if !forward && self.profile.is_some() { self.profile = None; return }
         if !forward && self.over_messages.is_some() { self.float.dm = None; return }
         if let Some(c) = self.call.as_mut().filter(|c| app && c.at == v) {
-            if forward && c.watching.is_none() && let Some((a, b)) = c.last.take() { c.watching = Some(a); c.split = b; return }
+            if forward && (c.open || !matches!(c.at, View::Dm(_))) && c.watching.is_none() && let Some((a, b)) = c.last.take() { c.watching = Some(a); c.split = b; return }
             if !forward && c.full { c.full = false; return }
-            if !forward && let Some(w) = c.watching { if !c.split.is_empty() { c.split.clear() } else { c.last = Some((w, vec![])); c.watching = None } return }
+            // A private call in its bar has no pages of its own to go back through.
+            let small = matches!(c.at, View::Dm(_)) && !c.open;
+            if !forward && !small && let Some(w) = c.watching { if !c.split.is_empty() { c.split.clear() } else { c.last = Some((w, vec![])); c.watching = None } return }
+            if !forward && c.open { c.open = false; return }
         }
         self.nav(forward);
     }
@@ -495,16 +520,18 @@ impl App {
         let p = self.palette();
         if !self.started || p != pal() { apply(&ctx, p); self.started = true }
         if (ctx.zoom_factor() - self.prefs.zoom).abs() > 0.001 { ctx.set_zoom_factor(self.prefs.zoom) }
+        crate::door::keep_keys();
         self.keys(&ctx);
         self.paste_to = None;
         set_people(self.d.users.iter().map(|u| u.handle.clone()));
         if let Some(e) = self.audio.error() { if e.contains("speakers") { self.no_sound = true } else { self.rec = None } self.say(&ctx, e) }
         self.audio.choose(crate::audio::Choice { mic: self.prefs.mic.clone(), speaker: self.prefs.speaker.clone(), wish: crate::clean::Wish { echo: self.prefs.echo, noise: [crate::clean::Noise::Off, crate::clean::Noise::Light, crate::clean::Noise::Strong][self.prefs.noise], even: self.prefs.even }, mic_gain: self.prefs.input * 1.25 });
+        self.live_frame(&ctx);
         self.eyes(&ctx);
         self.selecting(&ctx);
         self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
-            match b { Back::Files(key, list) if key.starts_with("look:") => self.new_look(&ctx, &key, list), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s) }
+            match b { Back::Files(key, list) if key.starts_with("look:") => self.new_look(&ctx, &key, list), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h) }
         }
         match self.page {
             Page::Welcome => self.welcome(ui),
@@ -543,6 +570,14 @@ impl App {
         self.modals(&ctx);
         self.take_input_files(&ctx);
         self.glide_mark(&ctx);
+        // Closing keeps it running by the clock, so messages and calls still arrive.
+        if crate::door::QUIT.load(std::sync::atomic::Ordering::Relaxed) { ctx.send_viewport_cmd(ViewportCommand::Close) }
+        else if ctx.input(|i| i.viewport().close_requested()) && self.live.is_some() && self.prefs.tray && crate::door::hide() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            // Nobody is looking at the jukebox any more.
+            self.juke.seen = None;
+            self.mind_juke(&ctx, ctx.input(|i| i.time));
+        }
         if self.page != Page::Welcome { self.side_buttons(&ctx) }
         if !std::mem::take(&mut self.clip_seen) && self.audio.current().is_some_and(|x| x >= crate::views::chat::CLIP) { self.audio.pause() }
         if self.picked.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) { self.picked = None }
@@ -589,6 +624,7 @@ impl App {
         m.by == ME || c.is_some_and(|c| self.can(c, "Pin and remove messages"))
     }
     pub fn remove_msg(&mut self, ctx: &Context, v: View, id: usize) {
+        if let Some(k) = self.to(v) { return self.remove_live(ctx, k, id) }
         if let Some(k) = self.msgs(v).iter().position(|m| m.id == id) { let m = self.msgs_mut(v).remove(k); self.trash = Some((v, k, m, ctx.input(|i| i.time))) }
     }
     pub fn undo_remove(&mut self) {
@@ -850,15 +886,28 @@ impl App {
                         q.circle_filled(q0, 7.0, p.leaf);
                         q.text(q0, Align2::CENTER_CENTER, i::SPEAKER_HIGH, ico_fill(9.0), ink_on(p.leaf));
                     }
+                    let song = self.juke_plays(c).map(|x| (x.0.to_owned(), x.1));
+                    if song.is_some() {
+                        let q0 = t.left_top() + vec2(4.0, 7.0);
+                        q.circle_filled(q0, 9.0, p.rail);
+                        q.circle_filled(q0, 7.0, p.accent);
+                        q.text(q0, Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(9.5), p.accent_ink);
+                    }
                     let n: usize = talks.iter().map(|t| t.1.len()).sum();
                     caption(ui, t, &name, &if n > 0 { format!("{} here, {n} in voice", self.d.comms[c].online) } else { format!("{} here now", self.d.comms[c].online) }, on);
                     if r.clicked() { self.go_comm(c) }
                     r.context_menu(|ui| self.comm_menu(ui, c));
-                    if !named_rail || n > 0 { r.on_hover_ui(|ui| {
+                    if !named_rail || n > 0 || song.is_some() { r.on_hover_ui(|ui| {
                         let cm = &self.d.comms[c];
                         ui.spacing_mut().item_spacing.y = 4.0;
                         label(ui, &cm.name, 14.0, W::B, p.text);
                         label(ui, format!("{} here now", cm.online), 12.5, W::R, p.sub);
+                        if let Some((title, n)) = &song { ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(icf(i::MUSIC_NOTE, 13.0, p.accent_text()));
+                            label(ui, title.chars().take(40).collect::<String>(), 13.0, W::S, p.text);
+                            label(ui, format!("{n} listening"), 13.0, W::M, p.sub);
+                        }); }
                         for (name, who) in &talks { ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(icf(i::SPEAKER_HIGH, 13.0, p.leaf));
@@ -930,7 +979,7 @@ impl App {
             avatar(ui.painter(), pos2(r.left() + 31.0, r.center().y + 5.0), 11.0, self.user(dm.with[1]), None);
         } else { avatar(ui.painter(), pos2(r.left() + 26.0, r.center().y), 17.0, self.user(dm.with[0]), Some(bg)) }
         let last = dm.msgs.last();
-        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::Event(_)) => "Shared an event".into(), _ => "Sent a file".into() } }).unwrap_or_default();
+        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::Event(_)) => "Shared an event".into(), Some(Att::Poll(q)) => format!("Poll: {}", q.q), _ => "Sent a file".into() } }).unwrap_or_default();
         let x = r.left() + 52.0;
         let w = r.width() - 52.0 - if dm.unread > 0 { 34.0 } else { 12.0 };
         let strong = on || dm.unread > 0;
@@ -950,7 +999,7 @@ impl App {
                 let (r, resp) = row(ui, 38.0, on, name);
                 ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, icon, if on { ico_fill(19.0) } else { ico(19.0) }, if on { p.accent_text() } else { p.sub });
                 text_l(ui.painter(), pos2(r.left() + 40.0, r.center().y), name, font(14.5, if on { W::S } else { W::M }), if on || resp.hovered() { p.text } else { p.sub }, r.width() - 60.0);
-                if to == View::Friends && !self.d.incoming.is_empty() { count_badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), self.d.incoming.len() as u32, if on { p.active } else { p.side }) }
+                if to == View::Friends && !(self.d.incoming.is_empty() && self.asked().is_empty()) { count_badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), self.asked().len() as u32 + self.d.incoming.len() as u32, if on { p.active } else { p.side }) }
                 if resp.clicked() { self.go(to) }
                 if resp.middle_clicked() { self.open_tab(to) }
             }
@@ -1030,9 +1079,9 @@ impl App {
                         let resp = resp.interact(Sense::click_and_drag());
                         if manage { resp.dnd_set_drag_payload(id) }
                         let bg = if on { p.active } else if resp.hovered() { p.hover } else { p.side };
-                        let live = !ch.voice.is_empty() || self.call.as_ref().is_some_and(|k| k.at == View::Chan(c, id));
+                        let live = ch.kind == ChanKind::App(AppKind::Jukebox) && self.juke_plays(c).is_some() || !ch.voice.is_empty() || self.call.as_ref().is_some_and(|k| k.at == View::Chan(c, id));
                         let col = if on || unread || resp.hovered() { p.text } else if ch.muted { p.faint } else { p.sub };
-                        ui.painter().text(pos2(r.left() + 19.0, r.center().y), Align2::CENTER_CENTER, ch.icon, if on || (live && ch.kind == ChanKind::Voice) { ico_fill(18.0) } else { ico(18.0) }, if on { p.accent_text() } else if live && ch.kind == ChanKind::Voice { p.leaf } else if unread { p.text } else { p.faint });
+                        ui.painter().text(pos2(r.left() + 19.0, r.center().y), Align2::CENTER_CENTER, ch.icon, if on || live { ico_fill(18.0) } else { ico(18.0) }, if on { p.accent_text() } else if live && ch.kind == ChanKind::Voice { p.leaf } else if live { p.accent_text() } else if unread { p.text } else { p.faint });
                         let is_app = matches!(ch.kind, ChanKind::App(_));
                         text_l(ui.painter(), pos2(r.left() + 36.0, r.center().y), &ch.name, font(14.5, if on || unread { W::S } else { W::M }), col, r.width() - 36.0 - if is_app || ch.mentions > 0 { 44.0 } else { 14.0 });
                         if ch.mentions > 0 { count_badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), ch.mentions, bg) }
@@ -1139,9 +1188,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let c = self.call.as_mut().unwrap();
-                    if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 30.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { c.cam = !c.cam }
+                    if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 30.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { let ctx = ui.ctx().clone(); self.cam_button(&ctx) }
+                    let Some(c) = &self.call else { return };
                     if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 30.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { self.share_button() }
-                    if icon_btn_ex(ui, i::WAVEFORM, 30.0, "Background noise removal", self.prefs.noise > 0, None).clicked() { self.prefs.noise = if self.prefs.noise > 0 { 0 } else { 2 } }
                 });
             });
             if leave { self.leave_call() }
@@ -1172,7 +1221,8 @@ impl App {
                     let s = self.prefs.streamer;
                     if menu_item(ui, i::BROADCAST, if s { "Turn off streamer mode" } else { "Turn on streamer mode" }, "", false).clicked() { self.prefs.streamer = !s }
                     menu_sep(ui);
-                    if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
+                    if self.real() { if menu_item(ui, i::SIGN_OUT, "Quit Porchlight", "", true).clicked() { crate::door::QUIT.store(true, std::sync::atomic::Ordering::Relaxed); ui.ctx().request_repaint() } }
+                    else if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
                 });
                 let (m, d) = self.call.as_ref().map(|c| (c.muted, c.deaf)).unwrap_or_default();
                 if icon_btn_ex(ui, if m { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if m { "Unmute" } else { "Mute" }, false, None).clicked() { if self.call.is_some() { self.toggle_mute() } else { self.say(ui.ctx(), "Join a voice channel first") } }
@@ -1229,7 +1279,13 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) { self.frame(ui) }
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        // PORCHLIGHT_SLOW says which pages keep the window waiting.
+        static SLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let t = std::time::Instant::now();
+        self.frame(ui);
+        if *SLOW.get_or_init(|| std::env::var_os("PORCHLIGHT_SLOW").is_some()) && t.elapsed().as_millis() > 12 { eprintln!("slow {:?} {:?} {:?} {}", t.elapsed(), self.page, self.view(), self.shots.as_ref().map_or("", |s| s.name())) }
+    }
     /// Turns a held middle button into scrolling, and notices pastes that carry files.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use egui::Event as E;
@@ -1261,5 +1317,6 @@ impl eframe::App for App {
         }
         raw.events = out;
     }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.hang_up(); if self.live.is_some() { self.save_now() } self.live = None; crate::door::left() }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { pal().rail.to_normalized_gamma_f32() }
 }

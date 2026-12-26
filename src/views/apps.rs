@@ -7,15 +7,24 @@ use crate::kit::*;
 use crate::theme::*;
 use eframe::egui::*;
 
-pub const DAYS: [(&str, u32); 7] = [("Mon", 4), ("Tue", 5), ("Wed", 6), ("Thu", 7), ("Fri", 8), ("Sat", 9), ("Sun", 10)];
+/// This week, from Monday on.
+pub fn week() -> [chrono::NaiveDate; 7] {
+    use chrono::Datelike;
+    let t = chrono::Local::now().date_naive();
+    let m = t - chrono::Days::new(t.weekday().num_days_from_monday() as u64);
+    std::array::from_fn(|k| m + chrono::Days::new(k as u64))
+}
 
 impl App {
     pub fn app_channel(&mut self, ui: &mut Ui, a: AppKind, c: usize, ch: usize) {
+        self.load_stuff(Some(c));
         CentralPanel::no_frame().frame(Frame::new().fill(pal().main)).show(ui, |ui| match a {
             AppKind::Boards => self.boards(ui),
             AppKind::Muster => self.muster(ui),
             AppKind::Pages => self.pages(ui),
+            AppKind::Console if self.real() => { ui.add_space(ui.available_height() * 0.3); empty(ui, i::TERMINAL_WINDOW, "Keepside isn't available yet", "Watching a game server from here comes later.") }
             AppKind::Console => self.keepside(ui),
+            AppKind::Jukebox if self.real() => self.real_jukebox(ui, c, ch),
             AppKind::Jukebox => self.jukebox(ui),
         });
         let _ = (c, ch);
@@ -132,7 +141,7 @@ impl App {
         let sel = (*self.i("event")).min(self.d.events.len().saturating_sub(1));
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                label(ui, "January 4 to 10", 22.0, W::D, p.text);
+                { let w = week(); label(ui, format!("{} to {}", w[0].format("%B %-d"), w[6].format(if w[0].format("%m").to_string() == w[6].format("%m").to_string() { "%-d" } else { "%B %-d" })), 22.0, W::D, p.text); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, Some(i::PLUS), "New event").clicked() { self.ev = None; self.modal = Modal_::NewEvent });
             });
             ui.add_space(6.0);
@@ -140,12 +149,13 @@ impl App {
             let mut pick = None;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                for (d, (n, num)) in DAYS.iter().enumerate() {
+                for (d, day) in week().iter().enumerate() {
+                    let (n, num) = (day.format("%a").to_string(), day.format("%-d").to_string());
                     let (r, _) = ui.allocate_exact_size(vec2(w, 128.0), Sense::hover());
-                    let today = d == 4;
+                    let today = *day == chrono::Local::now().date_naive();
                     ui.painter().rect_filled(r, 12.0, if today { alpha(p.accent, 0.13) } else { p.side });
                     if today { ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, alpha(p.accent, 0.6)), StrokeKind::Inside); }
-                    ui.painter().text(r.min + vec2(11.0, 17.0), Align2::LEFT_CENTER, *n, font(13.0, W::S), if today { p.accent_text() } else { p.sub });
+                    ui.painter().text(r.min + vec2(11.0, 17.0), Align2::LEFT_CENTER, n, font(13.0, W::S), if today { p.accent_text() } else { p.sub });
                     ui.painter().text(pos2(r.right() - 11.0, r.top() + 17.0), Align2::RIGHT_CENTER, num.to_string(), font(15.0, W::D), if today { p.accent_text() } else { p.sub });
                     let mut y = r.top() + 34.0;
                     for (k, e) in self.d.events.clone().iter().enumerate().filter(|e| e.1.day == d) {
@@ -358,13 +368,14 @@ impl App {
 
     pub fn event_editor(&mut self, ctx: &Context, edit: Option<usize>) -> bool {
         let p = pal();
-        let mut e = self.ev.take().unwrap_or_else(|| Event { id: 0, title: String::new(), day: 5, time: String::new(), slots: vec![slot("Going", i::HAND_WAVING, 8)], signed: vec![], note: String::new(), banner: 1, reserve: true, multi: false });
+        let mut e = self.ev.take().unwrap_or_else(|| Event { id: 0, title: String::new(), day: chrono::Datelike::weekday(&chrono::Local::now()).num_days_from_monday() as usize, time: String::new(), slots: vec![slot("Going", i::HAND_WAVING, 8)], signed: vec![], note: String::new(), banner: 1, reserve: true, multi: false });
         let w = 560.0;
         let mut done = false;
         let close = modal(ctx, "event", w, if edit.is_some() { "Customize event" } else { "New event" }, "", |ui| {
             ScrollArea::vertical().id_salt("ev_s").max_height((ctx.content_rect().height() - 230.0).max(220.0)).show(ui, |ui| {
                 ui.set_width(w - 10.0);
                 let w = w - 10.0;
+                first(ui, "ev_t", edit.is_none() && e.title.is_empty());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| { label(ui, "What", 13.5, W::S, p.sub); field(ui, "ev_t", &mut e.title, "Name it", None, w - 168.0) });
                     ui.vertical(|ui| { label(ui, "When", 13.5, W::S, p.sub); field(ui, "ev_w", &mut e.time, "7:00 PM", Some(i::CLOCK), 160.0) });
@@ -430,7 +441,7 @@ impl App {
     // ---------------------------------------------------------------- Pages
     fn pages(&mut self, ui: &mut Ui) {
         let p = pal();
-        let mut sel = (*self.i("doc")).min(self.d.docs.len() - 1);
+        let mut sel = (*self.i("doc")).min(self.d.docs.len().saturating_sub(1));
         Panel::left("pages_l").exact_size(196.0).frame(Frame::new().fill(p.main).inner_margin(Margin::same(10))).show_separator_line(true).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for k in 0..self.d.docs.len() {
@@ -443,9 +454,10 @@ impl App {
             let (r, resp) = row(ui, 36.0, false, "New page");
             ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, i::PLUS, ico(16.0), p.sub);
             text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), "New page", font(14.0, W::M), p.sub, 100.0);
-            if resp.clicked() { self.d.docs.push(Doc { title: "Untitled page".into(), icon: i::NOTE, body: String::new(), by: ME, checks: vec![] }); sel = self.d.docs.len() - 1 }
+            if resp.clicked() { self.d.docs.push(Doc { id: 0, title: "Untitled page".into(), icon: i::NOTE, body: String::new(), by: ME, checks: vec![] }); sel = self.d.docs.len() - 1 }
         });
         *self.i("doc") = sel;
+        if sel >= self.d.docs.len() { ui.add_space(ui.available_height() * 0.3); return empty(ui, i::BOOK_OPEN, "No pages yet", "Rules, plans, recipes. Add the first one on the left.") }
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::symmetric(36, 28)).show(ui, |ui| {
             let w = ui.available_width().min(680.0);
             ui.set_max_width(w);
@@ -604,7 +616,7 @@ impl App {
             ui.horizontal(|ui| {
                 label(ui, "Up next", 19.0, W::D, p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn(ui, Kind::Soft, Some(i::PLUS), "Add").clicked() && !self.s("juke").trim().is_empty() { let s = std::mem::take(self.s("juke")); self.d.tracks.push(Track { title: s, by: "Pasted link".into(), len: 240, votes: 1, from: ME, art: (self.d.tracks.len() % 10) as u8, mine: true }) }
+                    if btn(ui, Kind::Soft, Some(i::PLUS), "Add").clicked() && !self.s("juke").trim().is_empty() { let s = std::mem::take(self.s("juke")); self.d.tracks.push(Track { title: s, by: "Pasted link".into(), len: 240, votes: 1, from: ME, art: (self.d.tracks.len() % 10) as u8, mine: true, id: 0, vid: String::new(), at: 0, fans: vec![ME] }) }
                     field(ui, "juke", self.s("juke"), "Paste a link or type a title", None, 250.0);
                 });
             });
@@ -630,6 +642,121 @@ impl App {
             }
             // the most wanted song moves to the front of the queue
             if let Some(k) = next && k != 1 { self.d.tracks.swap(1, k) }
+        }));
+    }
+
+    /// The jukebox of a real server.
+    fn real_jukebox(&mut self, ui: &mut Ui, c: usize, ch: usize) {
+        let p = pal();
+        let Some(conv) = self.space_of(c) else { return };
+        // They all share the one queue, so a second one would only play the same.
+        if let Some(first) = self.juke_room(c).filter(|x| *x != ch) {
+            ui.add_space(60.0);
+            empty(ui, i::MUSIC_NOTE, "This server has a jukebox already", "There is one queue for everybody. You can delete this channel.");
+            ui.vertical_centered(|ui| if btn(ui, Kind::Primary, None, "Open the jukebox").clicked() { self.go(View::Chan(c, first)) });
+            return
+        }
+        // The player lives in the main window. Being here is listening.
+        let home = ui.ctx().viewport_id() == ViewportId::ROOT;
+        if home { self.juke.seen = Some(conv) }
+        let now = art::now(ui.ctx());
+        let on = self.juke.on == Some(conv);
+        let may = self.can(c, "Use apps");
+        let who = self.listeners(&conv);
+        let fmt = |s: i64| format!("{}:{:02}", s / 60, s % 60);
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::same(24)).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(900.0));
+            let cur = self.d.tracks.iter().position(|t| t.id as u64 == self.d.now.song);
+            let tall = 246.0;
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+            ui.painter().rect_filled(r, 18.0, p.side);
+            // YouTube asks for its picture to stay in sight and at least this large while it plays.
+            let a = Rect::from_min_size(r.min + vec2(18.0, 18.0), vec2((r.width() * 0.44).clamp(210.0, 373.0), tall - 36.0));
+            match cur { Some(k) => art::paint_scene(ui.painter(), a, self.d.tracks[k].art, 14), None => { ui.painter().rect_filled(a, 14.0, p.main); } }
+            if on && cur.is_some() { if App::juke_works() { if home && self.modal == Modal_::None { self.juke.spot = Some(a) } } } else { ui.painter().text(a.center(), Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(54.0), if cur.is_some() { Color32::from_white_alpha(200) } else { p.faint }); }
+            let x = a.right() + 24.0;
+            let w = r.right() - x - 22.0;
+            let (mut toggle, mut hold, mut skip) = (false, false, false);
+            if let Some(k) = cur {
+                let t = &self.d.tracks[k];
+                text_l(ui.painter(), pos2(x, r.top() + 38.0), &t.title, font(23.0, W::D), p.text, w);
+                text_l(ui.painter(), pos2(x, r.top() + 65.0), &format!("{}, added by {}", if t.by.is_empty() { "YouTube" } else { &t.by }, self.user(t.from).name.split(' ').next().unwrap_or("")), font(14.0, W::R), p.sub, w);
+                let held = self.d.now.held.is_some();
+                let pos = (crate::juke::at(&self.d.now) / 1000).min(if t.len > 0 { t.len as i64 } else { i64::MAX });
+                let f = if t.len > 0 { pos as f32 / t.len as f32 } else { 0.0 };
+                let n = (w / 7.0).max(1.0) as usize;
+                for k in 0..n {
+                    let live = if !held && p.motion { 0.35 + 0.65 * ((now * 3.0 + k as f32 * 0.7).sin() * (now * 1.7 + k as f32 * 0.31).cos()).abs() } else { 0.4 };
+                    let h = 5.0 + 30.0 * live * (0.4 + 0.6 * (k as f32 * 0.53).sin().abs());
+                    ui.painter().rect_filled(Rect::from_center_size(pos2(x + 2.0 + k as f32 * 7.0, r.top() + 104.0), vec2(3.5, h)), 1.7, if (k as f32 / n as f32) < f { p.accent } else { p.active });
+                }
+                if !held { art::animate(ui.ctx()) }
+                ui.painter().text(pos2(x, r.top() + 138.0), Align2::LEFT_CENTER, fmt(pos), font(12.5, W::M), p.sub);
+                if t.len > 0 { ui.painter().text(pos2(x + w, r.top() + 138.0), Align2::RIGHT_CENTER, fmt(t.len as i64), font(12.5, W::M), p.sub); }
+                at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 152.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    toggle = home && btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SPEAKER_SLASH } else { i::HEADPHONES }), if on { "Stop listening" } else { "Listen" }, 0.0, 36.0, true).clicked();
+                    if !home { label(ui, "Open it in the main window to listen", 13.0, W::R, p.sub); }
+                    if may { hold = icon_btn_ex(ui, if held { i::PLAY } else { i::PAUSE }, 36.0, if held { "Play for everyone" } else { "Pause for everyone" }, false, None).clicked(); skip = icon_btn_ex(ui, i::ARROW_RIGHT, 36.0, "Skip for everyone", false, None).clicked(); }
+                });
+            } else {
+                text_l(ui.painter(), pos2(x, r.top() + 60.0), "Nothing on yet", font(23.0, W::D), p.text, w);
+                let g = ui.painter().layout("Paste a link from YouTube or YouTube Music below and it starts by itself.".into(), font(14.5, W::R), p.sub, w);
+                ui.painter().galley(pos2(x, r.top() + 82.0), g, p.sub);
+                at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 152.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| toggle = home && btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SPEAKER_SLASH } else { i::HEADPHONES }), if on { "Stop listening" } else { "Listen" }, 0.0, 36.0, true).clicked());
+            }
+            // Who hears this right now.
+            let y = r.bottom() - 30.0;
+            for (k, u) in who.iter().take(6).enumerate() { let c = pos2(x + 12.0 + k as f32 * 19.0, y); ui.painter().circle_filled(c, 13.5, p.side); art::paint_avatar(ui.painter(), c, 11.5, self.user(*u).seed, 0, false); }
+            let words = match who.len() { 0 => "Nobody is listening".to_owned(), 1 if on => "Only you so far".into(), 1 => format!("{} is listening", self.user(who[0]).name.split(' ').next().unwrap_or("")), n => format!("{n} listening") };
+            text_l(ui.painter(), pos2(x + if who.is_empty() { 0.0 } else { 20.0 + who.len().min(6) as f32 * 19.0 }, y), &words, font(13.0, W::M), p.sub, w - 130.0);
+            if toggle { self.tune(if on { None } else { Some(conv) }) }
+            if hold { let n = self.d.now; self.d.now = if n.held.is_some() { crate::world::Now { since: porchlight_core::now() - crate::juke::at(&n), held: None, ..n } } else { crate::world::Now { held: Some(crate::juke::at(&n)), ..n } } }
+            if skip { self.next_song() }
+            let bad = self.juke.trouble().map(str::to_owned);
+            if on && let Some(e) = bad { ui.add_space(6.0); label(ui, if e.starts_with("YouTube") { e } else { format!("The player didn't start. It needs Microsoft Edge WebView2, which most Windows computers have. ({e})") }, 13.5, W::R, p.rose); }
+            if on && !App::juke_works() { ui.add_space(6.0); label(ui, "The queue works here, but the player itself is only on Windows so far.", 13.5, W::R, p.sub); }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                label(ui, "Up next", 19.0, W::D, p.text);
+                if may { ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut go = btn_ex(ui, Kind::Soft, Some(i::PLUS), if self.juke.busy { "Looking" } else { "Add" }, 0.0, 36.0, !self.juke.busy).clicked();
+                    let w = (ui.available_width() - 8.0).clamp(140.0, 330.0);
+                    let f = field(ui, "juke", self.s("juke"), "Paste a YouTube or YouTube Music link", Some(i::LINK), w);
+                    go |= f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if go && !self.juke.busy && !self.s("juke").trim().is_empty() { let ctx = ui.ctx().clone(); self.add_song(&ctx, conv) }
+                }); }
+            });
+            ui.add_space(4.0);
+            let mut order: Vec<usize> = (0..self.d.tracks.len()).filter(|k| Some(*k) != cur).collect();
+            order.sort_by_key(|k| (-self.d.tracks[*k].votes, self.d.tracks[*k].at, self.d.tracks[*k].id));
+            if order.is_empty() { ui.add_space(20.0); empty(ui, i::MUSIC_NOTE, "The queue is empty", "Add a few, then vote for the ones you want sooner.") }
+            let (mut vote, mut del, mut again) = (None, None, None);
+            let tidy = self.can(c, "Manage apps");
+            for (n, k) in order.into_iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+                let t = &self.d.tracks[k];
+                let bad = self.juke.bad.get(&t.vid);
+                let bg = if resp.contains_pointer() { p.hover } else { p.main };
+                ui.painter().rect_filled(r, 12.0, bg);
+                art::paint_scene(ui.painter(), Rect::from_min_size(r.min + vec2(8.0, 8.0), Vec2::splat(46.0)), t.art, 9);
+                if n == 0 && bad.is_none() { let b = Rect::from_center_size(r.min + vec2(31.0, 47.0), vec2(36.0, 15.0)); ui.painter().rect_filled(b, 5.0, p.accent); ui.painter().text(b.center(), Align2::CENTER_CENTER, "Next", font(10.5, W::B), p.accent_ink); }
+                text_l(ui.painter(), r.left_center() + vec2(68.0, -9.0), &t.title, font(15.0, W::S), p.text, r.width() - 250.0);
+                text_l(ui.painter(), r.left_center() + vec2(68.0, 11.0), &if let Some(w) = bad { w.clone() } else if t.len > 0 { format!("{} · {}", t.by, fmt(t.len as i64)) } else { t.by.clone() }, font(13.0, W::R), if bad.is_some() { p.rose } else { p.sub }, r.width() - if bad.is_some() { 330.0 } else { 250.0 });
+                self.faces(ui.painter(), pos2(r.right() - 92.0, r.center().y), &[t.from], 12.0, bg);
+                if (t.from == ME || tidy) && resp.contains_pointer() { at(ui, UiBuilder::new().id_salt(("jx", t.id)).max_rect(Rect::from_center_size(pos2(r.right() - 142.0, r.center().y), Vec2::splat(30.0))), |ui| if icon_btn_ex(ui, i::X, 30.0, "Take out", false, None).clicked() { del = Some(k) }); }
+                if bad.is_some() { at(ui, UiBuilder::new().id_salt(("jb", t.id)).max_rect(Rect::from_center_size(pos2(r.right() - 206.0, r.center().y), vec2(66.0, 30.0))).layout(Layout::left_to_right(Align::Center)), |ui| { ui.spacing_mut().item_spacing.x = 4.0; if icon_btn_ex(ui, i::ARROW_CLOCKWISE, 30.0, "Try again", false, None).clicked() { again = Some(t.vid.clone()) } if icon_btn_ex(ui, i::ARROW_SQUARE_OUT, 30.0, "Open on YouTube", false, None).clicked() { let _ = open::that_detached(format!("https://www.youtube.com/watch?v={}", t.vid)); } }); }
+                let b = Rect::from_center_size(pos2(r.right() - 42.0, r.center().y), vec2(66.0, 36.0));
+                let v = named(ui.interact(b, ui.scope_id().with(("jv", t.id)), Sense::click()), Role::Button, "Vote").on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect_filled(b, 10.0, if t.mine { p.accent } else if v.hovered() { p.active } else { p.raised });
+                let col = if t.mine { p.accent_ink } else { p.text };
+                ui.painter().text(b.left_center() + vec2(20.0, 0.0), Align2::CENTER_CENTER, i::CARET_UP, ico(16.0), col);
+                ui.painter().text(b.left_center() + vec2(43.0, 0.0), Align2::CENTER_CENTER, t.votes.to_string(), font(15.0, W::B), col);
+                let names: Vec<&str> = t.fans.iter().map(|u| self.user(*u).name.split(' ').next().unwrap_or("")).collect();
+                if v.on_hover_text(if names.is_empty() { "Vote to hear it sooner".into() } else { format!("Wanted by {}", names.join(", ")) }).clicked() && may { vote = Some(k) }
+            }
+            if let Some(k) = vote { let t = &mut self.d.tracks[k]; t.mine = !t.mine; if t.mine { t.fans.push(ME); t.votes += 1 } else { t.fans.retain(|u| *u != ME); t.votes -= 1 } }
+            if let Some(v) = again { self.juke.bad.remove(&v); }
+            if let Some(k) = del { self.d.tracks.remove(k); }
         }));
     }
 }
