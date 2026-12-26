@@ -1,6 +1,6 @@
 //! Small widget kit shared by every screen.
 use crate::art;
-use crate::data::{Cosmetics, Status, User};
+use crate::data::{Community, Cosmetics, Status, User};
 use crate::icons as i;
 use crate::theme::*;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -414,33 +414,80 @@ pub fn pickable(ui: &Ui, r: &Response, at: Pos2, g: Arc<Galley>, col: Color32) {
     if r.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Default) }
 }
 
-/// A whole message: quoted lines, numbered lines and plain ones.
-pub fn body(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<String> {
+/// A whole message: quoted lines, numbered lines and plain ones. `quotes` says which message each
+/// quoted passage came from. Clicking one returns "jump:" and that message's number.
+pub fn body(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str, quotes: &[(String, usize)]) -> Option<String> {
     let p = pal();
     let mut hit = None;
-    let mut quote: Option<Rect> = None;
-    for ln in s.split('\n') {
-        if ln.trim().is_empty() { continue }
-        if let Some(q) = ln.strip_prefix("> ") {
-            let r = ui.horizontal_top(|ui| { ui.spacing_mut().item_spacing.x = 0.0; ui.add_space(14.0); ui.vertical(|ui| { let h = rich(ui, q, size - 0.5, mix(col, p.sub, 0.55), me); hit = h.or(hit.take()) }) }).response.rect;
-            let bar = quote.map_or(r, |b| b.union(r));
-            ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), if quote.is_some() { r.top() - ui.spacing().item_spacing.y - 1.0 } else { r.top() }), pos2(r.left() + 4.0, r.bottom())), 2.0, p.faint);
-            quote = Some(bar);
+    let lines: Vec<&str> = s.trim_end().split('\n').collect();
+    let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let mut k = 0;
+    while k < lines.len() {
+        let ln = lines[k];
+        if ln.starts_with("> ") {
+            // A new name starts a new quote.
+            let mut e = k + 1;
+            while e < lines.len() && lines[e].starts_with("> ") && !(lines[e].starts_with("> **") && lines[e].ends_with("**")) { e += 1 }
+            let text = lines[k..e].join("\n");
+            let to = quotes.iter().find(|q| q.0 == text).map(|q| q.1);
+            let back = ui.painter().add(Shape::Noop);
+            let mut clicked = false;
+            let r = ui.horizontal_top(|ui| { ui.spacing_mut().item_spacing.x = 0.0; ui.add_space(14.0); ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for l in &lines[k..e] { let (h, r) = rich_r(ui, &l[2..], size - 0.5, mix(col, p.sub, 0.55), me); clicked |= r.clicked() && h.is_none(); hit = h.or(hit.take()) }
+            }) }).response.rect;
+            let over = to.is_some() && ui.rect_contains_pointer(r);
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 2.0, if over { p.accent } else { p.faint });
+            if let Some(id) = to && over {
+                ui.painter().set(back, Shape::rect_filled(r.expand2(vec2(6.0, 2.0)).with_min_x(r.left()), 5.0, alpha(p.active, 0.7)));
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if clicked { hit = Some(format!("jump:{id}")) }
+            }
+            ui.add_space(4.0);
+            k = e;
             continue;
         }
-        quote = None;
-        let num = ln.split_once(". ").filter(|(n, _)| n.len() < 3 && n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty());
-        let h = if let Some((n, rest)) = num {
-            ui.horizontal_top(|ui| { ui.add_space(6.0); label(ui, n, size - 1.0, W::S, p.accent_text()); ui.vertical(|ui| rich(ui, rest, size, col, me)).inner }).inner
-        } else { rich(ui, ln, size, col, me) };
+        if ln.trim().is_empty() { ui.add_space(size * 0.6); k += 1; continue }
+        // Lists: every marker has the same column, so the words line up.
+        if marker(ln).is_some() {
+            let e = lines[k..].iter().position(|l| marker(l).is_none()).map_or(lines.len(), |n| k + n);
+            let fmt = TextFormat { line_height: Some((size * 1.45).round()), valign: Align::Center, ..TextFormat::simple(font(size, W::M), p.sub) };
+            let marks: Vec<_> = lines[k..e].iter().map(|l| ui.painter().layout_job(LayoutJob::single_section(marker(l).unwrap().0, fmt.clone()))).collect();
+            let col_w = marks.iter().fold(0.0f32, |a, g| a.max(g.size().x));
+            for (l, g) in lines[k..e].iter().zip(marks) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(col_w + 8.0, g.size().y), Sense::hover());
+                    ui.painter().galley(pos2(r.left() + col_w - g.size().x, r.top()), g, p.sub);
+                    let h = ui.vertical(|ui| rich(ui, marker(l).unwrap().1, size, col, me)).inner;
+                    hit = h.or(hit.take());
+                });
+            }
+            k = e;
+            continue;
+        }
+        // Plain lines stay together as one piece of text, with even spacing.
+        let e = lines[k + 1..].iter().position(|l| l.trim().is_empty() || l.starts_with("> ") || marker(l).is_some()).map_or(lines.len(), |n| k + 1 + n);
+        let h = rich(ui, &lines[k..e].join("\n"), size, col, me);
         hit = h.or(hit);
+        k = e;
     }
+    ui.spacing_mut().item_spacing.y = gap;
     hit
 }
 
+/// "1. " or "- " at the start of a line, as it should be shown, and the rest of the line.
+fn marker(l: &str) -> Option<(String, &str)> {
+    if let Some(x) = l.strip_prefix("- ").or(l.strip_prefix("* ")) { return Some(("•".into(), x)) }
+    let (n, x) = l.split_once(". ")?;
+    (!n.is_empty() && n.len() < 3 && n.chars().all(|c| c.is_ascii_digit())).then(|| (format!("{n}."), x))
+}
+
+
 /// Text with *italic*, **bold**, ~~strike~~, `code`, @mentions, #channels, links and :emoji:.
 /// Returns the mention or channel that was clicked.
-pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<String> {
+pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<String> { rich_r(ui, s, size, col, me).0 }
+fn rich_r(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> (Option<String>, Response) {
     let p = pal();
     let only_emoji = s.split_whitespace().count() <= 4 && !s.is_empty() && s.split_whitespace().all(|w| emoji_name(w).is_some());
     let size = if only_emoji { size * 2.4 } else { size };
@@ -515,7 +562,7 @@ pub fn rich(ui: &mut Ui, s: &str, size: f32, col: Color32, me: &str) -> Option<S
     if hit.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    if r.clicked() { hit } else { None }
+    (if r.clicked() { hit } else { None }, r)
 }
 
 fn emoji_name(w: &str) -> Option<&str> {
@@ -533,6 +580,61 @@ pub fn caret(ctx: &Context, id: Id, n: usize) {
 
 /// Seconds as 1:07.
 pub fn clock(s: f32) -> String { format!("{}:{:02}", s as u32 / 60, s as u32 % 60) }
+
+/// A community's banner: its own picture, or one of the built-in scenes.
+pub fn comm_banner(p: &Painter, r: Rect, c: &Community, cr: impl Into<CornerRadius>) {
+    match &c.banner_pic { Some(x) => art::paint_pic(p, r, x, cr, 1.0, Vec2::ZERO), None => art::paint_scene(p, r, c.banner, cr) }
+}
+/// A community's doorway, with its own picture or its icon. `dim` is 0 at full strength.
+pub fn comm_icon(p: &Painter, r: Rect, c: &Community, size: f32, dim: f32) {
+    let bg = mix(c.color, pal().rail, dim);
+    match &c.icon_pic {
+        Some(x) => { art::paint_pic(p, r, x, art::arch(r.width()), 1.0, Vec2::ZERO); if dim > 0.0 { p.rect_filled(r, art::arch(r.width()), alpha(pal().rail, dim)); } }
+        None => { p.rect_filled(r, art::arch(r.width()), bg); p.text(r.center() + vec2(0.0, r.width() * 0.04), Align2::CENTER_CENTER, c.icon, ico_fill(size), alpha(ink_on(c.color), 1.0 - dim * 0.6)); }
+    }
+}
+
+/// Speaker button with a slider beside it. The rect needs about 90 points.
+pub fn volume(ui: &mut Ui, r: Rect, id: Id, v: &mut f32, off: &mut bool, ink: Color32) {
+    let b = named(ui.interact(Rect::from_min_size(r.min, vec2(26.0, r.height())), id.with("mute"), Sense::click()), Role::Button, if *off { "Sound on" } else { "Sound off" }).on_hover_cursor(CursorIcon::PointingHand);
+    let quiet = *off || *v <= 0.0;
+    ui.painter().text(b.rect.center(), Align2::CENTER_CENTER, if quiet { i::SPEAKER_SLASH } else if *v < 0.5 { i::SPEAKER_LOW } else { i::SPEAKER_HIGH }, ico(16.0), if b.hovered() { pal().accent } else { ink });
+    if b.clicked() { *off = !*off; if !*off && *v <= 0.0 { *v = 0.5 } }
+    let tr = Rect::from_min_max(pos2(r.left() + 30.0, r.center().y - 2.0), pos2(r.right() - 4.0, r.center().y + 2.0));
+    let s = ui.interact(tr.expand2(vec2(5.0, 10.0)), id.with("vol"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+    s.widget_info(|| WidgetInfo::slider(true, *v as f64, "Volume"));
+    if let Some(q) = s.interact_pointer_pos() { *v = ((q.x - tr.left()) / tr.width()).clamp(0.0, 1.0); *off = false }
+    let x = tr.left() + tr.width() * if *off { 0.0 } else { *v };
+    ui.painter().rect_filled(tr, 2.0, alpha(ink, 0.3));
+    ui.painter().rect_filled(tr.with_max_x(x), 2.0, pal().accent);
+    ui.painter().circle_filled(pos2(x, tr.center().y), if s.hovered() || s.dragged() { 6.0 } else { 4.5 }, pal().accent);
+}
+
+/// Roles to choose from, as chips. An empty list means everyone.
+pub fn role_chips(ui: &mut Ui, c: &Community, list: &mut Vec<usize>) {
+    let p = pal();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let chip = |ui: &mut Ui, name: &str, col: Color32, on: bool| {
+            let g = ui.painter().layout_no_wrap(name.to_owned(), font(13.5, W::S), if on { p.text } else { p.sub });
+            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 40.0, 32.0), Sense::click());
+            let resp = named(resp, Role::CheckBox, name).on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 9.0, if on { alpha(p.accent, 0.18) } else if resp.hovered() { p.active } else { p.raised });
+            if on { ui.painter().rect_stroke(r, 9.0, Stroke::new(1.0, p.accent), StrokeKind::Inside); }
+            ui.painter().rect_filled(Rect::from_center_size(r.left_center() + vec2(17.0, 0.0), vec2(12.0, 14.0)), art::arch(12.0), col);
+            ui.painter().galley(pos2(r.left() + 30.0, r.center().y - g.size().y * 0.5), g, p.text);
+            resp.clicked()
+        };
+        if chip(ui, "Everyone", p.faint, list.is_empty()) { list.clear() }
+        for r in c.roles.iter().filter(|r| r.id != 0) {
+            let on = list.contains(&r.id);
+            if chip(ui, &r.name, r.color, on) {
+                list.retain(|x| *x != crate::data::NOBODY);
+                if on { list.retain(|x| *x != r.id); if list.is_empty() { list.push(crate::data::NOBODY) } } else { list.push(r.id) }
+            }
+        }
+    });
+}
 
 /// Modal shell with a title row. Returns true when it should close.
 pub fn modal(ctx: &Context, id: &str, w: f32, title: &str, sub: &str, add: impl FnOnce(&mut Ui) -> bool) -> bool {

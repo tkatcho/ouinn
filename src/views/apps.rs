@@ -269,7 +269,7 @@ impl App {
             field(ui, "share_q", self.s("share_q"), "Find a channel or person", Some(i::MAGNIFYING_GLASS), w);
             let q = self.s("share_q").to_lowercase();
             let mut list: Vec<(View, &'static str, String, String)> = vec![];
-            for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| matches!(x.kind, ChanKind::Text | ChanKind::News)) { list.push((View::Chan(c, ch.id), ch.icon, ch.name.clone(), cm.name.clone())) } }
+            for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| matches!(x.kind, ChanKind::Text | ChanKind::News) && self.sees(c, x.id) && self.no_post(View::Chan(c, x.id)).is_none()) { list.push((View::Chan(c, ch.id), ch.icon, ch.name.clone(), cm.name.clone())) } }
             for k in 0..self.d.dms.len() { list.push((View::Dm(k), i::CHAT_CIRCLE, self.dm_title(k), "Message".into())) }
             list.retain(|x| x.2.to_lowercase().contains(&q) || x.3.to_lowercase().contains(&q));
             ScrollArea::vertical().id_salt("share_l").max_height(226.0).min_scrolled_height(226.0).auto_shrink([false, false]).show(ui, |ui| {

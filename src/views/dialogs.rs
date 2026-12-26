@@ -15,6 +15,13 @@ const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, bool)])]); 4] = [
     ("From scratch", "One channel. The rest is up to you", i::HOUSE, 0x8A4A6B, 2, &[("Start", &[("general", false)])]),
 ];
 
+/// The box near the top of the window that Ctrl K and Ctrl F open. Returns true when it should close.
+pub fn quick(ctx: &Context, id: &str, w: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let p = pal();
+    let top = ctx.content_rect().height() * 0.13;
+    Modal::new(Id::unique(id)).area(Area::new(Id::unique((id, "a"))).kind(UiKind::Modal).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, top))).backdrop_color(Color32::from_black_alpha(130)).frame(Frame::new().fill(p.main).stroke(Stroke::new(1.0, p.line)).corner_radius(16).inner_margin(Margin::same(12))).show(ctx, |ui| { ui.set_width(w); add(ui) }).should_close()
+}
+
 impl App {
     pub fn overlays(&mut self, ctx: &Context) {
         self.profile_pop(ctx);
@@ -94,7 +101,7 @@ impl App {
             label(ui, if us.pronouns.is_empty() { format!("@{}", us.handle) } else { format!("@{}, {}", us.handle, us.pronouns) }, 14.0, W::R, p.sub);
             if !us.activity.is_empty() && self.prefs.activity { ui.horizontal(|ui| { ui.label(icf(if us.activity.starts_with("Play") { i::GAME_CONTROLLER } else if us.activity.starts_with("Listen") { i::MUSIC_NOTE } else { i::LIGHTNING }, 17.0, p.leaf)); ui.add(Label::new(t(&us.activity, 14.0, W::M, p.text)).truncate()) }); }
             if !us.bio.is_empty() { ui.add_space(3.0); ui.add(Label::new(t(&us.bio, 14.5, W::R, p.text)).wrap()); }
-            let roles: Vec<(String, Color32)> = Self::comm_of(self.view()).map(|c| self.d.comms[c].roles.iter().filter(|r| r.members.contains(&u) && r.name != "Everyone").map(|r| (r.name.clone(), r.color)).collect()).unwrap_or_default();
+            let roles: Vec<(String, Color32)> = Self::comm_of(self.view()).map(|c| self.d.comms[c].roles.iter().filter(|r| r.id != 0 && r.members.contains(&u)).map(|r| (r.name.clone(), r.color)).collect()).unwrap_or_default();
             if !roles.is_empty() { ui.add_space(3.0); ui.horizontal_wrapped(|ui| for (n, c) in roles { pill(ui, &n, if p.dark { mix(c, Color32::WHITE, 0.2) } else { mix(c, Color32::BLACK, 0.55) }, alpha(c, 0.2)); }); }
             if u != ME && us.pronouns != "bot" {
                 ui.add_space(6.0);
@@ -119,7 +126,7 @@ impl App {
                 if !shared.is_empty() {
                     ui.add_space(5.0);
                     label(ui, "You're both in", 13.0, W::S, p.sub);
-                    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 6.0; for c in shared { let cm = &self.d.comms[c]; let (r, resp) = ui.allocate_exact_size(vec2(30.0, 34.0), Sense::click()); ui.painter().rect_filled(r, art::arch(30.0), cm.color); ui.painter().text(r.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, cm.icon, ico_fill(16.0), ink_on(cm.color)); let n = cm.name.clone(); if resp.on_hover_text(n).on_hover_cursor(CursorIcon::PointingHand).clicked() { self.profile = None; self.go_comm(c) } } });
+                    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 6.0; for c in shared { let cm = &self.d.comms[c]; let (r, resp) = ui.allocate_exact_size(vec2(30.0, 34.0), Sense::click()); comm_icon(ui.painter(), r, cm, 16.0, 0.0); let n = cm.name.clone(); if resp.on_hover_text(n).on_hover_cursor(CursorIcon::PointingHand).clicked() { self.profile = None; self.go_comm(c) } } });
                 }
                 if !wide && us.pronouns != "bot" {
                     ui.add_space(8.0);
@@ -166,12 +173,21 @@ impl App {
                 for ch in cm.groups.iter_mut().flat_map(|g| &mut g.chans) { ch.voice.retain(|x| *x != u) }
                 let n = self.user(u).name.clone();
                 let ban = matches!(a, Act::Ban(..));
-                if ban { self.d.banned.push((u, "Banned by a keeper".into())) }
-                self.d.log.insert(0, (ME, if ban { i::GAVEL } else { i::BOOT }, format!("{} **{n}**", if ban { "banned" } else { "removed" }), "Now"));
+                if ban { self.d.comms[c].banned.push((u, "Banned by a keeper".into())) }
+                self.d.comms[c].note(if ban { i::GAVEL } else { i::BOOT }, format!("{} **{n}**", if ban { "banned" } else { "removed" }));
                 self.say(ctx, format!("{n} was {}", if ban { "banned" } else { "removed" }));
             }
-            Act::DeleteRole(c, k) => { self.d.comms[c].roles.remove(k); *self.i("role") = 0 }
+            Act::DeleteRole(c, k) => { let r = self.d.comms[c].roles.remove(k); self.d.comms[c].note(i::CROWN, format!("deleted the role **{}**", r.name)); *self.i("role") = 0 }
+            Act::Own(c, u) => {
+                let n = self.user(u).name.clone();
+                let cm = &mut self.d.comms[c];
+                cm.owner = u;
+                if let Some(r) = cm.roles.first_mut().filter(|r| r.id != 0 && !r.members.contains(&u)) { r.members.push(u) }
+                cm.note(i::CROWN, format!("handed ownership to **{n}**"));
+                self.say(ctx, format!("{n} is the owner now"));
+            }
             Act::DeleteChan(c, id) => {
+                if let Some(n) = self.d.comms[c].chan(id).map(|x| x.name.clone()) { self.d.comms[c].note(i::TRASH, format!("deleted **{n}**")) }
                 for g in &mut self.d.comms[c].groups { g.chans.retain(|x| x.id != id) }
                 self.tabs.retain(|v| *v != View::Chan(c, id));
                 if self.tabs.is_empty() { self.tabs.push(View::Blank) }
@@ -191,9 +207,10 @@ impl App {
         let close = match &m {
             Modal_::None => return,
             Modal_::Switcher => self.switcher(ctx),
+            Modal_::Find => self.find_modal(ctx),
             Modal_::Create => self.create(ctx),
             Modal_::Confirm(title, body, a) => {
-                let (danger, word) = match a { Act::SignOut => (false, "Sign out"), Act::Ban(..) => (true, "Ban"), Act::Kick(..) => (true, "Remove"), _ => (true, "Delete") };
+                let (danger, word) = match a { Act::SignOut => (false, "Sign out"), Act::Ban(..) => (true, "Ban"), Act::Kick(..) => (true, "Remove"), Act::Own(..) => (true, "Hand it over"), _ => (true, "Delete") };
                 modal(ctx, "confirm", 400.0, title, body, |ui| {
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -250,16 +267,20 @@ impl App {
                     let mut g = (*self.i("newch_group")).min(groups.len().saturating_sub(1));
                     ui.horizontal(|ui| { label(ui, "In", 14.0, W::M, p.sub); ComboBox::from_id_salt("grp").selected_text(groups.get(g).cloned().unwrap_or_default()).show_ui(ui, |ui| for (n, x) in groups.iter().enumerate() { ui.selectable_value(&mut g, n, x); }) });
                     *self.i("newch_group") = g;
-                    opt_line(ui, "Keepers only", |ui| { let mut on = self.n.get("nclock").copied().unwrap_or(0) == 1; toggle(ui, &mut on, "Keepers only"); self.n.insert("nclock", on as usize); });
+                    label(ui, "Who can see it", 13.5, W::S, p.sub);
+                    let mut who = std::mem::take(&mut self.new_access);
+                    role_chips(ui, &self.d.comms[*c], &mut who);
+                    self.new_access = who;
                     let ok = !self.s("ncn").trim().is_empty();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add channel", 0.0, 38.0, ok).clicked() {
                         let mut n = std::mem::take(self.s("ncn")).trim().to_owned();
                         if k != 1 { n = n.to_lowercase().replace(' ', "-") }
                         self.d.next += 1;
                         let id = self.d.next;
-                        let locked = self.n.get("nclock").copied().unwrap_or(0) == 1;
+                        let access = std::mem::take(&mut self.new_access);
+                        self.d.comms[*c].note(i::HASH, format!("added **{n}**"));
                         if self.d.comms[*c].groups.is_empty() { self.d.comms[*c].groups.push(Group { name: "Channels".into(), open: true, chans: vec![] }) }
-                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: if locked { i::LOCK_SIMPLE } else { kinds[k].0 }, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, locked, muted: false, msgs: vec![], voice: vec![] });
+                        self.d.comms[*c].groups[g].chans.push(Channel { id, name: n, icon: kinds[k].0, kind: kinds[k].3, topic: String::new(), unread: 0, mentions: 0, access, writers: vec![], muted: false, msgs: vec![], voice: vec![] });
                         self.go(View::Chan(*c, id));
                         true
                     } else { false }).inner
@@ -294,19 +315,22 @@ impl App {
                     let mut close = false;
                     if let Med::Video(_, len) = a.what {
                         let mut st: (bool, f32) = ui.data(|d| d.get_temp(Id::unique("vid"))).unwrap_or((true, 0.0));
+                        let Med::Video(scene, _) = a.what else { unreachable!() };
+                        self.clip_sound(ui, crate::views::chat::VIEWER | scene as usize, scene, len, &mut st.0, st.1 * len as f32);
                         if st.0 { st.1 = (st.1 + ui.input(|i| i.stable_dt).min(0.1) / len as f32).fract(); ui.ctx().request_repaint() }
                         let bar = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 58.0), r.max - vec2(14.0, 14.0));
                         ui.painter().rect_filled(bar, 12.0, Color32::from_black_alpha(175));
                         let b = named(ui.interact(Rect::from_min_size(bar.min, Vec2::splat(44.0)), Id::unique("vp"), Sense::click()), Role::Button, "Play or pause").on_hover_cursor(CursorIcon::PointingHand);
                         ui.painter().text(bar.left_center() + vec2(23.0, 0.0), Align2::CENTER_CENTER, if st.0 { i::PAUSE } else { i::PLAY }, ico_fill(20.0), Color32::WHITE);
                         if b.clicked() { st.0 = !st.0 }
-                        let tr = Rect::from_min_max(pos2(bar.left() + 50.0, bar.center().y - 3.0), pos2(bar.right() - 64.0, bar.center().y + 3.0));
+                        let tr = Rect::from_min_max(pos2(bar.left() + 50.0, bar.center().y - 3.0), pos2(bar.right() - 180.0, bar.center().y + 3.0));
+                        volume(ui, Rect::from_min_max(pos2(bar.right() - 112.0, bar.top()), pos2(bar.right() - 12.0, bar.bottom())), Id::unique("viewer_vol"), &mut self.prefs.media, &mut self.prefs.media_off, Color32::WHITE);
                         let s = ui.interact(tr.expand2(vec2(0.0, 10.0)), Id::unique("vs"), Sense::click_and_drag());
-                        if let Some(q) = s.interact_pointer_pos() { st.1 = ((q.x - tr.left()) / tr.width()).clamp(0.0, 0.999) }
+                        if let Some(q) = s.interact_pointer_pos() { self.audio.pause(); st.1 = ((q.x - tr.left()) / tr.width()).clamp(0.0, 0.999) }
                         ui.painter().rect_filled(tr, 3.0, Color32::from_white_alpha(60));
                         ui.painter().rect_filled(tr.with_max_x(tr.left() + tr.width() * st.1), 3.0, p.accent);
                         ui.painter().circle_filled(pos2(tr.left() + tr.width() * st.1, tr.center().y), 7.0, p.accent);
-                        ui.painter().text(bar.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, clock(st.1 * len as f32), font(13.0, W::S), Color32::WHITE);
+                        ui.painter().text(bar.right_center() - vec2(124.0, 0.0), Align2::RIGHT_CENTER, clock(st.1 * len as f32), font(13.0, W::S), Color32::WHITE);
                         ui.data_mut(|d| d.insert_temp(Id::unique("vid"), st));
                     }
                     ui.add_space(4.0);
@@ -327,17 +351,21 @@ impl App {
                 done
             }
             Modal_::ShareEvent(id) => self.share_event(ctx, *id),
+            Modal_::Access(c, ch) => self.access_modal(ctx, *c, *ch),
+            Modal_::MyRoles(c) => self.my_roles(ctx, *c),
+            Modal_::HandOver(c) => self.hand_over(ctx, *c),
             Modal_::Install(k) => {
                 let a = &STORE[*k];
                 modal(ctx, "install", 440.0, &format!("Add {}", a.name), "Pick a community you help run.", |ui| {
-                    let mut sel = (*self.i("inst")).min(self.d.comms.len() - 1);
-                    for c in 0..self.d.comms.len() {
+                    let mine: Vec<usize> = (0..self.d.comms.len()).filter(|c| self.can(*c, "Manage apps")).collect();
+                    let mut sel = *self.i("inst");
+                    if !mine.contains(&sel) { let Some(c) = mine.first() else { label(ui, "None of your roles can add apps yet.", 14.5, W::R, p.sub); return false }; sel = *c }
+                    for c in mine {
                         let has = self.installed.contains(&(c, *k));
                         let cm = &self.d.comms[c];
                         let (r, resp) = row(ui, 50.0, sel == c, &cm.name);
                         let tl = Rect::from_center_size(r.left_center() + vec2(26.0, 0.0), vec2(32.0, 36.0));
-                        ui.painter().rect_filled(tl, art::arch(32.0), cm.color);
-                        ui.painter().text(tl.center(), Align2::CENTER_CENTER, cm.icon, ico_fill(16.0), ink_on(cm.color));
+                        comm_icon(ui.painter(), tl, cm, 16.0, 0.0);
                         text_l(ui.painter(), r.left_center() + vec2(54.0, 0.0), &cm.name, font(15.0, W::S), p.text, 230.0);
                         if has { ui.painter().text(r.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, "Already added", font(13.0, W::R), p.faint); }
                         if resp.clicked() { sel = c }
@@ -355,7 +383,7 @@ impl App {
                             self.d.next += 1;
                             let id = self.d.next;
                             if self.d.comms[sel].groups.is_empty() { self.d.comms[sel].groups.push(Group { name: "Apps".into(), open: true, chans: vec![] }) }
-                            self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, locked: false, muted: false, msgs: vec![], voice: vec![] });
+                            self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], muted: false, msgs: vec![], voice: vec![] });
                             self.go(View::Chan(sel, id));
                         }
                         true
@@ -446,10 +474,8 @@ impl App {
 
     fn switcher(&mut self, ctx: &Context) -> bool {
         let p = pal();
-        let scr = ctx.content_rect();
         let mut done = false;
-        let r = Modal::new(Id::unique("switch")).area(Area::new(Id::unique("switch_a")).kind(UiKind::Modal).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, scr.height() * 0.13))).backdrop_color(Color32::from_black_alpha(130)).frame(Frame::new().fill(p.main).stroke(Stroke::new(1.0, p.line)).corner_radius(16).inner_margin(Margin::same(12))).show(ctx, |ui| {
-            ui.set_width(560.0);
+        let r = quick(ctx, "switch", 560.0, |ui| {
             let mut q = std::mem::take(self.s("switch"));
             let r = field(ui, "switch", &mut q, "Search or jump to", Some(i::MAGNIFYING_GLASS), 560.0);
             if !r.has_focus() { r.request_focus() }
@@ -466,7 +492,7 @@ impl App {
             if q.len() > 1 {
                 let ql = q.to_lowercase();
                 let mut found = vec![];
-                for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans) { for m in ch.msgs.iter().filter(|m| m.text.to_lowercase().contains(&ql)) { found.push((View::Chan(c, ch.id), m.id, self.user(m.by).seed, m.text.replace('*', ""), ch.name.clone())) } } }
+                for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| self.sees(c, x.id)) { for m in ch.msgs.iter().filter(|m| m.text.to_lowercase().contains(&ql)) { found.push((View::Chan(c, ch.id), m.id, self.user(m.by).seed, m.text.replace('*', ""), ch.name.clone())) } } }
                 if !found.is_empty() { ui.horizontal(|ui| { ui.set_height(28.0); ui.add_space(8.0); label(ui, "Messages", 13.0, W::S, p.sub) }); }
                 for (v, id, seed, text, ch) in found.into_iter().take(4) {
                     let (r, resp) = row(ui, 42.0, false, &text);
@@ -482,7 +508,7 @@ impl App {
             *self.s("switch") = q;
             if let Some(v) = go { self.go(v); done = true }
         });
-        done || r.should_close()
+        done || r
     }
 
     fn create(&mut self, ctx: &Context) -> bool {
@@ -604,6 +630,3 @@ impl App {
     }
 }
 
-fn opt_line(ui: &mut Ui, s: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| { ui.set_height(34.0); label(ui, s, 14.5, W::M, pal().text); ui.with_layout(Layout::right_to_left(Align::Center), add) });
-}

@@ -35,10 +35,12 @@ impl App {
     fn stream_scene(&self, who: usize) -> u8 {
         match who { ME => self.call.as_ref().and_then(|c| c.sharing).unwrap_or(2), 10 => 7, _ => 3 }
     }
-    pub fn mic_off(&self, u: usize) -> bool { u == 8 || self.silenced.contains(&u) || (u == ME && self.call.as_ref().is_some_and(|c| c.muted)) }
+    pub fn mic_off(&self, u: usize) -> bool { self.hush.contains(&u) || self.deafs.contains(&u) || self.silenced.contains(&u) || (u == ME && self.call.as_ref().is_some_and(|c| c.muted)) }
 
     /// Simulated speech so tiles and rows light up.
     pub fn talking(&self, u: usize, now: f32, v: View) -> bool {
+        // Only people in the call can tell who is speaking.
+        if self.call.as_ref().is_none_or(|c| c.at != v || c.deaf) { return false }
         if !pal().motion { return u == 1 || u == 3 }
         if u != ME && self.mic_off(u) { return false }
         if u == ME { return self.call.as_ref().is_some_and(|c| c.at == v && !c.muted && (now * 0.31).sin() > 0.86) }
@@ -369,7 +371,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 leave = icon_btn_ex(ui, i::PHONE_DISCONNECT, 32.0, "Leave call", false, Some(p.rose)).clicked();
                 let c = self.call.as_mut().unwrap();
-                if icon_btn_ex(ui, if c.deaf { i::SPEAKER_SLASH } else { i::HEADPHONES }, 32.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, if c.deaf { Some(p.rose) } else { None }).clicked() { c.deaf = !c.deaf }
+                if icon_btn_ex(ui, if c.deaf { i::SPEAKER_SLASH } else { i::HEADPHONES }, 32.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, if c.deaf { Some(p.rose) } else { None }).clicked() { c.deaf = !c.deaf; if c.deaf { c.muted = true } }
                 if icon_btn_ex(ui, if c.muted { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if c.muted { "Unmute" } else { "Mute" }, false, if c.muted { Some(p.rose) } else { None }).clicked() { c.muted = !c.muted }
             });
             if resp.dragged() { self.pip = Some(pos + resp.drag_delta()) }
@@ -408,7 +410,8 @@ impl App {
                     let resp = named(resp, Role::Button, n).on_hover_cursor(CursorIcon::PointingHand);
                     if resp.hovered() { ui.painter().rect_filled(r, 10.0, p.active); }
                     art::paint_emoji(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(if resp.hovered() { 30.0 } else { 26.0 })), n);
-                    if resp.clicked() { let c = self.call.as_mut().unwrap(); let k = c.floaters.len() as f32; c.floaters.push(Floater { name: n, x: 0.62 + 0.3 * (k * 1.7 + now).sin().abs(), born: now }) }
+                    if resp.clicked() && Self::comm_of(v).is_some_and(|c| !self.can(c, "React during shares")) { self.say(ui.ctx(), "Your role can't send reactions here") }
+                    else if resp.clicked() { let c = self.call.as_mut().unwrap(); let k = c.floaters.len() as f32; c.floaters.push(Floater { name: n, x: 0.62 + 0.3 * (k * 1.7 + now).sin().abs(), born: now }) }
                 }
             }));
             let b = icon_btn_ex(ui, i::DOTS_THREE, 42.0, "Call options", false, None);
@@ -430,7 +433,6 @@ impl App {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, i::PHONE_DISCONNECT, ico_fill(23.0), ink_on(p.rose));
             leave = resp.on_hover_text("Leave").clicked();
         });
-        let _ = v;
         if leave { self.leave_call(); self.say(ui.ctx(), "You left the call") }
     }
 }

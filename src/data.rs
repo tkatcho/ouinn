@@ -76,6 +76,8 @@ pub struct Msg {
     pub pinned: bool,
     pub kind: MsgKind,
     pub thread: Vec<Msg>,
+    /// Quoted passages in the text and the messages they came from.
+    pub quotes: Vec<(String, usize)>,
 }
 
 pub struct Channel {
@@ -86,7 +88,10 @@ pub struct Channel {
     pub topic: String,
     pub unread: u32,
     pub mentions: u32,
-    pub locked: bool,
+    /// Roles that can see it, by id. Empty means everyone.
+    pub access: Vec<usize>,
+    /// Roles that can post in it, by id. Empty means everyone who can see it.
+    pub writers: Vec<usize>,
     pub muted: bool,
     pub msgs: Vec<Msg>,
     pub voice: Vec<usize>,
@@ -95,7 +100,8 @@ pub struct Channel {
 pub struct Group { pub name: String, pub open: bool, pub chans: Vec<Channel> }
 
 #[derive(Clone)]
-pub struct Rank { pub name: String, pub color: Color32, pub perms: Vec<u8>, pub members: Vec<usize>, pub separate: bool, pub self_assign: bool }
+pub struct Rank { /// Stays the same when roles are moved or renamed. Everyone is 0.
+    pub id: usize, pub name: String, pub color: Color32, pub perms: Vec<u8>, pub members: Vec<usize>, pub separate: bool, pub self_assign: bool }
 
 pub struct Community {
     pub name: String,
@@ -109,15 +115,35 @@ pub struct Community {
     pub roles: Vec<Rank>,
     pub members: Vec<usize>,
     pub muted: bool,
+    pub owner: usize,
+    /// Personal pictures, used in place of the built-in banner and icon.
+    pub banner_pic: Option<std::sync::Arc<crate::media::Pic>>,
+    pub icon_pic: Option<std::sync::Arc<crate::media::Pic>>,
+    pub log: Vec<(usize, &'static str, String, &'static str)>,
+    pub banned: Vec<(usize, String)>,
 }
 
+/// Stands for "no role at all" in a channel's list, leaving only people who manage channels.
+pub const NOBODY: usize = usize::MAX;
+
 impl Community {
+    /// A person's roles from highest to lowest, always ending with Everyone.
+    pub fn ranks(&self, u: usize) -> impl Iterator<Item = &Rank> { self.roles.iter().filter(move |r| r.id == 0 || r.members.contains(&u)) }
+    /// The highest role that says yes or no decides. The owner can do everything.
+    pub fn allows(&self, u: usize, p: usize) -> bool { self.owner == u || decide(self.ranks(u), p) }
+    pub fn height(&self, u: usize) -> usize { if self.owner == u { 0 } else { 1 + self.roles.iter().position(|r| r.id != 0 && r.members.contains(&u)).unwrap_or(self.roles.len()) } }
+    /// Everybody who can see a channel or post in it, in words.
+    pub fn who(&self, list: &[usize]) -> String {
+        if list.is_empty() { return "Everyone".into() }
+        let v: Vec<&str> = self.roles.iter().filter(|r| list.contains(&r.id)).map(|r| r.name.as_str()).collect();
+        if v.is_empty() { "Channel managers only".into() } else { v.join(", ") }
+    }
+    pub fn note(&mut self, icon: &'static str, what: String) { self.log.insert(0, (0, icon, what, "Now")) }
     pub fn chan(&self, id: usize) -> Option<&Channel> { self.groups.iter().flat_map(|g| &g.chans).find(|c| c.id == id) }
     pub fn chan_mut(&mut self, id: usize) -> Option<&mut Channel> { self.groups.iter_mut().flat_map(|g| &mut g.chans).find(|c| c.id == id) }
-    pub fn first(&self) -> Option<usize> { self.groups.iter().flat_map(|g| &g.chans).find(|c| c.kind != ChanKind::Voice).map(|c| c.id) }
     pub fn mentions(&self) -> u32 { self.groups.iter().flat_map(|g| &g.chans).map(|c| c.mentions).sum() }
     pub fn unread(&self) -> bool { !self.muted && self.groups.iter().flat_map(|g| &g.chans).any(|c| c.unread > 0 && !c.muted) }
-    pub fn role_of(&self, u: usize) -> Option<&Rank> { self.roles.iter().find(|r| r.members.contains(&u)) }
+    pub fn role_of(&self, u: usize) -> Option<&Rank> { self.roles.iter().find(|r| r.id != 0 && r.members.contains(&u)) }
 }
 
 pub struct Dm { pub with: Vec<usize>, pub title: Option<String>, pub msgs: Vec<Msg>, pub unread: u32 }
@@ -148,6 +174,8 @@ pub const PERMS: [(&str, &[(&str, &str)]); 5] = [
     ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody")]),
     ("Apps", &[("Use apps", "Open and interact with app channels"), ("Manage apps", "Add, configure and remove apps")]),
 ];
+
+pub fn decide<'a>(ranks: impl Iterator<Item = &'a Rank>, p: usize) -> bool { ranks.map(|r| r.perms.get(p).copied().unwrap_or(1)).find(|v| *v != 1) == Some(2) }
 
 /// Where a permission sits in a role's list.
 pub fn perm(name: &str) -> usize { PERMS.iter().flat_map(|g| g.1).position(|p| p.0 == name).unwrap_or(0) }
@@ -180,8 +208,6 @@ pub struct Data {
     pub events: Vec<Event>,
     pub docs: Vec<Doc>,
     pub tracks: Vec<Track>,
-    pub log: Vec<(usize, &'static str, String, &'static str)>,
-    pub banned: Vec<(usize, String)>,
     pub next: usize,
 }
 
@@ -194,11 +220,11 @@ struct B { next: usize }
 impl B {
     fn m(&mut self, by: usize, day: &'static str, at: &str, text: &str) -> Msg {
         self.next += 1;
-        Msg { id: self.next, by, text: text.into(), at: at.into(), day, reply: None, react: vec![], att: vec![], edited: false, pinned: false, kind: MsgKind::Normal, thread: vec![] }
+        Msg { id: self.next, by, text: text.into(), at: at.into(), day, reply: None, react: vec![], att: vec![], edited: false, pinned: false, kind: MsgKind::Normal, thread: vec![], quotes: vec![] }
     }
     fn ch(&mut self, name: &str, icon: &'static str, kind: ChanKind, topic: &str) -> Channel {
         self.next += 1;
-        Channel { id: self.next, name: name.into(), icon, kind, topic: topic.into(), unread: 0, mentions: 0, locked: false, muted: false, msgs: vec![], voice: vec![] }
+        Channel { id: self.next, name: name.into(), icon, kind, topic: topic.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], muted: false, msgs: vec![], voice: vec![] }
     }
 }
 impl Msg {
@@ -216,7 +242,12 @@ pub fn default_perms(level: u8) -> Vec<u8> {
 }
 
 fn role(name: &str, c: u32, lvl: u8, m: &[usize]) -> Rank {
-    Rank { name: name.into(), color: hex(c), perms: default_perms(lvl), members: m.to_vec(), separate: true, self_assign: lvl == 0 }
+    Rank { id: if name == "Everyone" { 0 } else { usize::MAX - 1 }, name: name.into(), color: hex(c), perms: default_perms(lvl), members: m.to_vec(), separate: true, self_assign: lvl == 0 }
+}
+
+impl Community {
+    /// Give every role its lasting number.
+    fn numbered(mut self) -> Self { for (k, r) in self.roles.iter_mut().enumerate() { if r.id != 0 { r.id = k + 1 } } self }
 }
 
 /// A new community with a sensible set of starter channels.
@@ -228,7 +259,7 @@ pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names
         ch
     }).collect() }).collect();
     *next = b.next;
-    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false }
+    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![] }.numbered()
 }
 
 impl Data {
@@ -258,6 +289,7 @@ impl Data {
 
         // ---- The Workbench
         let mut news = b.ch("bulletin", i::MEGAPHONE, ChanKind::News, "Only keepers post here");
+        news.writers = vec![1];
         news.msgs = vec![
             b.m(0, Y, "9:02 AM", "**Winter open bench is Saturday the 9th.** Bring one unfinished thing and one snack. Doors at 10, and the kiln will already be warm.").a(Att::Image(0, "The porch, last January".into())).r(&[("tada", 14, true), ("tent", 5, false), ("tea", 9, false)]).pin(),
             b.m(3, T, "8:15 AM", "Tool library hours change next week: Tuesday and Thursday, 4 to 8. The label maker has been found. It was in the bread bin.").r(&[("joy", 11, false), ("bread", 7, true)]),
@@ -295,7 +327,7 @@ impl Data {
         let mut print = b.ch("letterpress", i::PEN_NIB, ChanKind::Text, "Type, ink, paper");
         print.msgs = vec![b.m(3, Y, "2:30 PM", "New ink arrived. It is called *Tuesday Blue* and I would die for it.")];
         let mut keepers = b.ch("keepers-only", i::LOCK_SIMPLE, ChanKind::Text, "Planning and hard conversations");
-        keepers.locked = true;
+        keepers.access = vec![1];
         keepers.msgs = vec![b.m(1, T, "8:40 AM", "Three join requests waiting. Two look fine, one has the same avatar as last month's spam wave.")];
         let boards = b.ch("winter-open-bench", i::KANBAN, ChanKind::App(AppKind::Boards), "Everything we need done by the 9th");
         let pages = b.ch("handbook", i::BOOK_OPEN, ChanKind::App(AppKind::Pages), "How this place works");
@@ -307,8 +339,8 @@ impl Data {
             name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212,
             groups: vec![Group { name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { name: "Keepers".into(), open: true, chans: vec![keepers] }],
             roles: vec![role("Keeper", 0xFFC145, 2, &[0, 1]), role("Bench lead", 0x83B8EB, 1, &[3, 4]), role("Maker", 0x92CE92, 0, &[5, 6, 13, 2, 8, 7]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[9, 15, 11, 14])],
-            members: (0..16).collect(), muted: false,
-        };
+            members: (0..16).collect(), muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+        }.numbered();
 
         // ---- Saltmarsh
         let mut plans = b.ch("war-table", i::HASH, ChanKind::Text, "Strategy, builds and gentle bragging");
@@ -332,8 +364,8 @@ impl Data {
             name: "Saltmarsh Runners".into(), icon: i::SWORD, color: hex(0x2F7F86), banner: 7, about: "Weekly co-op runs in Saltmarsh Keep. Learners welcome, always.".into(), total: 342, online: 58,
             groups: vec![Group { name: "Camp".into(), open: true, chans: vec![plans, clips] }, Group { name: "Run planning".into(), open: true, chans: vec![muster, console] }, Group { name: "Voice".into(), open: true, chans: vec![den, quiet] }],
             roles: vec![role("Captain", 0xF2808E, 2, &[1]), role("Runner", 0x83B8EB, 0, &[10, 8, 0, 6]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[4, 15])],
-            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false,
-        };
+            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false, owner: 1, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+        }.numbered();
 
         // ---- Slow Tides
         let mut lst = b.ch("listening-room", i::MUSIC_NOTE, ChanKind::Text, "What is in your ears?");
@@ -347,8 +379,8 @@ impl Data {
             name: "Slow Tides".into(), icon: i::MUSIC_NOTE, color: hex(0x5F4BA3), banner: 9, about: "Ambient, drone and other patient music.".into(), total: 806, online: 97,
             groups: vec![Group { name: "Listen".into(), open: true, chans: vec![lst, juke, gear] }, Group { name: "Voice".into(), open: true, chans: vec![stage] }],
             roles: vec![role("Host", 0xBAA0F2, 2, &[2]), role("Player", 0x83B8EB, 0, &[7, 5]), role("Everyone", 0xC2B6C4, 0, &[0, 3, 15])],
-            members: vec![0, 2, 3, 5, 7, 15], muted: false,
-        };
+            members: vec![0, 2, 3, 5, 7, 15], muted: false, owner: 2, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+        }.numbered();
 
         let mut gard = b.ch("plot-talk", i::PLANT, ChanKind::Text, "What is coming up, what is not");
         gard.msgs = vec![b.m(5, Y, "8:00 AM", "Seed swap list is open. I have eleven kinds of bean and no self control.").r(&[("herb", 6, false)])];
@@ -356,8 +388,8 @@ impl Data {
         wx.msgs = vec![b.m(12, T, "6:00 AM", "Low of 28°F tonight. Cover the brassicas.").kind(MsgKind::Bot("Ferry"))];
         let garden = Community {
             name: "Alder Lane Garden".into(), icon: i::PLANT, color: hex(0x5C8A4A), banner: 4, about: "Shared plots behind the old school.".into(), total: 64, online: 9,
-            groups: vec![Group { name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true,
-        };
+            groups: vec![Group { name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true, owner: 5, banner_pic: None, icon_pic: None, log: vec![], banned: vec![],
+        }.numbered();
 
         let dms = vec![
             Dm { with: vec![3], title: None, unread: 1, msgs: vec![
@@ -399,7 +431,10 @@ impl Data {
         let tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false };
         let tracks = vec![tr("Harbor, 4 AM", "Mika Sato", 412, 0, 2, 9), tr("Kettle Hymn", "Low Ceiling", 268, 12, 5, 6), tr("Snowblind Radio", "Lumi H.", 355, 9, 7, 4), tr("Paper Boats", "The Undertow Club", 301, 7, 3, 1), tr("Orchard in Reverse", "Fen & Daughters", 224, 4, 0, 8)];
         let log = vec![(1, i::USER_MINUS, "removed **quickdeals_88** for spam".into(), "12:14 PM"), (3, i::HASH, "changed the topic of #letterpress".into(), "11:03 AM"), (0, i::CROWN, "gave **Bench lead** to Jonah Pike".into(), "Yesterday"), (1, i::PUSH_PIN, "pinned a message in #bulletin".into(), "Yesterday"), (12, i::KANBAN, "archived 6 finished cards in #winter-open-bench".into(), "Yesterday"), (0, i::SMILEY, "added the emoji **:tent:**".into(), "Monday"), (4, i::FOLDER, "created the group **Projects**".into(), "Monday")];
-        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, log, banned: vec![(14, "Repeated spam links".into())], next: b.next }
+        let mut bench = bench;
+        bench.log = log;
+        bench.banned = vec![(14, "Repeated spam links".into())];
+        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, next: b.next }
     }
 }
 
@@ -420,3 +455,26 @@ pub const STORE: [StoreApp; 12] = [
     StoreApp { name: "Stage Timer", by: "Slow Tides Audio", icon: i::HOURGLASS, color: hx(0x92CE92), tag: "Keep sets and talks on time", cat: 3, desc: "A big shared clock for voice channels with gentle warnings at five minutes and one minute.", stars: 4.1, homes: 1880, bot: false, scene: 2, kind: None, needs: &["Join voice channels"] },
 ];
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_highest_role_with_an_opinion_decides() {
+        let mut c = Data::demo().comms.remove(0);
+        let (post, manage, remove) = (perm("Send messages"), perm("Manage community"), perm("Pin and remove messages"));
+        assert!(c.allows(c.owner, manage));
+        // Priya is a Bench lead, Bastian a Maker.
+        assert!(c.allows(3, remove) && !c.allows(3, manage));
+        assert!(c.allows(6, post) && !c.allows(6, remove));
+        // Not set passes the question down to Everyone.
+        let maker = c.roles.iter().position(|r| r.name == "Maker").unwrap();
+        c.roles[maker].perms[post] = 1;
+        c.roles.last_mut().unwrap().perms[post] = 0;
+        assert!(!c.allows(6, post));
+        // A higher yes wins over a lower no.
+        c.roles[0].members.push(6);
+        assert!(c.allows(6, post));
+        assert!(c.height(c.owner) < c.height(3) && c.height(3) < c.height(9));
+    }
+}

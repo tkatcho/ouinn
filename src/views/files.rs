@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 impl App {
-    fn load_in_background(&self, ctx: &Context, key: String, find: impl FnOnce() -> Vec<PathBuf> + Send + 'static) {
+    pub fn load_in_background(&self, ctx: &Context, key: String, find: impl FnOnce() -> Vec<PathBuf> + Send + 'static) {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let list: Vec<Loaded> = find().into_iter().filter_map(media::load).collect();

@@ -298,7 +298,7 @@ impl App {
         let mut out = vec![];
         for (k, _) in self.d.dms.iter().enumerate() { out.push((View::Dm(k), self.dm_title(k), "Message".to_owned())) }
         for u in &self.d.friends { if !self.d.dms.iter().any(|d| d.with == [*u]) { out.push((View::Person(*u), self.user(*u).name.clone(), "Friend".to_owned())) } }
-        for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans) { out.push((View::Chan(c, ch.id), ch.name.clone(), cm.name.clone())) } }
+        for (c, cm) in self.d.comms.iter().enumerate() { for ch in cm.groups.iter().flat_map(|g| &g.chans).filter(|x| self.sees(c, x.id)) { out.push((View::Chan(c, ch.id), ch.name.clone(), cm.name.clone())) } }
         for (v, n) in [(View::Friends, "Friends"), (View::Store(None), "App shelf")] { out.push((v, n.into(), "Home".into())) }
         out.retain(|x| x.1.to_lowercase().contains(&q) || (q.len() > 2 && x.2.to_lowercase().contains(&q)));
         out.sort_by_key(|x| (!x.1.to_lowercase().starts_with(&q), !self.unread(x.0)));

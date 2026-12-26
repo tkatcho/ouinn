@@ -44,7 +44,7 @@ pub fn sub_head(ui: &mut Ui, s: &str) {
 }
 
 /// Left list, centered content, close button. Returns true when closed.
-pub fn settings_frame(ui: &mut Ui, title: &str, nav: &[(&str, &str)], cur: &mut usize, wide: f32, add: impl FnOnce(&mut Ui, usize)) -> bool {
+pub fn settings_frame(ui: &mut Ui, title: &str, nav: &[(&str, &str)], cur: &mut usize, wide: f32, ok: impl Fn(usize) -> bool, add: impl FnOnce(&mut Ui, usize)) -> bool {
     let p = pal();
     let mut close = false;
     Panel::left(("set_nav", title.to_owned())).exact_size(250.0).frame(Frame::new().fill(p.side).inner_margin(Margin { left: 12, right: 12, top: 18, bottom: 8 })).show_separator_line(false).show(ui, |ui| {
@@ -53,6 +53,7 @@ pub fn settings_frame(ui: &mut Ui, title: &str, nav: &[(&str, &str)], cur: &mut 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (k, (icon, n)) in nav.iter().enumerate() {
+                if !ok(k) { continue }
                 let on = *cur == k;
                 let (r, resp) = row(ui, 37.0, on, n);
                 ui.painter().text(r.left_center() + vec2(20.0, 0.0), Align2::CENTER_CENTER, *icon, if on { ico_fill(18.0) } else { ico(18.0) }, if on { p.accent_text() } else { p.sub });
@@ -82,7 +83,7 @@ impl App {
     pub fn settings(&mut self, ui: &mut Ui) {
         let mut cur = *self.i("set");
         let wide = if cur == 1 { 900.0 } else { 690.0 };
-        if settings_frame(ui, "Settings", &NAV, &mut cur, wide, |ui, k| self.set_page(ui, k)) { self.page = Page::App }
+        if settings_frame(ui, "Settings", &NAV, &mut cur, wide, |_| true, |ui, k| self.set_page(ui, k)) { self.page = Page::App }
         *self.i("set") = cur;
     }
 
@@ -174,7 +175,7 @@ impl App {
                 head(ui, "Notifications", "");
                 opt(ui, "Tell me about", "Each community and channel can have its own rule too", |ui| { seg(ui, "nt", &mut self.prefs.notify, &["Everything", "Mentions", "Nothing"]); });
                 opt(ui, "Show message text", "Turn off to see only who wrote", |ui| { toggle(ui, &mut self.prefs.preview_text, "Show message text"); });
-                opt(ui, "Sounds", "", |ui| { toggle(ui, &mut self.prefs.sounds, "Sounds"); });
+                opt(ui, "Sounds", "Joining, leaving, muting and deafening in calls", |ui| { toggle(ui, &mut self.prefs.sounds, "Sounds"); });
                 opt(ui, "Flash the taskbar", "Until you come back to the window", |ui| { toggle(ui, &mut self.prefs.flash, "Flash the taskbar"); });
                 opt(ui, "Quiet hours", "10 PM to 7 AM, except calls from friends", |ui| { toggle(ui, &mut self.prefs.quiet_on, "Quiet hours"); });
                 sub_head(ui, "Communities");
@@ -208,7 +209,7 @@ impl App {
             }
             8 => {
                 head(ui, "Shortcuts", "These work anywhere in the app.");
-                for (a, k) in [("Search or jump to", "Ctrl K"), ("New tab", "Ctrl T"), ("Close tab", "Ctrl W"), ("Next tab", "Ctrl Tab"), ("Previous tab", "Ctrl Shift Tab"), ("Move tab to its own window", "Ctrl Shift O"), ("Mute or unmute", "Ctrl Shift M"), ("Deafen or undeafen", "Ctrl Shift D"), ("Settings", "Ctrl ,"), ("Edit your last message", "Up arrow"), ("Quick edit and delete on a message", "Hold Shift"), ("Undo a deleted message", "Ctrl Z"), ("Finish a name after @", "Tab")] {
+                for (a, k) in [("Search or jump to", "Ctrl K"), ("New tab", "Ctrl T"), ("Close tab", "Ctrl W"), ("Next tab", "Ctrl Tab"), ("Previous tab", "Ctrl Shift Tab"), ("Move tab to its own window", "Ctrl Shift O"), ("Mute or unmute", "Ctrl Shift M"), ("Deafen or undeafen", "Ctrl Shift D"), ("Settings", "Ctrl ,"), ("Edit your last message", "Up arrow"), ("Quick edit and delete on a message", "Hold Shift"), ("Undo a deleted message", "Ctrl Z"), ("Finish a name after @", "Tab"), ("Search this community", "Ctrl F"), ("Mark as read", "Esc")] {
                     opt(ui, a, "", |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         for part in if matches!(k, "Up arrow" | "Hold Shift") { vec![k] } else { k.split(' ').rev().collect() } {

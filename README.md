@@ -24,6 +24,9 @@ On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
 | `src/views/chat.rs` | Messages, composer, threads, search, pins |
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
 | `src/audio.rs` | Recording and playing voice messages |
+| `src/views/roles.rs` | What roles allow, private channels, handing over ownership |
+| `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity until there is a network |
+| `src/views/find.rs` | Search panel |
 | `src/media.rs`, `src/views/files.rs` | Loading, pasting, saving and copying files, plus polls |
 | `src/views/float.rs` | Docked messages panel and bubble |
 | `src/views/apps.rs` | Boards, sign-ups, pages, game server console, jukebox |

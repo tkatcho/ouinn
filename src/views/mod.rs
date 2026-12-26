@@ -7,3 +7,6 @@ pub mod home;
 pub mod settings;
 pub mod float;
 pub mod files;
+pub mod find;
+pub mod roles;
+pub mod voice;

@@ -2,6 +2,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -10,6 +11,9 @@ pub struct Voice { pub rate: u32, pub secs: f32, /// How tall each bar of the wa
     pub bars: Vec<f32>, pcm: OnceLock<Vec<i16>>, seed: u32 }
 
 const BARS: usize = 42;
+pub const RAIN: u32 = 0;
+/// Samples a second in short sounds.
+const FX: f32 = 48000.0;
 /// Longest recording, in seconds.
 pub const LIMIT: f32 = 300.0;
 
@@ -25,6 +29,19 @@ impl Voice {
             let (rate, n) = (self.rate as f32, (self.secs * self.rate as f32) as usize);
             let mut out = vec![0.0f32; n];
             let mut x = self.seed.wrapping_mul(2_654_435_761) | 1;
+            if self.seed == RAIN {
+                // Soft noise with a slow swell, and a drop now and then.
+                let (mut low, mut drop) = (0.0f32, 0.0f32);
+                return (0..n).map(|k| {
+                    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                    let r = x as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                    low += (r - low) * 0.18;
+                    if x % 2600 == 0 { drop = 0.5 }
+                    drop *= 0.994;
+                    let t = k as f32 / rate;
+                    ((low * 0.42 * (0.8 + 0.2 * (t * 0.7).sin()) + drop * r * 0.35).clamp(-1.0, 1.0) * 32767.0) as i16
+                }).collect();
+            }
             let mut at = 0.0f32;
             while at < self.secs - 0.6 {
                 x ^= x << 13; x ^= x >> 17; x ^= x << 5;
@@ -64,7 +81,9 @@ struct Take { on: bool, rate: u32, pcm: Vec<f32>, levels: Vec<f32>, sum: f32, n:
 struct Playing { id: usize, voice: Arc<Voice>, at: f64, paused: bool, gain: f32 }
 
 #[derive(Default)]
-struct Shared { take: Mutex<Take>, play: Mutex<Option<Playing>>, err: Mutex<Option<String>> }
+struct Shared { /// Short sounds on their way out, and how far along each one is.
+    fx: Mutex<Vec<(Vec<f32>, f64)>>, /// Keep the speakers open, so sounds during a call start at once.
+    keep: AtomicBool, take: Mutex<Take>, play: Mutex<Option<Playing>>, err: Mutex<Option<String>> }
 
 fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -87,7 +106,7 @@ impl Audio {
                         Ok(Cmd::Play) => if out.is_none() { match open_speaker(&sh) { Ok(s) => out = Some(s), Err(e) => fail(&sh, &e, false) } },
                         Err(RecvTimeoutError::Timeout) => {
                             // Give the devices back as soon as they are not needed.
-                            if out.is_some() && hold(&sh.play).as_ref().is_none_or(|p| p.paused) { drop(out.take()) }
+                            if out.is_some() && !sh.keep.load(Ordering::Relaxed) && hold(&sh.play).as_ref().is_none_or(|p| p.paused) && hold(&sh.fx).is_empty() { drop(out.take()) }
                             if mic.is_some() && !hold(&sh.take).on { drop(mic.take()) }
                         }
                         Err(RecvTimeoutError::Disconnected) => return,
@@ -128,10 +147,33 @@ impl Audio {
         *hold(&self.sh.play) = Some(Playing { id, voice: voice.clone(), at: from as f64 * voice.rate as f64, paused: false, gain });
         self.send(Cmd::Play);
     }
+    /// Change how loud the current sound is while it plays.
+    pub fn gain(&self, g: f32) { if let Some(p) = &mut *hold(&self.sh.play) { p.gain = g } }
+    /// What is sounding right now.
+    pub fn current(&self) -> Option<usize> { hold(&self.sh.play).as_ref().filter(|p| !p.paused).map(|p| p.id) }
+
+    pub fn in_call(&self, on: bool) { if self.sh.keep.swap(on, Ordering::Relaxed) != on && on { self.send(Cmd::Play) } }
+    /// A short tune made of (pitch, start) notes, like a small wooden bell.
+    pub fn chime(&self, notes: &[(f32, f32)], gain: f32) {
+        let n = ((notes.iter().fold(0.0f32, |a, x| a.max(x.1)) + 0.5) * FX) as usize;
+        let mut out = vec![0.0f32; n];
+        for (f, at) in notes {
+            for (k, s) in out[(at * FX) as usize..].iter_mut().enumerate() {
+                let t = k as f32 / FX;
+                let w = t * f * std::f32::consts::TAU;
+                *s += (w.sin() + 0.3 * (w * 3.0).sin() * (-30.0 * t).exp()) * (-11.0 * t).exp() * (t * 400.0).min(1.0) * 0.3 * gain;
+            }
+        }
+        hold(&self.sh.fx).push((out, 0.0));
+        self.send(Cmd::Play);
+    }
+
     pub fn pause(&self) { if let Some(p) = &mut *hold(&self.sh.play) { p.paused = true } }
 }
 
 fn fail(sh: &Shared, e: &cpal::Error, mic: bool) {
+    // Without speakers the small sounds are simply skipped.
+    if !mic { hold(&sh.fx).clear(); if hold(&sh.play).is_none() { return } }
     let what = if mic { "microphone" } else { "speakers" };
     *hold(&sh.err) = Some(match e.kind() {
         ErrorKind::DeviceNotAvailable => format!("No {what} found"),
@@ -209,6 +251,7 @@ fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig
     let (ch, rate, me) = (cfg.channels.max(1) as usize, cfg.sample_rate as f64, sh.clone());
     dev.build_output_stream(cfg, move |out: &mut [T], _: &_| {
         let mut g = hold(&me.play);
+        let mut fx = hold(&me.fx);
         let mut over = false;
         for f in out.chunks_mut(ch) {
             let mut s = 0.0;
@@ -221,9 +264,11 @@ fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig
                     p.at += p.voice.rate as f64 / rate;
                 } else { over = true }
             }
-            f.fill(T::from_sample_(s));
+            for (b, at) in fx.iter_mut() { s += b.get(*at as usize).copied().unwrap_or(0.0); *at += FX as f64 / rate }
+            f.fill(T::from_sample_(s.clamp(-1.0, 1.0)));
         }
         if over { *g = None }
+        fx.retain(|x| (x.1 as usize) < x.0.len());
     }, trouble(sh.clone(), false), None)
 }
 

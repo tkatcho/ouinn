@@ -77,7 +77,7 @@ impl App {
                 }
                 CentralPanel::no_frame().show(ui, |ui| match self.float.dm {
                     Some(k) => {
-                        self.d.dms[k].unread = 0;
+                        if self.d.dms[k].unread > 0 { self.seen(View::Dm(k)) }
                         self.salt = 1;
                         self.chat_column(ui, View::Dm(k), true);
                         self.salt = 0;

@@ -16,9 +16,11 @@ impl App {
     pub fn community_settings(&mut self, ui: &mut Ui, c: usize) {
         if c >= self.d.comms.len() { self.page = Page::App; return }
         let mut cur = *self.i("cset");
+        if !self.may_open(c, cur) { let Some(k) = (0..NAV.len()).find(|k| self.may_open(c, *k)) else { self.page = Page::App; return }; cur = k }
+        let open: Vec<bool> = (0..NAV.len()).map(|k| self.may_open(c, k)).collect();
         let title = self.d.comms[c].name.clone();
         let wide = if cur == 1 || cur == 3 { 860.0 } else { 700.0 };
-        if settings_frame(ui, &title, &NAV, &mut cur, wide, |ui, k| self.com_page(ui, c, k)) { self.page = Page::App }
+        if settings_frame(ui, &title, &NAV, &mut cur, wide, |k| open[k], |ui, k| self.com_page(ui, c, k)) { self.page = Page::App }
         *self.i("cset") = cur;
     }
 
@@ -28,29 +30,59 @@ impl App {
             0 => {
                 head(ui, "Overview", "");
                 let w = ui.available_width();
-                let (r, _) = ui.allocate_exact_size(vec2(w, 190.0), Sense::hover());
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 190.0), Sense::click());
+                let resp = named(resp, Role::Button, "Change the banner").on_hover_cursor(CursorIcon::PointingHand);
                 let cm = &mut self.d.comms[c];
-                art::paint_scene(ui.painter(), r, cm.banner, 16);
+                let mut pick = None;
+                comm_banner(ui.painter(), r, cm, 16);
                 let tl = Rect::from_min_size(r.left_bottom() + vec2(24.0, -56.0), vec2(80.0, 90.0));
+                let door = named(ui.interact(tl, ui.scope_id().with("door"), Sense::click()), Role::Button, "Change the icon").on_hover_cursor(CursorIcon::PointingHand);
+                if resp.hovered() { ui.painter().rect_filled(r, 16.0, Color32::from_black_alpha(100)); ui.painter().text(r.center(), Align2::CENTER_CENTER, "Use your own picture", font(15.0, W::B), Color32::WHITE); }
                 ui.painter().rect_filled(tl.expand(6.0), art::arch(92.0), p.main);
-                ui.painter().rect_filled(tl, art::arch(80.0), cm.color);
-                ui.painter().text(tl.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, cm.icon, ico_fill(42.0), ink_on(cm.color));
+                comm_icon(ui.painter(), tl, cm, 42.0, 0.0);
+                if door.hovered() { ui.painter().rect_filled(tl, art::arch(80.0), Color32::from_black_alpha(130)); ui.painter().text(tl.center(), Align2::CENTER_CENTER, i::CAMERA, ico_fill(28.0), Color32::WHITE); }
+                if resp.clicked() { pick = Some(false) }
+                if door.clicked() { pick = Some(true) }
                 ui.add_space(44.0);
                 label(ui, "Name", 13.5, W::S, p.sub);
                 field(ui, "cn", &mut cm.name, "Community name", None, w);
                 label(ui, "What it is about", 13.5, W::S, p.sub);
                 area_field(ui, "ca", &mut cm.about, "Tell people what to expect", 2, w);
                 sub_head(ui, "Banner");
+                let own = |ui: &mut Ui, size: Vec2, pic: &Option<std::sync::Arc<crate::media::Pic>>, name: &str| {
+                    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+                    let resp = named(resp, Role::Button, name).on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(r, 10.0, if resp.hovered() { p.active } else { p.raised });
+                    if let Some(x) = pic { art::paint_pic(ui.painter(), r, x, 10, 1.0, Vec2::ZERO); ui.painter().rect_stroke(r, 10.0, Stroke::new(3.0, p.accent), StrokeKind::Outside); }
+                    if pic.is_none() || resp.hovered() { if pic.is_some() { ui.painter().rect_filled(r, 10.0, Color32::from_black_alpha(120)); } ui.painter().text(r.center(), Align2::CENTER_CENTER, i::UPLOAD_SIMPLE, ico(20.0), if pic.is_some() { Color32::WHITE } else { p.accent_text() }); }
+                    resp.on_hover_text(name).clicked()
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    if own(ui, vec2(((w - 41.0) / 6.0).floor(), 52.0), &cm.banner_pic, "Use your own picture") { pick = Some(false) }
                     for k in 0..art::SCENES.len() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(((w - 33.0) / 5.0).floor(), 58.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(((w - 41.0) / 6.0).floor(), 52.0), Sense::click());
                         let resp = named(resp, Role::RadioButton, art::SCENES[k]).on_hover_cursor(CursorIcon::PointingHand);
                         art::paint_scene(ui.painter(), r, k as u8, 10);
-                        if cm.banner as usize == k { ui.painter().rect_stroke(r, 10.0, Stroke::new(3.0, p.accent), StrokeKind::Outside); }
-                        if resp.on_hover_text(art::SCENES[k]).clicked() { cm.banner = k as u8 }
+                        if cm.banner as usize == k && cm.banner_pic.is_none() { ui.painter().rect_stroke(r, 10.0, Stroke::new(3.0, p.accent), StrokeKind::Outside); }
+                        if resp.on_hover_text(art::SCENES[k]).clicked() { cm.banner = k as u8; cm.banner_pic = None }
                     }
                 });
+                sub_head(ui, "Icon");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    if own(ui, vec2(44.0, 44.0), &cm.icon_pic, "Use your own picture") { pick = Some(true) }
+                    for g in [i::HAMMER, i::SWORD, i::MUSIC_NOTE, i::PLANT, i::GAME_CONTROLLER, i::BOOK_OPEN, i::PALETTE, i::COFFEE, i::CAMERA, i::FIRE, i::COMPASS, i::TROPHY] {
+                        let (r, resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+                        let on = cm.icon == g && cm.icon_pic.is_none();
+                        ui.painter().rect_filled(r, 10.0, if on || resp.hovered() { p.active } else { p.raised });
+                        if on { ui.painter().rect_stroke(r, 10.0, Stroke::new(2.0, p.accent), StrokeKind::Inside); }
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, g, ico_fill(22.0), if on { p.accent_text() } else { p.sub });
+                        if named(resp, Role::RadioButton, "Icon").on_hover_cursor(CursorIcon::PointingHand).clicked() { cm.icon = g; cm.icon_pic = None }
+                    }
+                });
+                if let Some(icon) = pick { self.pick_look(ui.ctx(), c, icon) }
+                let cm = &mut self.d.comms[c];
                 sub_head(ui, "Doorway color");
                 ui.horizontal(|ui| for h in [0xD9576Au32, 0x2F7F86, 0x5F4BA3, 0x5C8A4A, 0xD97757, 0x34608A, 0xC98B1D, 0x8A4A6B] {
                     let (r, resp) = ui.allocate_exact_size(vec2(36.0, 40.0), Sense::click());
@@ -59,7 +91,8 @@ impl App {
                     if named(resp, Role::RadioButton, "Color").on_hover_cursor(CursorIcon::PointingHand).clicked() { cm.color = hex(h) }
                 });
                 ui.add_space(16.0);
-                opt(ui, "Hand over ownership", "Give the keys to another keeper", |ui| if btn_s(ui, Kind::Soft, None, "Choose someone").clicked() { *self.i("cset") = 3 });
+                if self.d.comms[c].owner == ME { opt(ui, "Hand over ownership", "You own this place. Pick who takes over", |ui| if btn_s(ui, Kind::Soft, None, "Choose someone").clicked() { self.modal = Modal_::HandOver(c) }) }
+                else { let n = self.user(self.d.comms[c].owner).name.clone(); opt(ui, "Owner", &n, |_| {}) }
                 opt(ui, "Leave", "", |ui| if btn_s(ui, Kind::Danger, None, "Leave community").clicked() { self.modal = Modal_::Leave(c) });
             }
             1 => self.roles_page(ui, c),
@@ -68,7 +101,8 @@ impl App {
                 label(ui, "Drag channels in the sidebar to reorder them.", 15.0, W::R, p.sub);
                 ui.add_space(10.0);
                 let w = ui.available_width();
-                let mut del = None;
+                let (mut del, mut open) = (None, None);
+                let labels: std::collections::HashMap<usize, String> = { let cm = &self.d.comms[c]; cm.groups.iter().flat_map(|g| &g.chans).map(|x| (x.id, { let s = cm.who(&x.access); if s.chars().count() > 30 { format!("{} roles", x.access.len()) } else { s } })).collect() };
                 for (gi, g) in self.d.comms[c].groups.iter_mut().enumerate() {
                     field(ui, ("gn", gi), &mut g.name, "Group name", Some(i::FOLDER), 260.0);
                     for ch in &mut g.chans {
@@ -79,14 +113,13 @@ impl App {
                             ui.add(TextEdit::singleline(&mut ch.name).id(Id::unique(("cname", ch.id))).frame(Frame::NONE).font(font(15.0, W::S)).text_color(p.text).desired_width(160.0));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if icon_btn_ex(ui, i::TRASH, 30.0, "Delete channel", false, None).clicked() { del = Some((ch.id, ch.name.clone())) }
-                                let mut k = ch.locked as usize;
-                                seg(ui, &format!("lk{}", ch.id), &mut k, &["Everyone", "Keepers"]);
-                                ch.locked = k == 1;
+                                if btn_s(ui, Kind::Soft, Some(if ch.access.is_empty() { i::USERS } else { i::LOCK_SIMPLE }), &labels[&ch.id]).on_hover_text("Who can use this").clicked() { open = Some(ch.id) }
                             });
                         }));
                     }
                     ui.add_space(12.0);
                 }
+                if let Some(id) = open { self.modal = Modal_::Access(c, id) }
                 if let Some((id, n)) = del { self.modal = Modal_::Confirm(format!("Delete {n}?"), "Everything in it goes too. This cannot be undone.".into(), Act::DeleteChan(c, id)) }
             }
             3 => self.members_page(ui, c),
@@ -141,9 +174,6 @@ impl App {
                 opt(ui, "Ask a welcome question", "\"What are you making at the moment?\"", |ui| self.flag(ui, "question", 1, "Ask a welcome question"));
                 opt(ui, "Wait before posting", "New members can read first", |ui| { let mut k = self.n.get("wait").copied().unwrap_or(1); seg(ui, "wt", &mut k, &["No wait", "10 minutes", "A day"]); self.n.insert("wait", k); });
                 opt(ui, "Links from new members", "Hidden until a keeper approves", |ui| self.flag(ui, "links", 1, "Links from new members"));
-                opt(ui, "Draw on shared screens", "", |ui| { let mut k = self.n.get("draw").copied().unwrap_or(0); seg(ui, "dr", &mut k, &["Everyone", "Makers", "Keepers"]); self.n.insert("draw", k); });
-                opt(ui, "React during screen shares", "", |ui| { let mut k = self.n.get("rea").copied().unwrap_or(0); seg(ui, "ra", &mut k, &["Everyone", "Makers", "Keepers"]); self.n.insert("rea", k); });
-                opt(ui, "Post link previews", "", |ui| { let mut k = self.n.get("lpv").copied().unwrap_or(1); seg(ui, "lp", &mut k, &["Everyone", "Makers", "Keepers"]); self.n.insert("lpv", k); });
             }
             _ => {
                 head(ui, "Activity log", "Who changed what, newest first.");
@@ -151,7 +181,8 @@ impl App {
                 field(ui, "log", self.s("log"), "Filter by person or change", Some(i::FUNNEL), w);
                 ui.add_space(8.0);
                 let q = self.s("log").to_lowercase();
-                for (u, icon, what, when) in &self.d.log {
+                if self.d.comms[c].log.is_empty() { empty(ui, i::SCROLL, "Nothing yet", "Changes to roles, channels and members show up here.") }
+                for (u, icon, what, when) in &self.d.comms[c].log {
                     let name = self.user(*u).name.clone();
                     if !what.to_lowercase().contains(&q) && !name.to_lowercase().contains(&q) { continue }
                     let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
@@ -174,9 +205,12 @@ impl App {
 
     fn roles_page(&mut self, ui: &mut Ui, c: usize) {
         let p = pal();
-        head(ui, "Roles", "Someone with several roles gets everything any of them allows.");
+        head(ui, "Roles", "Higher roles win. A dash passes the question down, ending at Everyone.");
         let sel = (*self.i("role")).min(self.d.comms[c].roles.len() - 1);
         let w = ui.available_width();
+        // Roles at or above my own can be looked at, not changed.
+        let mine = if self.as_role.is_none() && self.d.comms[c].owner == ME { 0 } else { self.d.comms[c].height(ME) };
+        let below = |k: usize| k + 1 > mine;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(210.0);
@@ -186,18 +220,46 @@ impl App {
                     let (r, resp) = row(ui, 40.0, sel == k, &r0.name);
                     ui.painter().rect_filled(Rect::from_center_size(r.left_center() + vec2(18.0, 0.0), vec2(14.0, 16.0)), art::arch(14.0), r0.color);
                     text_l(ui.painter(), r.left_center() + vec2(36.0, 0.0), &r0.name, font(14.5, W::S), p.text, 120.0);
-                    ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, if r0.name == "Everyone" { "all".into() } else { r0.members.len().to_string() }, font(13.0, W::M), p.faint);
+                    ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, if r0.id == 0 { "all".into() } else { r0.members.len().to_string() }, font(13.0, W::M), p.faint);
                     if resp.clicked() { pick = Some(k) }
                 }
                 ui.add_space(6.0);
-                if btn_ex(ui, Kind::Soft, Some(i::PLUS), "New role", 210.0, 36.0, true).clicked() { let n = self.d.comms[c].roles.len() - 1; self.d.comms[c].roles.insert(n, Rank { name: "New role".into(), color: hex(ROLE_COLORS[n % 8]), perms: default_perms(0), members: vec![], separate: true, self_assign: false }); pick = Some(n) }
+                if btn_ex(ui, Kind::Soft, Some(i::PLUS), "New role", 210.0, 36.0, true).clicked() {
+                    let n = self.d.comms[c].roles.len() - 1;
+                    self.d.next += 1;
+                    let id = 1000 + self.d.next;
+                    self.d.comms[c].roles.insert(n, Rank { id, name: "New role".into(), color: hex(ROLE_COLORS[n % 8]), perms: vec![1; default_perms(0).len()], members: vec![], separate: true, self_assign: false });
+                    self.d.comms[c].note(i::CROWN, "made a new role".into());
+                    pick = Some(n)
+                }
                 if let Some(k) = pick { *self.i("role") = k }
             });
             ui.add_space(20.0);
             ui.vertical(|ui| {
                 let rw = w - 246.0;
                 ui.set_width(rw);
-                let everyone = self.d.comms[c].roles[sel].name == "Everyone";
+                let everyone = self.d.comms[c].roles[sel].id == 0;
+                let last = self.d.comms[c].roles.len() - 2;
+                let (id, free) = (self.d.comms[c].roles[sel].id, everyone || below(sel));
+                ui.horizontal(|ui| {
+                    if btn_s(ui, Kind::Soft, Some(i::EYE), "See as this role").clicked() { self.as_role = Some((c, id)); self.go_comm(c); self.page = Page::App }
+                    if !everyone {
+                        let b = btn_s(ui, Kind::Soft, Some(i::USERS), &format!("{} with this role", self.d.comms[c].roles[sel].members.len()));
+                        Popup::menu(&b).width(250.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| ScrollArea::vertical().max_height(300.0).show(ui, |ui| for u in self.d.comms[c].members.clone() {
+                            let has = self.d.comms[c].roles[sel].members.contains(&u);
+                            let us = self.user(u).clone();
+                            let (r, resp) = row(ui, 36.0, false, &us.name);
+                            art::paint_avatar(ui.painter(), r.left_center() + vec2(18.0, 0.0), 12.0, us.seed, 0, false);
+                            text_l(ui.painter(), r.left_center() + vec2(38.0, 0.0), &us.name, font(14.0, W::M), p.text, 160.0);
+                            if has { ui.painter().text(r.right_center() - vec2(16.0, 0.0), Align2::CENTER_CENTER, i::CHECK, ico(16.0), p.accent_text()); }
+                            if resp.clicked() && free { self.give_role(c, id, u) }
+                        }));
+                        if icon_btn_ex(ui, i::ARROW_UP, 29.0, "Move higher", false, if sel == 0 || !free || !below(sel - 1) { Some(p.line) } else { None }).clicked() && sel > 0 && free && below(sel - 1) { self.d.comms[c].roles.swap(sel, sel - 1); *self.i("role") = sel - 1; return }
+                        if icon_btn_ex(ui, i::ARROW_DOWN, 29.0, "Move lower", false, if sel >= last || !free { Some(p.line) } else { None }).clicked() && sel < last && free { self.d.comms[c].roles.swap(sel, sel + 1); *self.i("role") = sel + 1; return }
+                    }
+                });
+                ui.add_space(6.0);
+                if !free { label(ui, "This role is level with or above yours, so you can look but not change it.", 13.5, W::M, p.accent_text()); ui.disable() }
                 let role = &mut self.d.comms[c].roles[sel];
                 if everyone { label(ui, "Everyone", 21.0, W::D, p.text); label(ui, "What people can do before they get a role.", 14.5, W::R, p.sub); }
                 else {
@@ -216,7 +278,7 @@ impl App {
                         let v = &mut role.perms[n];
                         opt(ui, a, b, |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            for (k, icon, tip, col) in [(2u8, i::CHECK, "Yes", p.leaf), (1, i::MINUS, "Not set", p.faint), (0, i::X, "No", p.rose)] {
+                            for (k, icon, tip, col) in [(2u8, i::CHECK, "Yes", p.leaf), (1, i::MINUS, "Not set, ask the role below", p.faint), (0, i::X, "No", p.rose)] {
                                 let (r, resp) = ui.allocate_exact_size(vec2(36.0, 30.0), Sense::click());
                                 let resp = named(resp, Role::RadioButton, &format!("{a}: {tip}")).on_hover_cursor(CursorIcon::PointingHand);
                                 let on = *v == k;
@@ -244,16 +306,16 @@ impl App {
         let w = ui.available_width();
         let q = self.s("mq").to_lowercase();
         if tab == 1 {
-            if self.d.banned.is_empty() { empty(ui, i::GAVEL, "Nobody is banned", "Long may it last."); }
+            if self.d.comms[c].banned.is_empty() { empty(ui, i::GAVEL, "Nobody is banned", "Long may it last."); }
             let mut lift = None;
-            for (k, (u, why)) in self.d.banned.iter().enumerate() {
+            for (k, (u, why)) in self.d.comms[c].banned.iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 58.0), Sense::hover());
                 art::paint_avatar(ui.painter(), r.left_center() + vec2(24.0, 0.0), 17.0, self.user(*u).seed, 0, false);
                 text_l(ui.painter(), r.left_center() + vec2(54.0, -9.0), &self.user(*u).name, font(15.0, W::S), p.text, 200.0);
                 text_l(ui.painter(), r.left_center() + vec2(54.0, 11.0), why, font(13.5, W::R), p.sub, w - 200.0);
                 at(ui, UiBuilder::new().id_salt(("ub", k)).max_rect(Rect::from_min_max(pos2(r.right() - 110.0, r.top() + 14.0), r.max)), |ui| if btn_s(ui, Kind::Soft, None, "Lift ban").clicked() { lift = Some(k) });
             }
-            if let Some(k) = lift { self.d.banned.remove(k); self.say(ui.ctx(), "Ban lifted") }
+            if let Some(k) = lift { let (u, _) = self.d.comms[c].banned.remove(k); let n = self.user(u).name.clone(); self.d.comms[c].note(i::GAVEL, format!("lifted the ban on **{n}**")); self.say(ui.ctx(), "Ban lifted") }
             return;
         }
         let list: Vec<usize> = self.d.comms[c].members.iter().copied().filter(|u| self.user(*u).name.to_lowercase().contains(&q)).collect();
@@ -262,25 +324,29 @@ impl App {
             if resp.contains_pointer() { ui.painter().rect_filled(r, 10.0, p.hover); }
             let us = self.user(u).clone();
             avatar(ui.painter(), r.left_center() + vec2(26.0, 0.0), 17.0, &us, None);
-            text_l(ui.painter(), r.left_center() + vec2(56.0, -9.0), &us.name, font(15.0, W::S), p.text, w * 0.34);
+            let nw = text_l(ui.painter(), r.left_center() + vec2(56.0, -9.0), &us.name, font(15.0, W::S), p.text, w * 0.34);
+            if self.d.comms[c].owner == u { ui.painter().text(r.left_center() + vec2(68.0 + nw, -9.0), Align2::CENTER_CENTER, i::CROWN, ico_fill(14.0), p.accent_text()); }
             text_l(ui.painter(), r.left_center() + vec2(56.0, 11.0), &format!("@{}", us.handle), font(13.0, W::R), p.sub, w * 0.3);
             at(ui, UiBuilder::new().id_salt(("mr", u)).max_rect(Rect::from_min_max(pos2(r.left() + w * 0.42, r.top()), pos2(r.right() - 8.0, r.bottom()))).layout(Layout::right_to_left(Align::Center)), |ui| {
                 let b = icon_btn(ui, i::DOTS_THREE_VERTICAL, "More");
                 Popup::menu(&b).width(220.0).show(|ui| {
                     if menu_item(ui, i::USER_CIRCLE, "View profile", "", false).clicked() { self.show_profile(ui.ctx(), u, r.center()) }
-                    if u != ME { if menu_item(ui, i::BOOT, "Remove from community", "", true).clicked() { self.modal = Modal_::Confirm(format!("Remove {}?", us.name), "They can come back with a new invite.".into(), Act::Kick(c, u)) } if menu_item(ui, i::GAVEL, "Ban", "", true).clicked() { self.modal = Modal_::Confirm(format!("Ban {}?", us.name), "They will be removed and blocked from rejoining.".into(), Act::Ban(c, u)) } }
+                    if self.can(c, "Remove members") && self.outranks(c, u) { if menu_item(ui, i::BOOT, "Remove from community", "", true).clicked() { self.modal = Modal_::Confirm(format!("Remove {}?", us.name), "They can come back with a new invite.".into(), Act::Kick(c, u)) } if menu_item(ui, i::GAVEL, "Ban", "", true).clicked() { self.modal = Modal_::Confirm(format!("Ban {}?", us.name), "They will be removed and blocked from rejoining.".into(), Act::Ban(c, u)) } }
                 });
                 let b = btn_s(ui, Kind::Soft, Some(i::PLUS), "Role");
-                Popup::menu(&b).width(210.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| for r0 in &mut self.d.comms[c].roles {
-                    if r0.name == "Everyone" { continue }
-                    let has = r0.members.contains(&u);
+                let top = if self.d.comms[c].owner == ME { 0 } else { self.d.comms[c].height(ME) };
+                Popup::menu(&b).width(210.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| for k in 0..self.d.comms[c].roles.len() {
+                    let r0 = &self.d.comms[c].roles[k];
+                    // Only roles below my own are mine to give.
+                    if r0.id == 0 || k + 1 <= top || !self.can(c, "Manage roles") { continue }
+                    let (id, has) = (r0.id, r0.members.contains(&u));
                     let (r, resp) = row(ui, 34.0, false, &r0.name);
                     ui.painter().rect_filled(Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), vec2(12.0, 14.0)), art::arch(12.0), r0.color);
                     text_l(ui.painter(), r.left_center() + vec2(32.0, 0.0), &r0.name, font(14.0, W::M), p.text, 130.0);
                     if has { ui.painter().text(r.right_center() - vec2(14.0, 0.0), Align2::CENTER_CENTER, i::CHECK, ico(16.0), p.accent_text()); }
-                    if resp.clicked() { if has { r0.members.retain(|x| *x != u) } else { r0.members.push(u) } }
+                    if resp.clicked() { self.give_role(c, id, u) }
                 });
-                for r0 in self.d.comms[c].roles.iter().filter(|r| r.members.contains(&u) && r.name != "Everyone") { let col = if p.dark { mix(r0.color, Color32::WHITE, 0.2) } else { mix(r0.color, Color32::BLACK, 0.55) }; pill(ui, &r0.name, col, alpha(r0.color, 0.2)); }
+                for r0 in self.d.comms[c].roles.iter().filter(|r| r.members.contains(&u) && r.id != 0) { let col = if p.dark { mix(r0.color, Color32::WHITE, 0.2) } else { mix(r0.color, Color32::BLACK, 0.55) }; pill(ui, &r0.name, col, alpha(r0.color, 0.2)); }
             });
         }
     }
