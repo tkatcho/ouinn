@@ -1,8 +1,3 @@
-# Porchlight
-
-A desktop chat app in pure Rust, built with [egui](https://github.com/emilk/egui).
-
-> **Early version.** Some known security problems are not fixed yet. Use it only with people you trust.
 
 **[Download for Windows](https://github.com/tkatcho/kestrel/releases/latest)**: get `porchlight-windows.exe` and start it.
 Windows warns the first time, because the app is not signed. Choose "More info", then "Run anyway".
