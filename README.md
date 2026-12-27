@@ -78,8 +78,22 @@ is made to withstand quantum computers. To check a download by hand, with OpenSS
     openssl pkeyutl -verify -rawin -pubin -inkey assets/release-key.der -in SHA256SUMS -sigfile SHA256SUMS.sig
     sha256sum -c --ignore-missing SHA256SUMS
 
-To publish a version, raise `version` in `Cargo.toml` and push a tag like `v0.2.1`. `.github/workflows/release.yml` does
-the rest. It signs with the secret `RELEASE_KEY` of the repository, the private half of `assets/release-key.der`.
+To publish a version, merge the pull request that [release-please](https://github.com/googleapis/release-please) keeps
+open, with a title like "chore(main): release 0.3.0". It raises the version and lists what is new. Then
+`.github/workflows/release.yml` builds, tests, signs and publishes everything, in about half an hour. Until it is all
+there, the release is a draft that nobody sees. If something fails on the way, choose "Re-run failed jobs", not all.
+
+What is new comes from the titles of the commits on `main`, so they start with what they are:
+
+- `fix: ` for something that was broken. 0.3.0 becomes 0.3.1.
+- `feat: ` for something new. 0.3.0 becomes 0.4.0.
+- `feat!: ` or `fix!: ` when it no longer gets along with older versions. Before 1.0.0 that counts like something new.
+- `docs: `, `test: `, `ci: ` or `chore: ` for the rest. They make no release and are not listed.
+
+The owner of the repository sets up two things on GitHub, once:
+
+- Settings, Secrets and variables, Actions: the secret `RELEASE_KEY`, the private half of `assets/release-key.der`.
+- Settings, Actions, General: "Allow GitHub Actions to create and approve pull requests".
 
 Keep a copy of that private key somewhere safe. Apps only trust the key they were built with, so if it is lost, everybody
 has to download the next version by hand. This makes a new one:
