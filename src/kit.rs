@@ -28,8 +28,10 @@ pub fn text_l(p: &Painter, at: Pos2, s: &str, f: FontId, col: Color32, max_w: f3
     w
 }
 
-pub fn named(r: Response, role: Role, name: &str) -> Response {
-    r.widget_info(|| WidgetInfo::labeled(role, true, name));
+pub fn named(r: Response, role: Role, name: &str) -> Response { named_if(r, true, role, name) }
+fn named_if(r: Response, can: bool, role: Role, name: &str) -> Response {
+    r.widget_info(|| WidgetInfo::labeled(role, can, name));
+    crate::shots::drawn(name, r.rect);
     r
 }
 
@@ -39,11 +41,17 @@ fn focus_ring(ui: &Ui, r: &Response, cr: impl Into<CornerRadius>) {
     }
 }
 
-pub fn icon_btn_ex(ui: &mut Ui, icon: &str, size: f32, tip: &str, on: bool, tint: Option<Color32>) -> Response {
+pub fn icon_btn_ex(ui: &mut Ui, icon: &str, size: f32, tip: &str, on: bool, tint: Option<Color32>) -> Response { icon_btn_any(ui, true, icon, size, tip, on, tint) }
+
+/// One that may have nothing to do right now. Then it is dim, does not light up under the pointer and takes no clicks.
+pub fn icon_btn_if(ui: &mut Ui, can: bool, icon: &str, size: f32, tip: &str) -> Response { icon_btn_any(ui, can, icon, size, tip, false, if can { None } else { Some(alpha(pal().sub, 0.4)) }) }
+
+fn icon_btn_any(ui: &mut Ui, can: bool, icon: &str, size: f32, tip: &str, on: bool, tint: Option<Color32>) -> Response {
     let p = pal();
-    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let r = named(r, Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
-    let h = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.10);
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), if can { Sense::click() } else { Sense::hover() });
+    let r = named_if(r, can, Role::Button, tip);
+    let r = if can { r.on_hover_cursor(CursorIcon::PointingHand) } else { r };
+    let h = ui.ctx().animate_bool_with_time(r.id, r.hovered() && can, 0.10);
     if h > 0.0 || on {
         ui.painter().rect_filled(rect, size * 0.28, if on { p.active } else { alpha(p.active, h) });
     }
@@ -51,6 +59,40 @@ pub fn icon_btn_ex(ui: &mut Ui, icon: &str, size: f32, tip: &str, on: bool, tint
     let col = tint.unwrap_or(if on { p.accent_text() } else { mix(p.sub, p.text, h) });
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, if on { ico_fill(size * 0.6) } else { ico(size * 0.6) }, col);
     if tip.is_empty() { r } else { r.on_hover_text(tip) }
+}
+
+/// An icon on a button as wide as its place. `off` is for something that is switched off and should be noticed.
+pub fn slab(ui: &mut Ui, size: Vec2, icon: &str, tip: &str, on: bool, off: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = named(resp, Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
+    slab_part(ui, r, &resp, (size.y * 0.28) as u8, icon, size.y * 0.56, on, off, true);
+    resp.on_hover_text(tip)
+}
+/// The same with an arrow at its right, which is a button of its own and leads to the choices. Without `solid` the
+/// button only shows under the pointer, and without room there is no arrow. Returns where all of it is, the button, and the arrow.
+pub fn split_slab(ui: &mut Ui, size: Vec2, arrow: f32, icon: &str, tips: (&str, &str), off: bool, solid: bool) -> (Rect, Response, Response) {
+    let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (a, b) = all.split_left_right_at_x(all.right() - arrow);
+    let id = ui.scope_id().with(("split", tips.1));
+    let one = |r: Rect, id: Id, tip: &str| named(ui.interact(r, id, Sense::click()), Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
+    let (main, more) = (one(a, id, tips.0), one(b, id.with("more"), tips.1));
+    let k = (size.y * 0.28) as u8;
+    let end = if arrow > 0.0 { 0 } else { k };
+    slab_part(ui, a, &main, CornerRadius { nw: k, sw: k, ne: end, se: end }, icon, size.y * 0.56, false, off, solid);
+    if arrow > 0.0 { slab_part(ui, b, &more, CornerRadius { nw: 0, sw: 0, ne: k, se: k }, i::CARET_DOWN, 11.0, false, false, solid) }
+    if solid && arrow > 0.0 { ui.painter().vline(b.left(), b.y_range().shrink(size.y * 0.25), Stroke::new(1.0, pal().line)); }
+    (all, main.on_hover_text(tips.0), more.on_hover_text(tips.1))
+}
+fn slab_part(ui: &Ui, r: Rect, resp: &Response, cr: impl Into<CornerRadius>, icon: &str, size: f32, on: bool, off: bool, solid: bool) {
+    let p = pal();
+    let cr = cr.into();
+    let h = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.10);
+    let rest = if on { p.active } else if off { mix(p.raised, p.rose, 0.16) } else { mix(p.raised, p.active, 0.7) };
+    let hot = if off { mix(p.raised, p.rose, 0.26) } else { p.active };
+    ui.painter().rect_filled(r, cr, if solid { mix(rest, hot, h) } else { alpha(hot, h) });
+    focus_ring(ui, resp, cr);
+    let col = if off { p.rose } else if on { p.accent_text() } else { mix(p.sub, p.text, if solid { h } else { 1.0 }) };
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, if on || off { ico_fill(size) } else { ico(size) }, col);
 }
 
 pub fn icon_btn(ui: &mut Ui, icon: &str, tip: &str) -> Response {
@@ -295,19 +337,22 @@ pub fn hline(ui: &mut Ui, gap: f32) {
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, pal().line));
 }
 
-pub fn empty(ui: &mut Ui, icon: &str, title: &str, body: &str) {
+pub fn empty(ui: &mut Ui, icon: &str, title: &str, body: &str) { empty_ask(ui, 46.0, icon, title, body, None); }
+/// The same, this far down, and with a button for what would fill it. True when that was clicked.
+pub fn empty_ask(ui: &mut Ui, top: f32, icon: &str, title: &str, body: &str, ask: Option<(&str, &str)>) -> bool {
     let p = pal();
     ui.vertical_centered(|ui| {
-        ui.add_space(46.0);
+        ui.add_space(top);
         let (r, _) = ui.allocate_exact_size(vec2(64.0, 74.0), Sense::hover());
-        ui.painter().rect_filled(r, art::arch(64.0), p.raised);
+        ui.painter().rect_filled(r, art::arch(64.0), p.active);
         ui.painter().text(r.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, icon, ico_fill(28.0), p.accent_text());
         ui.add_space(8.0);
         label(ui, title, 17.0, W::B, p.text);
         ui.allocate_ui(vec2(300.0_f32.min(ui.available_width()), 0.0), |ui| {
             ui.vertical_centered(|ui| label(ui, body, 14.0, W::R, p.sub));
         });
-    });
+        ask.is_some_and(|(icon, text)| { ui.add_space(10.0); btn(ui, Kind::Soft, Some(icon), text).clicked() })
+    }).inner
 }
 
 pub fn status_color(s: Status) -> Color32 {
@@ -388,6 +433,15 @@ pub fn fancy(p: &Painter, at: Pos2, s: &str, size: f32, l: &Cosmetics, base: Col
         x += w;
     }
     x - at.x
+}
+
+/// As much of a name as there is room for, and whether that is all of it.
+pub fn fitting(p: &Painter, s: &str, f: &FontId, max_w: f32) -> (String, bool) {
+    let wide = |c: char| p.layout_no_wrap(c.to_string(), f.clone(), Color32::PLACEHOLDER).size().x;
+    if s.chars().map(wide).sum::<f32>() <= max_w { return (s.to_owned(), true) }
+    let mut left = max_w - wide('…');
+    let some: String = s.chars().take_while(|c| { left -= wide(*c); left >= 0.0 }).collect();
+    (some.trim_end().to_owned() + "…", false)
 }
 
 thread_local! { static PEOPLE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) }; }

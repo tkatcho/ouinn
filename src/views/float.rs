@@ -72,7 +72,8 @@ impl App {
                         else if icon_btn_ex(ui, i::PLUS, 30.0, "New message", false, None).clicked() { self.modal = Modal_::NewDm }
                     });
                 }));
-                if wide {
+                let some = !self.d.dms.is_empty();
+                if wide && some {
                     Panel::left("fl_list").default_size(216.0).size_range(170.0..=300.0).resizable(true).frame(Frame::new().fill(p.side).corner_radius(11).inner_margin(Margin::same(6))).show_separator_line(false).show(ui, |ui| self.float_list(ui, p.side));
                 }
                 CentralPanel::no_frame().show(ui, |ui| match self.float.dm {
@@ -82,13 +83,21 @@ impl App {
                         self.chat_column(ui, View::Dm(k), true);
                         self.salt = 0;
                     }
-                    None if wide => empty(ui, i::CHATS_CIRCLE, "Pick someone", "Your conversation opens here."),
+                    None if wide && some => empty(ui, i::CHATS_CIRCLE, "Pick someone", "Your conversation opens here."),
                     None => self.float_list(ui, p.main),
                 });
             });
     }
 
+    /// Where conversations would be. The way to the first one starts with a friend.
+    pub fn no_messages(&mut self, ui: &mut Ui, top: f32) {
+        let alone = self.d.friends.is_empty();
+        let (body, ask) = if alone { ("Add a friend, and what you write to each other shows up here.", (i::USER_PLUS, "Add a friend")) } else { ("Start with a friend or a group.", (i::PLUS, "New message")) };
+        if empty_ask(ui, top, i::CHATS_CIRCLE, "No messages yet", body, Some(ask)) { if alone { *self.i("friends") = 2; self.go(View::Friends); ui.memory_mut(|m| m.request_focus(Id::unique("fq"))) } else { self.modal = Modal_::NewDm } }
+    }
+
     fn float_list(&mut self, ui: &mut Ui, base: Color32) {
+        if self.d.dms.is_empty() { return self.no_messages(ui, 46.0) }
         ScrollArea::vertical().id_salt("fl_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut order: Vec<usize> = (0..self.d.dms.len()).collect();

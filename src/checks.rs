@@ -2,7 +2,7 @@
 //! Lines that start with "proof" say how fast and how large things are, for comparing versions.
 use crate::app::*;
 use crate::data::{Att, ChanKind, Channel, Group, Msg, hex, starter};
-use crate::live::To;
+use crate::live::{TYPING, To};
 use crate::pages::MOST;
 use eframe::egui::{self, *};
 use eframe::egui::Event;
@@ -272,10 +272,8 @@ fn a_link_never_opens_by_itself() {
     }
 }
 
-/// Messages in a server are kept once, by the core, and are all there after a restart.
-#[test]
-fn a_server_keeps_its_messages_without_saving_them_twice() {
-    let mut r = Rig::new("server", many(1));
+/// Start a server and open a room of it.
+fn server(r: &mut Rig) -> View {
     let mut c = starter("The Shed", crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[], &mut r.a.d.next);
     if c.groups.is_empty() { c.groups.push(Group { id: 71, name: "Talk".into(), open: true, chans: vec![] }) }
     if !c.groups[0].chans.iter().any(|x| x.kind == ChanKind::Text) { c.groups[0].chans.insert(0, Channel { id: 72, name: "hall".into(), icon: crate::icons::HASH, kind: ChanKind::Text, topic: String::new(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] }) }
@@ -285,6 +283,33 @@ fn a_server_keeps_its_messages_without_saving_them_twice() {
     let v = View::Chan(r.a.d.comms.len() - 1, ch);
     r.a.go(v);
     r.settle();
+    v
+}
+
+/// Somebody who stops to think is still typing, for a while. Their message ends it at once.
+#[test]
+fn typing_lasts_through_a_pause() {
+    let mut r = Rig::new("typing", many(1));
+    let room = server(&mut r);
+    let ctx = r.ctx.clone();
+    for v in [View::Dm(0), room] {
+        let to = r.a.to(v).unwrap();
+        let sees = |r: &Rig, at: f64| r.a.under_box(v, at).is_some_and(|u| u == (true, "Friend is typing".into()));
+        let now = r.t;
+        assert!(!sees(&r, now));
+        r.a.live.as_mut().unwrap().typing.insert((to, r.friend), now);
+        assert!(sees(&r, now) && sees(&r, now + TYPING - 0.1) && !sees(&r, now + TYPING + 0.1));
+        let e = Entry::new(&r.key, talk(r.a.live.as_ref().unwrap().core.me(), r.friend), 9, 9, 9, &say("There".into(), vec![]));
+        r.a.heard_from(&ctx, to, vec![e]);
+        assert!(!sees(&r, now));
+    }
+}
+
+/// Messages in a server are kept once, by the core, and are all there after a restart.
+#[test]
+fn a_server_keeps_its_messages_without_saving_them_twice() {
+    let mut r = Rig::new("server", many(1));
+    let v = server(&mut r);
     let to = r.a.to(v).unwrap();
     let ctx = r.ctx.clone();
     for k in 0..150 { r.a.post_live(&ctx, to, format!("Message {k} in here"), vec![], None, vec![]) }
@@ -370,4 +395,102 @@ fn an_event_in_a_message_can_be_joined() {
     println!("proof: an event sent to a friend outside of the server can be joined, follows changes, and lets go again");
     drop((a, b));
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// Muting works before there is a call, is still there after a restart, and the next call starts with it.
+#[test]
+fn a_call_starts_as_muted_as_i_was() {
+    let ctx = Context::default();
+    let mut a = App::bare(&ctx);
+    let room = |a: &App, k: usize| View::Chan(0, a.d.comms[0].groups[2].chans[k].id);
+    let now = |a: &App| { let c = a.call.as_ref().unwrap(); (c.muted, c.deaf) };
+    a.toggle_mute();
+    assert!(a.call.is_none() && a.prefs.muted);
+    let v = room(&a, 0);
+    a.join(&ctx, v);
+    assert_eq!(now(&a), (true, false));
+    // What changes during a call counts for the next one as well.
+    a.toggle_mute();
+    a.leave_call();
+    a.join(&ctx, v);
+    assert_eq!(now(&a), (false, false));
+    a.leave_call();
+    // Deafening mutes too, and hearing again brings back what was before, also with a call in between.
+    for before in [false, true] {
+        assert_eq!(a.prefs.muted, before);
+        a.toggle_deaf();
+        assert_eq!(a.hushed(), (true, true, before));
+        a.join(&ctx, v);
+        assert_eq!(now(&a), (true, true));
+        a.toggle_deaf();
+        assert_eq!(now(&a), (before, false));
+        a.leave_call();
+        if !before { a.toggle_mute() }
+    }
+    // Speaking means hearing too.
+    a.toggle_deaf();
+    a.toggle_mute();
+    assert_eq!(a.hushed().0 || a.hushed().1, false);
+}
+
+/// A role that may only listen mutes me, but that isn't what I chose.
+#[test]
+fn being_held_silent_is_not_remembered() {
+    let ctx = Context::default();
+    let mut a = App::bare(&ctx);
+    let v = View::Chan(0, a.d.comms[0].groups[2].chans[0].id);
+    a.d.comms[0].owner = 1;
+    let speak = crate::data::perm("Speak");
+    for r in &mut a.d.comms[0].roles { if r.perms.len() <= speak { r.perms.resize(speak + 1, 1) } r.perms[speak] = 0 }
+    assert!(!a.can(0, "Speak"));
+    a.join(&ctx, v);
+    a.voice_rules(&ctx);
+    assert!(a.call.as_ref().unwrap().muted);
+    a.toggle_deaf();
+    a.toggle_deaf();
+    a.leave_call();
+    assert_eq!(a.hushed(), (false, false, false));
+}
+
+/// Settings from before there was something to remember, and a restart.
+#[test]
+fn older_settings_still_open_and_muting_survives() {
+    let old: crate::app::Prefs = serde_json::from_str(r#"{"theme":3,"mic":"Desk"}"#).unwrap();
+    assert_eq!((old.theme, old.mic.as_str(), old.muted, old.deaf), (3, "Desk", false, false));
+    let mut r = Rig::new("hush", many(1));
+    r.a.toggle_deaf();
+    r.a.save_now();
+    let (d, key) = (r.dir.clone(), r.key.clone());
+    r.a.live = None;
+    r.dir = PathBuf::from("/nowhere/at/all");
+    drop(r);
+    let r = Rig::open(d, key);
+    assert_eq!(r.a.hushed(), (true, true, false));
+}
+
+/// A chosen picture waits in its frame. Escape forgets it, the arrow keys move it, and Enter cuts it out of the file.
+#[test]
+fn a_picture_can_be_moved_in_its_frame() {
+    use crate::views::crop::{Cut, For};
+    let mut r = Rig::new("crop", many(1));
+    let f = r.dir.join("wide.png");
+    image::RgbImage::from_fn(1200, 400, |x, _| image::Rgb(if x < 600 { [255, 0, 0] } else { [0, 0, 255] })).save(&f).unwrap();
+    let press = |key| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+    let open = |r: &mut Rig, key| { r.a.chosen(&r.ctx.clone(), For::Face, crate::media::look_over(f.clone(), true)); r.settle(); r.frame(press(key)); };
+    open(&mut r, egui::Key::Escape);
+    r.settle();
+    assert!(r.a.modal == Modal_::None && r.a.crop.is_none() && r.a.d.users[ME].pic.is_none());
+    open(&mut r, egui::Key::ArrowLeft);
+    assert!(r.a.crop.as_ref().unwrap().cut.at.x > Cut::START.at.x);
+    // The wheel zooms where the pointer is.
+    r.frame(vec![Event::PointerMoved(pos2(680.0, 400.0))]);
+    r.wheel(300.0);
+    assert!(r.a.crop.as_ref().unwrap().cut.zoom > 1.5);
+    r.a.crop.as_mut().unwrap().cut = Cut { zoom: 1.0, at: vec2(0.0, 0.5) };
+    r.frame(press(egui::Key::Enter));
+    assert!(r.a.modal == Modal_::None && r.a.crop.is_none());
+    r.wait("the picture", |a| a.d.users[ME].pic.is_some());
+    // Something that isn't a picture gets no frame.
+    r.a.chosen(&r.ctx.clone(), For::Face, crate::media::look_over(r.dir.join("porchlight.db"), true));
+    assert!(r.a.modal == Modal_::None && r.a.toast.as_ref().is_some_and(|t| t.0.contains("isn't a picture")));
 }

@@ -19,7 +19,7 @@ pub enum Side { None, Members, Pins, Thread(usize), Chat }
 
 #[derive(Clone, PartialEq)]
 pub enum Modal_ {
-    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), Invited([u8; 32]), ShareEvent(usize), Access(usize, usize), MyRoles(usize), HandOver(usize), Find,
+    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), Invited([u8; 32]), ShareEvent(usize), Access(usize, usize), MyRoles(usize), HandOver(usize), Find, Crop,
 }
 #[derive(Clone, PartialEq)]
 pub struct Att0 { pub what: Med, pub caption: String }
@@ -103,7 +103,8 @@ pub struct Call {
 pub struct Prefs {
     pub theme: usize, pub custom_bg: [u8; 3], pub custom_accent: [u8; 3], pub zoom: f32, pub compact: bool, pub reduce_motion: bool, pub lite: bool, pub role_colors: usize, pub gap: f32,
     pub input: f32, pub output: f32, /// How loud clips and voice messages are.
-    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub mic: String, pub speaker: String, pub mirror: bool, /// Drawing tools and people under a stream.
+    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub mic: String, pub speaker: String, /// Muted and deafened by my own hand, and muted before deafening. The next call starts like this.
+    pub muted: bool, pub deaf: bool, pub was_muted: bool, pub mirror: bool, /// Drawing tools and people under a stream.
     pub shelf: bool,
     pub notify: usize, pub sounds: bool, pub flash: bool, pub quiet_on: bool, pub preview_text: bool,
     pub previews: bool, pub autoplay: bool, pub send_enter: usize, pub spell: bool,
@@ -115,7 +116,7 @@ pub struct Prefs {
     pub shares: Vec<crate::plans::Share>, pub room: u32, pub room_in: std::collections::BTreeMap<String, u32>, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
 }
 
-impl Default for Prefs { fn default() -> Self { Prefs { shares: vec![], theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, up_limit: 0, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
+impl Default for Prefs { fn default() -> Self { Prefs { shares: vec![], theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), muted: false, deaf: false, was_muted: false, mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, up_limit: 0, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
 
 pub struct App {
     pub d: Data,
@@ -160,7 +161,8 @@ pub struct App {
     pub console: Vec<(String, u8)>,
     pub playing: (bool, f64),
     /// Which server's boards and songs are loaded, and one to open once it has arrived.
-    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, pub update: crate::update::Update,
+    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, pub update: crate::update::Update, /// A picture being put in its frame.
+    pub crop: Option<crate::views::crop::Crop>,
     
     pub shots: Option<crate::shots::Shots>,
     pub started: bool,
@@ -277,7 +279,7 @@ impl App {
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
+            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), crop: None, shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
         };
         a.last_chan.insert(0, porch);
         a
@@ -546,7 +548,7 @@ impl App {
         self.selecting(&ctx);
         self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
-            match b { Back::Files(key, list) if key.starts_with("look:") => self.new_look(&ctx, &key, list), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h), Back::Large(id, p) => if self.large.as_ref().is_some_and(|l| l.0 == id) { self.large = Some((id, Some(p))) }, Back::Room(u) => self.roomed(u), Back::Hits(run, list, done) => self.search.heard(run, list, done) }
+            match b { Back::Chosen(what, r) => self.chosen(&ctx, what, r), Back::Look(what, r) => self.new_look(&ctx, what, r), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h), Back::Large(id, p) => if self.large.as_ref().is_some_and(|l| l.0 == id) { self.large = Some((id, Some(p))) }, Back::Room(u) => self.roomed(u), Back::Hits(run, list, done) => self.search.heard(run, list, done) }
         }
         match self.page {
             Page::Welcome => self.welcome(ui),
@@ -720,8 +722,8 @@ impl App {
             let full = ui.max_rect();
             at(ui, UiBuilder::new().max_rect(Rect::from_min_max(pos2(full.left() + 12.0, full.top()), pos2(full.left() + 80.0, full.bottom()))).layout(Layout::left_to_right(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_btn_ex(ui, i::ARROW_LEFT, 29.0, "Back", false, if self.back.is_empty() { Some(p.line) } else { None }).clicked() { self.nav(false) }
-                if icon_btn_ex(ui, i::ARROW_RIGHT, 29.0, "Forward", false, if self.fwd.is_empty() { Some(p.line) } else { None }).clicked() { self.nav(true) }
+                if icon_btn_if(ui, !self.back.is_empty(), i::ARROW_LEFT, 29.0, "Back").clicked() { self.nav(false) }
+                if icon_btn_if(ui, !self.fwd.is_empty(), i::ARROW_RIGHT, 29.0, "Forward").clicked() { self.nav(true) }
             });
             // right side
             let right_w = 346.0_f32.min(full.width() * 0.34);
@@ -827,54 +829,48 @@ impl App {
         let named_rail = rw > 120.0;
         Panel::left("rail").exact_size(rw).frame(Frame::new().fill(p.rail)).show_separator_line(false).show(ui, |ui| {
             ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
+                // With names, the backgrounds nearly touch, like those of any other list.
+                let (tall, gap) = if named_rail { (60.0, 2.0) } else { (52.0, 8.0) };
+                ui.spacing_mut().item_spacing.y = gap;
                 ui.add_space(8.0);
                 let v = self.view();
                 let home = matches!(v, View::Friends | View::Dm(_) | View::Store(_));
-                let tile = |ui: &mut Ui, on: bool, name: &str| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(rw, 52.0), Sense::click());
+                // One place in the rail: where its picture goes, and how lit it is. The bar at the edge is long for the open
+                // one and short under the pointer. What is left of it without either says that something is new.
+                let tile = |ui: &mut Ui, on: bool, fresh: bool, name: &str| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(rw, tall), Sense::click());
                     let resp = named(resp, Role::Button, name).on_hover_cursor(CursorIcon::PointingHand);
                     let k = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.12);
-                    let w = 44.0 + 2.0 * k;
-                    let t = Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(w, w * 1.12));
-                    if named_rail && k > 0.0 { ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 12.0, alpha(p.hover, k)); }
-                    if on {
-                        for g in 0..4 { ui.painter().rect_filled(t.expand(3.0 + g as f32 * 2.0), art::arch(w + 8.0 + g as f32 * 4.0), alpha(p.accent, 0.10)); }
-                        ui.painter().rect_stroke(t.expand(2.5), art::arch(w + 5.0), Stroke::new(2.0, p.accent), StrokeKind::Outside);
-                    }
-                    (t, resp, k)
+                    let lit = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.12);
+                    let long = ui.ctx().animate_value_with_time(resp.id.with("bar"), if on { 34.0 } else if resp.hovered() { 16.0 } else if fresh { 8.0 } else { 0.0 }, 0.12);
+                    if named_rail && k > 0.0 { ui.painter().rect_filled(Rect::from_min_max(pos2(r.left() + 9.0, r.top()), pos2(r.right() - 8.0, r.bottom())), 13.0, alpha(p.raised, k * (0.6 + 0.3 * lit))); }
+                    if long > 0.5 { ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.center().y - long * 0.5), pos2(r.left() + 4.0, r.center().y + long * 0.5)), CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, mix(p.text, p.accent, lit)); }
+                    (Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(44.0, 49.0)), resp, k)
                 };
                 let caption = |ui: &Ui, t: Rect, a: &str, b: &str, on: bool| if named_rail {
-                    let (x, w) = (t.left() + 58.0, rw - 82.0);
+                    let (x, w) = (t.left() + 57.0, rw - 88.0);
                     text_l(ui.painter(), pos2(x, t.center().y - if b.is_empty() { 0.0 } else { 9.0 }), a, font(14.5, W::S), if on { p.text } else { p.sub }, w);
                     if !b.is_empty() { text_l(ui.painter(), pos2(x, t.center().y + 10.0), b, font(12.5, W::R), p.faint, w); }
                 };
                 let dm_unread: u32 = self.d.dms.iter().map(|d| d.unread).sum();
-                let (t, r, _) = tile(ui, home, "Home");
-                art::paint_mark(ui.painter(), t, home || r.hovered());
+                let (t, r, k) = tile(ui, home, false, "Home");
+                let t = Rect::from_center_size(t.center(), Vec2::splat(44.0));
+                ui.painter().rect_filled(t, 14.0, if home { p.accent } else { mix(p.raised, p.active, k) });
+                ui.painter().text(t.center(), Align2::CENTER_CENTER, i::HOUSE, if home { ico_fill(23.0) } else { ico(23.0) }, if home { p.accent_ink } else { mix(p.sub, p.text, k) });
                 if dm_unread > 0 { count_badge(ui.painter(), t.right_bottom() - vec2(3.0, 5.0), dm_unread, p.rail) }
                 caption(ui, t, "Home", "", home);
                 if r.clicked() { self.go(View::Friends) }
                 r.on_hover_text("Home and messages");
                 for k in self.rail_dms() {
                     let name = self.dm_title(k);
-                    let (r, resp) = ui.allocate_exact_size(vec2(rw, 52.0), Sense::click());
-                    let resp = named(resp, Role::Button, &format!("Messages from {name}")).on_hover_cursor(CursorIcon::PointingHand);
-                    let open = v == View::Dm(k);
-                    let h = ui.ctx().animate_bool_with_time(resp.id, open || resp.hovered(), 0.12);
-                    if named_rail && h > 0.0 { ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 12.0, alpha(p.hover, h)); }
-                    let c = pos2(r.left() + 37.0, r.center().y);
+                    let (t, resp, h) = tile(ui, v == View::Dm(k), false, &format!("Messages from {name}"));
+                    let c = t.center();
                     let dm = &self.d.dms[k];
                     if dm.with.len() > 1 {
                         for (n, o) in [vec2(-8.0, -6.0), vec2(8.0, 6.0)].into_iter().enumerate() { ui.painter().circle_filled(c + o, 17.0, p.rail); art::paint_avatar(ui.painter(), c + o, 15.0, self.user(dm.with[n]).seed, 0, false); }
                     } else { avatar(ui.painter(), c, 20.0 + 1.5 * h, self.user(dm.with[0]), None) }
-                    if open { ui.painter().circle_stroke(c, 25.0, Stroke::new(2.0, p.accent)); }
                     if dm.unread > 0 { count_badge(ui.painter(), c + vec2(18.0, 17.0), dm.unread, p.rail) }
-                    if named_rail {
-                        let n = dm.unread;
-                        text_l(ui.painter(), pos2(c.x + 35.0, c.y - 9.0), &name, font(14.5, W::S), p.text, rw - 82.0);
-                        text_l(ui.painter(), pos2(c.x + 35.0, c.y + 10.0), &match n { 0 => "Open now".to_owned(), 1 => "1 new message".into(), n => format!("{n} new messages") }, font(12.5, W::R), p.faint, rw - 82.0);
-                    }
+                    caption(ui, t, &name, &match dm.unread { 0 => "Open now".to_owned(), 1 => "1 new message".into(), n => format!("{n} new messages") }, true);
                     if resp.clicked() { self.float.kept = Some(k); self.go(View::Dm(k)) }
                     if resp.middle_clicked() { self.open_tab(View::Dm(k)) }
                     resp.context_menu(|ui| {
@@ -884,18 +880,17 @@ impl App {
                     });
                     if !named_rail { resp.on_hover_text(name); }
                 }
-                let (r, _) = ui.allocate_exact_size(vec2(74.0, 3.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(74.0, 19.0 - 2.0 * gap), Sense::hover());
                 ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(28.0, 2.0)), 1.0, p.line);
                 for c in 0..self.d.comms.len() {
                     let on = Self::comm_of(v) == Some(c);
                     let name = self.d.comms[c].name.clone();
-                    let (t, r, k) = tile(ui, on, &name);
+                    let (t, r, k) = tile(ui, on, self.d.comms[c].unread() && self.d.comms[c].mentions() == 0, &name);
                     let cm = &self.d.comms[c];
                     let q = ui.painter();
                     comm_icon(q, t, cm, 23.0, if cm.muted { 0.5 } else { 0.22 } * (1.0 - k));
                     let m = cm.mentions();
                     if m > 0 { count_badge(q, t.right_bottom() - vec2(3.0, 5.0), m, p.rail) }
-                    else if cm.unread() && !on { q.circle_filled(pos2(5.0, t.center().y), 3.5, p.text); }
                     let talks = self.voices(c);
                     if !talks.is_empty() {
                         let q0 = t.right_top() + vec2(-4.0, 7.0);
@@ -935,7 +930,7 @@ impl App {
                         }); }
                     }); }
                 }
-                let (t, r, h) = tile(ui, false, "Create or import a community");
+                let (t, r, h) = tile(ui, false, false, "Create or import a community");
                 ui.painter().rect_filled(t, art::arch(t.width()), mix(p.side, p.active, h));
                 ui.painter().text(t.center() + vec2(0.0, 2.0), Align2::CENTER_CENTER, i::PLUS, ico(21.0), if r.hovered() { p.accent_text() } else { p.sub });
                 caption(ui, t, "New community", "", r.hovered());
@@ -1033,6 +1028,7 @@ impl App {
             });
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
+                if self.d.dms.is_empty() { self.no_messages(ui, 28.0) }
                 for k in 0..self.d.dms.len() {
                     let resp = self.dm_row(ui, k, v == View::Dm(k), p.side);
                     if resp.clicked() { self.go(View::Dm(k)) }
@@ -1191,68 +1187,84 @@ impl App {
         });
     }
 
+    /// The call I am in, and below it who I am. Both cards stand on the same grid: a round thing at the left, two lines of
+    /// text, a button at the right, and two buttons of the same width underneath.
     fn me_card(&mut self, ui: &mut Ui) {
+        const GAP: f32 = 8.0;
         let p = pal();
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        let card = || Frame::new().fill(p.raised).corner_radius(14).inner_margin(Margin::same(GAP as i8));
+        // The first row, without the button at its end. That one goes into the second rect.
+        let top = |ui: &mut Ui, name: &str| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            let (a, b) = r.split_left_right_at_x(r.right() - 32.0);
+            let a = a.with_max_x(a.right() - 6.0);
+            (a, Rect::from_center_size(b.center(), Vec2::splat(32.0)), named(ui.interact(a, Id::unique(name), Sense::click()), Role::Button, name).on_hover_cursor(CursorIcon::PointingHand))
+        };
+        let half = |ui: &Ui| vec2((ui.available_width() - GAP) * 0.5, 32.0);
+        // Where the round thing and the text go in it.
+        let (face, words) = (17.0, 42.0);
         if let Some(call) = &self.call {
-            let at = call.at;
-            let (_, name) = self.title(at);
-            let place = Self::comm_of(at).map(|c| self.d.comms[c].name.clone()).unwrap_or("Direct call".into());
-            let mut leave = false;
-            Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(9)).show(ui, |ui| {
+            let (at_, cam, sharing) = (call.at, call.cam, call.sharing.is_some());
+            let left = ui.input(|i| i.time) - call.since;
+            ui.ctx().request_repaint_after_secs(1.0 - left.fract() as f32);
+            let (_, name) = self.title(at_);
+            let place = Self::comm_of(at_).map(|c| self.d.comms[c].name.clone()).unwrap_or("Direct call".into());
+            let (place, time) = match self.call_words() { Some(w) => (w.to_owned(), String::new()), None => (place, format!(" · {}", clock(left as f32))) };
+            let (mut leave, mut film, mut share) = (false, false, false);
+            card().show(ui, |ui| {
+                let (r, end, resp) = top(ui, "Return to call");
+                let q = ui.painter();
+                q.text(pos2(r.left() + face, r.center().y), Align2::CENTER_CENTER, i::WIFI_HIGH, ico_fill(20.0), p.leaf);
+                let (x, w) = (r.left() + words, r.width() - words);
+                text_l(q, pos2(x, r.center().y - 9.0), &name, font(14.0, W::S), if resp.hovered() { p.accent_text() } else { p.text }, w);
+                let long = q.layout_no_wrap(time.clone(), font(12.5, W::R), p.sub).size().x;
+                let used = text_l(q, pos2(x, r.center().y + 9.5), &place, font(12.5, W::R), p.sub, w - long);
+                text_l(q, pos2(x + used, r.center().y + 9.5), &time, font(12.5, W::R), p.sub, w);
+                if resp.on_hover_text("Return to call").clicked() { self.go(at_) }
+                at(ui, UiBuilder::new().max_rect(end), |ui| leave = icon_btn_ex(ui, i::PHONE_DISCONNECT, 32.0, "Leave call", false, Some(p.rose)).clicked());
+                let size = half(ui);
                 ui.horizontal(|ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 38.0, 34.0), Sense::click());
-                    let resp = named(resp, Role::Button, "Return to call").on_hover_cursor(CursorIcon::PointingHand);
-                    ui.painter().text(pos2(r.left() + 9.0, r.top() + 9.0), Align2::CENTER_CENTER, i::WIFI_HIGH, ico_fill(15.0), p.leaf);
-                    text_l(ui.painter(), pos2(r.left() + 22.0, r.top() + 9.0), &name, font(14.0, W::S), p.text, r.width() - 22.0);
-                    text_l(ui.painter(), pos2(r.left() + 22.0, r.top() + 27.0), &place, font(12.5, W::R), p.sub, r.width() - 22.0);
-                    if resp.clicked() { self.go(at) }
-                    leave = icon_btn_ex(ui, i::PHONE_DISCONNECT, 32.0, "Leave call", false, Some(p.rose)).clicked();
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let c = self.call.as_mut().unwrap();
-                    if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 30.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { let ctx = ui.ctx().clone(); self.cam_button(&ctx) }
-                    let Some(c) = &self.call else { return };
-                    if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 30.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { self.share_button() }
+                    film = slab(ui, size, if cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, if cam { "Turn camera off" } else { "Turn camera on" }, cam, false).clicked();
+                    share = slab(ui, size, i::MONITOR_ARROW_UP, if sharing { "Stop sharing" } else { "Share your screen" }, sharing, false).clicked();
                 });
             });
+            if film { let ctx = ui.ctx().clone(); self.cam_button(&ctx) }
+            if share { self.share_button() }
             if leave { self.leave_call() }
         }
-        Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 102.0, 38.0), Sense::click());
-                let resp = named(resp, Role::Button, "Your profile and status").on_hover_cursor(CursorIcon::PointingHand);
-                let me = self.user(ME);
-                avatar(ui.painter(), pos2(r.left() + 18.0, r.center().y), 15.0, me, Some(p.raised));
-                fancy(ui.painter(), pos2(r.left() + 42.0, r.center().y - 8.0), me.name.split(' ').next().unwrap_or(""), 14.0, &me.look, p.text, r.width() - 44.0);
-                text_l(ui.painter(), pos2(r.left() + 42.0, r.center().y + 10.0), STATUSES.iter().find(|s| s.0 == me.status).unwrap().1, font(12.0, W::R), p.sub, r.width() - 44.0);
-                Popup::menu(&resp).width(230.0).align(RectAlign::TOP_START).show(|ui| {
-                    for (s, n) in STATUSES {
-                        let w = ui.available_width();
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-                        let resp = named(resp, Role::MenuItem, n);
-                        if resp.hovered() { ui.painter().rect_filled(r, 7.0, p.active); }
-                        status_dot(ui.painter(), pos2(r.left() + 18.0, r.center().y), 5.0, s, if resp.hovered() { p.active } else { p.raised });
-                        ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, n, font(14.0, W::M), p.text);
-                        if self.user(ME).status == s { ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::CENTER_CENTER, i::CHECK, ico(15.0), p.accent_text()); }
-                        if resp.clicked() { self.d.users[ME].status = s; ui.close() }
-                    }
-                    menu_sep(ui);
-                    if menu_item(ui, i::PALETTE, "Edit profile", "", false).clicked() { *self.i("set") = 1; self.page = Page::Settings }
-                    if menu_item(ui, i::USER_CIRCLE, "View profile", "", false).clicked() { self.show_profile(ui.ctx(), ME, r.right_top()) }
-                    let s = self.prefs.streamer;
-                    if menu_item(ui, i::BROADCAST, if s { "Turn off streamer mode" } else { "Turn on streamer mode" }, "", false).clicked() { self.prefs.streamer = !s }
-                    menu_sep(ui);
-                    if self.real() { if menu_item(ui, i::SIGN_OUT, "Quit Porchlight", "", true).clicked() { crate::door::QUIT.store(true, std::sync::atomic::Ordering::Relaxed); ui.ctx().request_repaint() } }
-                    else if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
-                });
-                let (m, d) = self.call.as_ref().map(|c| (c.muted, c.deaf)).unwrap_or_default();
-                if icon_btn_ex(ui, if m { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if m { "Unmute" } else { "Mute" }, false, None).clicked() { if self.call.is_some() { self.toggle_mute() } else { self.say(ui.ctx(), "Join a voice channel first") } }
-                if icon_btn_ex(ui, if d { i::HEADPHONES_SLASH } else { i::HEADPHONES }, 32.0, if d { "Undeafen" } else { "Deafen" }, false, None).clicked() { if self.call.is_some() { self.toggle_deaf() } else { self.say(ui.ctx(), "Join a voice channel first") } }
-                if icon_btn(ui, i::GEAR_SIX, "Settings").clicked() { self.page = Page::Settings }
+        card().show(ui, |ui| {
+            let (r, end, resp) = top(ui, "Your profile and status");
+            let me = self.user(ME);
+            avatar(ui.painter(), pos2(r.left() + face, r.center().y), 16.0, me, Some(p.raised));
+            let (x, w) = (r.left() + words, r.width() - words);
+            let (name, all) = fitting(ui.painter(), &me.name, &name_font(14.0, &me.look), w);
+            fancy(ui.painter(), pos2(x, r.center().y - 9.0), &name, 14.0, &me.look, p.text, w + 1.0);
+            text_l(ui.painter(), pos2(x, r.center().y + 9.5), STATUSES.iter().find(|s| s.0 == me.status).unwrap().1, font(12.5, W::R), p.sub, w);
+            let resp = if all { resp } else { let n = me.name.clone(); resp.on_hover_text(n) };
+            Popup::menu(&resp).width(230.0).align(RectAlign::TOP_START).show(|ui| {
+                for (s, n) in STATUSES {
+                    let w = ui.available_width();
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+                    let resp = named(resp, Role::MenuItem, n);
+                    if resp.hovered() { ui.painter().rect_filled(r, 7.0, p.active); }
+                    status_dot(ui.painter(), pos2(r.left() + 18.0, r.center().y), 5.0, s, if resp.hovered() { p.active } else { p.raised });
+                    ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, n, font(14.0, W::M), p.text);
+                    if self.user(ME).status == s { ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::CENTER_CENTER, i::CHECK, ico(15.0), p.accent_text()); }
+                    if resp.clicked() { self.d.users[ME].status = s; ui.close() }
+                }
+                menu_sep(ui);
+                if menu_item(ui, i::PALETTE, "Edit profile", "", false).clicked() { *self.i("set") = 1; self.page = Page::Settings }
+                if menu_item(ui, i::USER_CIRCLE, "View profile", "", false).clicked() { self.show_profile(ui.ctx(), ME, r.right_top()) }
+                let s = self.prefs.streamer;
+                if menu_item(ui, i::BROADCAST, if s { "Turn off streamer mode" } else { "Turn on streamer mode" }, "", false).clicked() { self.prefs.streamer = !s }
+                menu_sep(ui);
+                if self.real() { if menu_item(ui, i::SIGN_OUT, "Quit Porchlight", "", true).clicked() { crate::door::QUIT.store(true, std::sync::atomic::Ordering::Relaxed); ui.ctx().request_repaint() } }
+                else if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
             });
+            at(ui, UiBuilder::new().max_rect(end), |ui| if icon_btn(ui, i::GEAR_SIX, "Settings").clicked() { self.page = Page::Settings });
+            let size = half(ui);
+            ui.horizontal(|ui| self.hush_buttons(ui, size, 26.0, true));
         });
     }
 
@@ -1313,6 +1325,7 @@ impl eframe::App for App {
     /// Turns a held middle button into scrolling, and notices pastes that carry files.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use egui::Event as E;
+        if let Some(s) = &self.shots { s.point(raw) }
         let mut out = Vec::with_capacity(raw.events.len() + 1);
         for e in std::mem::take(&mut raw.events) {
             match e {

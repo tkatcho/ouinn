@@ -15,6 +15,10 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct To(pub Key, pub u64);
 
+/// How many seconds somebody still counts as typing after the last sign of it, so that a pause to think does not hide it.
+/// Their app gives a sign every two seconds while they write.
+pub const TYPING: f64 = 10.0;
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Line { #[default] Free, /// I am calling, since when.
     Out(Key, u64, f64), /// They are calling.
@@ -315,7 +319,7 @@ impl App {
     pub fn under_box(&self, v: View, now: f64) -> Option<(bool, String)> {
         let l = self.live.as_ref()?;
         if let Some(t) = self.to(v).filter(|t| t.1 != 0) {
-            let who: Vec<String> = l.typing.iter().filter(|((x, _), at)| *x == t && now - **at < 4.0).filter_map(|((_, k), _)| Some(self.user(l.keys.iter().position(|x| x.as_ref() == Some(k))?).name.split(' ').next()?.to_owned())).collect();
+            let who: Vec<String> = l.typing.iter().filter(|((x, _), at)| *x == t && now - **at < TYPING).filter_map(|((_, k), _)| Some(self.user(l.keys.iter().position(|x| x.as_ref() == Some(k))?).name.split(' ').next()?.to_owned())).collect();
             match who.len() { 0 => {} 1 => return Some((true, format!("{} is typing", who[0]))), 2 => return Some((true, format!("{} and {} are typing", who[0], who[1]))), n => return Some((true, format!("{n} people are typing"))) }
             let (many, last) = (l.core.space(&t.0, |s| s.members.len()).unwrap_or(1), self.msgs(v).last().is_some_and(|m| m.by == ME));
             return (many > 1 && last && l.core.around(&t.0).is_empty()).then(|| (false, "Nobody else is online. They get it as soon as one of them is, together with you".into()));
@@ -323,7 +327,7 @@ impl App {
         let k = self.peer(v)?;
         let View::Dm(d) = v else { return None };
         let name = self.user(self.d.dms[d].with[0]).name.split(' ').next()?.to_owned();
-        if l.typing.get(&(To(k, 0), k)).is_some_and(|t| now - t < 4.0) { return Some((true, format!("{name} is typing"))) }
+        if l.typing.get(&(To(k, 0), k)).is_some_and(|t| now - t < TYPING) { return Some((true, format!("{name} is typing"))) }
         let n = self.waits(&k);
         if n == 0 { return None }
         if l.core.online(&k) { return Some((false, "Sending".into())) }
@@ -363,11 +367,11 @@ impl App {
                 News::Said(k, list) => self.heard_from(ctx, To(k, 0), list),
                 News::Space(s, list) => self.heard_space(ctx, s, list),
                 News::Invited(_, s) => { self.learn_spaces(ctx); self.knock(); if self.modal == Modal_::None { self.modal = Modal_::Invited(s) } }
-                News::TypingIn(s, r, k) => { self.live.as_mut().unwrap().typing.insert((To(s, r), k), now); ctx.request_repaint_after(std::time::Duration::from_secs(4)) }
+                News::TypingIn(s, r, k) => { self.live.as_mut().unwrap().typing.insert((To(s, r), k), now); ctx.request_repaint_after(std::time::Duration::from_secs_f64(TYPING)) }
                 News::Has(k, n) => { let _ = self.live.as_ref().unwrap().core.store.shed(&core::talk(self.live.as_ref().unwrap().core.me(), k), &self.live.as_ref().unwrap().core.me(), n); }
                 News::Got(_, p) => self.say(ctx, format!("{} is in your Downloads", p.file_name().unwrap_or_default().to_string_lossy())),
                 News::Extra(k, b) => self.passing(ctx, k, &b),
-                News::Typing(k) => { self.live.as_mut().unwrap().typing.insert((To(k, 0), k), now); ctx.request_repaint_after(std::time::Duration::from_secs(4)) }
+                News::Typing(k) => { self.live.as_mut().unwrap().typing.insert((To(k, 0), k), now); ctx.request_repaint_after(std::time::Duration::from_secs_f64(TYPING)) }
                 News::NoFile(h) => self.hunt_over(ctx, h, false),
                 News::File(h) => {
                     self.hunt_over(ctx, h, true);

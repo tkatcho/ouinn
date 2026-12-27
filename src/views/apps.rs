@@ -214,7 +214,7 @@ impl App {
                                     ui.spacing_mut().item_spacing.x = 3.0;
                                     if icon_btn_ex(ui, i::PLUS, 26.0, "One place more", false, None).clicked() { act = Some((s, 2)) }
                                     label(ui, format!("{}/{max}", who.len().min(max)), 13.5, W::S, if full { p.leaf } else { p.sub });
-                                    if icon_btn_ex(ui, i::MINUS, 26.0, "One place fewer", false, if max <= 1 { Some(p.line) } else { None }).clicked() && max > 1 { act = Some((s, 3)) }
+                                    if icon_btn_if(ui, max > 1, i::MINUS, 26.0, "One place fewer").clicked() { act = Some((s, 3)) }
                                 });
                                 let person = |ui: &mut Ui, u: usize, faded: bool| {
                                     let (r, _) = ui.allocate_exact_size(vec2(iw, 32.0), Sense::hover());

@@ -426,8 +426,10 @@ pub fn paint_pic(p: &Painter, rect: Rect, pic: &crate::media::Pic, cr: impl Into
     let k = (rect.width() / iw).max(rect.height() / ih) * zoom;
     let half = vec2(rect.width() / (iw * k), rect.height() / (ih * k)) * 0.5;
     let c = pos2((0.5 + pan.x).clamp(half.x.min(0.5), 1.0 - half.x.min(0.5)), (0.5 + pan.y).clamp(half.y.min(0.5), 1.0 - half.y.min(0.5)));
-    p.add(RectShape::filled(rect, cr, Color32::WHITE).with_texture(pic_tex(p.ctx(), pic), Rect::from_min_max(c - half, c + half)));
+    paint_part(p, rect, pic, cr, Rect::from_min_max(c - half, c + half), Color32::WHITE);
 }
+/// Paint just this part of a picture, where 0 and 1 are its edges.
+pub fn paint_part(p: &Painter, rect: Rect, pic: &crate::media::Pic, cr: impl Into<CornerRadius>, uv: Rect, tint: Color32) { p.add(RectShape::filled(rect, cr, tint).with_texture(pic_tex(p.ctx(), pic), uv)); }
 
 /// A scene as a full-size picture, for copying and downloading.
 pub fn scene_image(k: u8) -> ColorImage {

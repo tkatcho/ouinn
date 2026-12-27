@@ -1,6 +1,10 @@
 
-**[Download for Windows](https://github.com/tkatcho/ouinn/releases/latest)**: get `porchlight-windows.exe` and start it.
-Windows warns the first time, because the app is not signed. Choose "More info", then "Run anyway".
+**[Download](https://github.com/tkatcho/ouinn/releases/latest)**
+
+- Windows: get `porchlight-windows.exe` and start it. Windows warns the first time, because the app is not signed with a
+  certificate it knows. Choose "More info", then "Run anyway".
+- Arch Linux: get `porchlight-arch-x86_64`, or `porchlight-arch-aarch64` for ARM. Put it somewhere in your home folder,
+  so that it can update itself, then `chmod +x` it and start it. It needs `alsa-lib`.
 
 Direct messages, calls and shared servers are real and go straight from computer to computer. There is no company
 server in the middle that keeps anything.
@@ -74,9 +78,38 @@ be played outside YouTube. Those are passed over and stay in the list with the r
 
 ## Updates
 
-Settings, Account, Updates looks at the releases page of this project, only when you ask. A download is only
-installed when its checksum matches. To publish one, raise `version` in `Cargo.toml` and push a tag like `v0.2.1`.
-`.github/workflows/release.yml` does the rest.
+Settings, Account, Updates looks at the releases page of this project, only when you ask. Next to the apps there is a
+list of their checksums, `SHA256SUMS`, and its signature, `SHA256SUMS.sig`. The app installs a download only when the
+signature is right, the list is for that version, and the checksum matches. The signature is ML-DSA-87 (FIPS 204), which
+is made to withstand quantum computers. To check a download by hand, with OpenSSL 3.5 or newer:
+
+    openssl pkeyutl -verify -rawin -pubin -inkey assets/release-key.der -in SHA256SUMS -sigfile SHA256SUMS.sig
+    sha256sum -c --ignore-missing SHA256SUMS
+
+To publish a version, merge the pull request that [release-please](https://github.com/googleapis/release-please) keeps
+open, with a title like "chore(main): release 0.3.0". It raises the version and lists what is new. Then
+`.github/workflows/release.yml` builds, tests, signs and publishes everything, in about half an hour. Until it is all
+there, the release is a draft that nobody sees. If something fails on the way, choose "Re-run failed jobs", not all.
+
+What is new comes from the titles of the commits on `main`, so they start with what they are:
+
+- `fix: ` for something that was broken. 0.3.0 becomes 0.3.1.
+- `feat: ` for something new. 0.3.0 becomes 0.4.0.
+- `feat!: ` or `fix!: ` when it no longer gets along with older versions. Before 1.0.0 that counts like something new.
+- `docs: `, `test: `, `ci: ` or `chore: ` for the rest. They make no release and are not listed.
+
+The owner of the repository sets up two things on GitHub, once:
+
+- Settings, Secrets and variables, Actions: the secret `RELEASE_KEY`, the private half of `assets/release-key.der`.
+- Settings, Actions, General: "Allow GitHub Actions to create and approve pull requests".
+
+Keep a copy of that private key somewhere safe. Apps only trust the key they were built with, so if it is lost, everybody
+has to download the next version by hand. This makes a new one:
+
+    openssl genpkey -algorithm ML-DSA-87 -out key.pem
+    openssl pkey -in key.pem -pubout -outform DER -out assets/release-key.der
+    openssl pkeyutl -sign -rawin -inkey key.pem -in assets/release-key.der -out assets/release-key.sig
+    gh secret set RELEASE_KEY < key.pem
 
 ## Not there yet
 
@@ -121,6 +154,7 @@ about half the work.
 | `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity in the made-up world |
 | `src/views/find.rs` | Search panel |
 | `src/media.rs`, `src/views/files.rs` | Loading, pasting, saving and copying files, plus polls |
+| `src/views/crop.rs` | Moving and zooming a picture for a profile, an icon or a banner |
 | `src/views/float.rs` | Docked messages panel and bubble |
 | `src/views/apps.rs` | Boards, sign-ups, pages, game server console, jukebox |
 | `src/views/home.rs` | Friends, app shelf, new tab |

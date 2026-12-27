@@ -34,12 +34,15 @@ fn tiles(area: Rect, n: usize) -> Vec<Rect> {
     }).collect()
 }
 
+/// How wide the arrows next to mute and deafen are in the bar of a call.
+const ARROW: f32 = 18.0;
+
 impl App {
     pub fn join(&mut self, ctx: &Context, v: View) {
         self.mic_test(false);
         if self.peer(v).is_some() && !self.ring(ctx, v) { return }
-        // Muting and deafening come along from one call to the next.
-        let (mut muted, mut deaf, mut was) = self.call.as_ref().map(|c| (c.muted, c.deaf, c.was_muted)).unwrap_or_default();
+        // Muting and deafening come along from one call to the next, and from before the first.
+        let (mut muted, mut deaf, mut was) = self.hushed();
         let away = matches!(v, View::Chan(c, ch) if self.d.comms[c].chan(ch).is_some_and(|x| x.away));
         if away && !deaf { was = muted; muted = true; deaf = true }
         self.leave_call();
@@ -173,7 +176,7 @@ impl App {
         let now = art::now(ui.ctx());
         art::animate(ui.ctx());
         ui.painter().hline(all.x_range(), all.top() + 0.5, Stroke::new(1.0, p.line));
-        let ctl = 474.0_f32.min(all.width() - 12.0);
+        let ctl = (474.0 + 2.0 * ARROW).min(all.width() - 12.0);
         let left = Rect::from_min_max(all.min + vec2(14.0, 10.0), pos2(all.right() - ctl - 4.0, all.bottom() - 10.0));
         self.dock(ui, Rect::from_min_max(pos2(all.right() - ctl, all.top() + 4.0), all.max), v);
         let mut x = left.left();
@@ -535,8 +538,8 @@ impl App {
             ui.add_space(8.0);
             if sizes { slider(ui, &mut c.thick, 1.5..=14.0, 92.0, "Line thickness").on_hover_text("Line thickness"); ui.add_space(4.0); }
             let mine = c.strokes.iter().rposition(|s| s.who == ME);
-            if (icon_btn_ex(ui, i::ARROW_COUNTER_CLOCKWISE, 34.0, "Undo (Ctrl Z)", false, if mine.is_none() { Some(p.line) } else { None }).clicked() || undo) && !c.live && let Some(k) = mine { let s = c.strokes.remove(k); c.undone.push(s) }
-            if (icon_btn_ex(ui, i::ARROW_CLOCKWISE, 34.0, "Redo (Ctrl Shift Z)", false, if c.undone.is_empty() { Some(p.line) } else { None }).clicked() || redo) && let Some(s) = c.undone.pop() { c.strokes.push(s) }
+            if (icon_btn_if(ui, mine.is_some(), i::ARROW_COUNTER_CLOCKWISE, 34.0, "Undo (Ctrl Z)").clicked() || undo) && !c.live && let Some(k) = mine { let s = c.strokes.remove(k); c.undone.push(s) }
+            if (icon_btn_if(ui, !c.undone.is_empty(), i::ARROW_CLOCKWISE, 34.0, "Redo (Ctrl Shift Z)").clicked() || redo) && let Some(s) = c.undone.pop() { c.strokes.push(s) }
             if icon_btn_ex(ui, i::TRASH, 34.0, "Clear everything", false, None).clicked() { c.strokes.clear(); c.undone.clear(); wipe = true }
         });
         if wipe { self.pass(crate::live::Passing::Wipe) }
@@ -610,8 +613,11 @@ impl App {
         let t = ui.input(|i| i.time);
         // Private calls can be a bar or take the page, so they have one more button.
         let private = matches!(v, View::Dm(_)) && !self.call.as_ref().is_some_and(|c| c.full);
-        let w = if private { 462.0_f32 } else { 420.0 }.min(area.width() - 12.0);
         let count = if private { 8.0 } else { 7.0 };
+        // Two of them come with an arrow, as long as there is room for it.
+        let plain = if private { 462.0_f32 } else { 420.0 };
+        let arrow = if area.width() - 12.0 >= plain + 2.0 * ARROW { ARROW } else { 0.0 };
+        let w = (plain + 2.0 * arrow).min(area.width() - 12.0);
         let first = self.bar_stream(v);
         let bar = Rect::from_center_size(area.center() - vec2(0.0, 4.0), vec2(w, 56.0));
         ui.painter().rect_filled(bar, 18.0, p.raised);
@@ -620,14 +626,10 @@ impl App {
         if area.width() > 640.0 { ui.painter().text(pos2(area.left() + 20.0, bar.center().y), Align2::LEFT_CENTER, format!("{}:{:02}", secs / 60, secs % 60), mono(13.0), p.sub); }
         let mut leave = false;
         at(ui, UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 7.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let gap = ((bar.width() - 20.0 - count * 42.0 - 56.0) / count).max(0.0);
+            let gap = ((bar.width() - 20.0 - count * 42.0 - 2.0 * arrow - 56.0) / count).max(0.0);
             ui.spacing_mut().item_spacing.x = gap;
-            let c = self.call.as_mut().unwrap();
-            let (mut mute, mut deafen, mut cam) = (false, false, false);
-            if icon_btn_ex(ui, if c.muted { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 42.0, if c.muted { "Unmute" } else { "Mute" }, false, Some(p.text)).clicked() { mute = true }
-            if icon_btn_ex(ui, if c.deaf { i::HEADPHONES_SLASH } else { i::HEADPHONES }, 42.0, if c.deaf { "Undeafen" } else { "Deafen" }, false, Some(p.text)).clicked() { deafen = true }
-            if mute { self.toggle_mute() }
-            if deafen { self.toggle_deaf() }
+            self.hush_buttons(ui, vec2(42.0 + arrow, 42.0), arrow, false);
+            let mut cam = false;
             let c = self.call.as_mut().unwrap();
             if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 42.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { cam = true }
             if cam { self.cam_button(ui.ctx()) }

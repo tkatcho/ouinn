@@ -113,15 +113,7 @@ impl App {
         if let Update::Found(n) = &s && !n.notes.trim().is_empty() { Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(12)).show(ui, |ui| { ui.set_width(ui.available_width()); ui.add(Label::new(t(n.notes.trim(), 14.0, W::R, p.sub)).wrap()) }); }
     }
 
-    /// Choose a picture for my profile. It is made anew at a small size on a thread of its own.
-    fn choose_face(&mut self, ctx: &Context) {
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let Some(f) = std::env::var_os("PORCHLIGHT_TEST_FACE").map(Into::into).or_else(|| rfd::FileDialog::new().set_title("Your picture").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()) else { return };
-            let _ = tx.send(crate::media::Back::MyFace(crate::media::make_face(&f)));
-            ctx.request_repaint();
-        });
-    }
+    /// A picture for my profile, made anew at a small size.
     pub fn my_face(&mut self, ctx: &Context, r: Result<(Vec<u8>, std::sync::Arc<crate::media::Pic>), String>) {
         let (raw, p) = match r { Ok(x) => x, Err(e) => return self.say(ctx, e) };
         let hash = match &self.live { Some(l) => match l.core.store.keep_file(&raw) { Ok(h) => h, Err(e) => return self.say(ctx, e) }, None => *blake3::hash(&raw).as_bytes() };
@@ -221,12 +213,7 @@ impl App {
             }
             3 => {
                 head(ui, "Voice and video", "");
-                // Look again every few seconds, so something just plugged in shows up.
-                let key = Id::unique("looked");
-                let now = ui.input(|i| i.time);
-                if ui.data(|d| d.get_temp::<f64>(key)).is_none_or(|t| now - t > 3.0) { self.audio.look(); ui.data_mut(|d| d.insert_temp(key, now)); }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                let (mics, outs) = self.audio.found();
+                let (mics, outs) = self.devices(ui);
                 let pick = |ui: &mut Ui, id: &str, list: &[String], cur: &mut String| {
                     let gone = !cur.is_empty() && !list.is_empty() && !list.contains(cur);
                     ComboBox::from_id_salt(id).width(250.0).truncate().selected_text(if cur.is_empty() { "System default".to_owned() } else if gone { format!("{cur} (unplugged)") } else { cur.clone() }).show_ui(ui, |ui| {
@@ -521,6 +508,6 @@ impl App {
                 });
             });
         });
-        if pick { let ctx = ui.ctx().clone(); self.choose_face(&ctx) }
+        if pick { let ctx = ui.ctx().clone(); self.choose_pic(&ctx, super::crop::For::Face) }
     }
 }
