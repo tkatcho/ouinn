@@ -108,7 +108,8 @@ mod tests {
     struct Line { addr: SocketAddr, wait: Arc<AtomicU64>, off: Arc<AtomicBool>, seen: Arc<AtomicU64> }
     fn line(to: SocketAddr, bits: f64, holds: f64, far: f64, loses: u32) -> Line {
         let (s, back) = (UdpSocket::bind("127.0.0.1:0").unwrap(), UdpSocket::bind("127.0.0.1:0").unwrap());
-        s.set_read_timeout(Some(Duration::from_micros(300))).unwrap();
+        // Windows rounds a short timeout for reading up to a long one, so nothing waits in there.
+        s.set_nonblocking(true).unwrap();
         back.set_nonblocking(true).unwrap();
         let l = Line { addr: s.local_addr().unwrap(), wait: Arc::default(), off: Arc::default(), seen: Arc::default() };
         let (wait, off, seen) = (l.wait.clone(), l.off.clone(), l.seen.clone());
@@ -117,8 +118,10 @@ mod tests {
             let mut q: VecDeque<(Instant, SocketAddr, Vec<u8>)> = VecDeque::new();
             let mut b = vec![0u8; 65536];
             while !off.load(Relaxed) {
-                while let Ok((k, _)) = back.recv_from(&mut b) { if let Some(f) = from { q.push_back((Instant::now() + Duration::from_secs_f64(far / 2.0), f, b[..k].to_vec())) } }
+                let mut idle = true;
+                while let Ok((k, _)) = back.recv_from(&mut b) { idle = false; if let Some(f) = from { q.push_back((Instant::now() + Duration::from_secs_f64(far / 2.0), f, b[..k].to_vec())) } }
                 if let Ok((k, who)) = s.recv_from(&mut b) {
+                    idle = false;
                     let now = Instant::now();
                     from = Some(who);
                     free = free.max(now);
@@ -129,6 +132,7 @@ mod tests {
                 wait.store((free.saturating_duration_since(now).as_secs_f64() * 1e6) as u64, Relaxed);
                 let mut k = 0;
                 while k < q.len() { if q[k].0 <= now { let x = q.remove(k).unwrap(); let _ = if x.1 == to { &back } else { &s }.send_to(&x.2, x.1); } else { k += 1 } }
+                if idle { std::thread::sleep(Duration::from_micros(300)) }
             }
         });
         l
