@@ -1,11 +1,12 @@
-# Makes a new version for the update button.
+# Makes a new version for the update button: the app for Windows and for Arch Linux, and a signed list of the files.
 # Raise `version` in Cargo.toml, commit, then: git tag v0.2.1 && git push origin v0.2.1
+# It needs the secret RELEASE_KEY. The README says what that is, under Updates.
 name: Release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   windows:
     runs-on: windows-latest
@@ -28,10 +29,66 @@ jobs:
         shell: bash
       - run: cargo test --release -p porchlight -p porchlight-core
       - run: cargo build --release --locked
-      - name: Put it on the releases page
+      - run: cp target/release/porchlight.exe porchlight-windows.exe
         shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: porchlight-windows.exe
+          if-no-files-found: error
+
+  arch:
+    strategy:
+      matrix:
+        include:
+          - { cpu: x86_64, runner: ubuntu-24.04 }
+          - { cpu: aarch64, runner: ubuntu-24.04-arm }
+    # Built on something older than Arch on purpose: a program runs with a newer glibc than its own, never with an older
+    # one, so this also starts on an Arch that has not been updated for a while. There is no official Arch image for ARM.
+    runs-on: ${{ matrix.runner }}
+    env:
+      FILE: porchlight-arch-${{ matrix.cpu }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sound, and NASM for faster video
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev nasm
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --release -p porchlight -p porchlight-core
+      - run: cargo build --release --locked
+      - run: cp target/release/porchlight "$FILE"
+      - name: It has to start on Arch
+        if: matrix.cpu == 'x86_64'
+        run: docker run --rm -v "$PWD/$FILE:/app:ro" archlinux:latest sh -c 'pacman -Syu --noconfirm alsa-lib >/dev/null && /app --quit'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.FILE }}
+          path: ${{ env.FILE }}
+          if-no-files-found: error
+
+  release:
+    needs: [windows, arch]
+    # The first Ubuntu whose OpenSSL knows ML-DSA.
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Sign the list of files
+        working-directory: files
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+        run: |
+          test -n "$RELEASE_KEY" || { echo "The secret RELEASE_KEY is missing"; exit 1; }
+          { echo "# Porchlight ${GITHUB_REF_NAME#v}"; sha256sum porchlight-*; } > SHA256SUMS
+          openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$RELEASE_KEY") -in SHA256SUMS -out SHA256SUMS.sig
+          # Apps only trust the key they were built with. Signed with another one, nobody could update.
+          openssl pkeyutl -verify -rawin -pubin -inkey ../assets/release-key.der -in SHA256SUMS -sigfile SHA256SUMS.sig
+          cat SHA256SUMS
+      - name: Put it on the releases page
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          cp target/release/porchlight.exe porchlight-windows.exe
-          gh release create "$GITHUB_REF_NAME" porchlight-windows.exe --title "Porchlight ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" files/* --title "Porchlight ${GITHUB_REF_NAME#v}" --generate-notes
