@@ -180,8 +180,7 @@ mod tests {
         for missing in [[LIST, SEAL], [FILE, SEAL], [FILE, LIST]] { assert!(read(&j("v9.0.0", good, &missing), "0.2.0").is_err()) }
     }
 
-    /// The workflow signs with OpenSSL and the app checks with something else, so they have to agree. The key's signature
-    /// of itself was made by OpenSSL.
+    /// The key comes with a signature of itself, so one that was swapped for something broken shows before a release.
     #[test]
     fn the_real_key_works() {
         let seal = include_bytes!("../assets/release-key.sig");

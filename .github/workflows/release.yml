@@ -1,54 +1,43 @@
-# Makes a new version for the update button: the app for Windows and for Arch Linux, and a signed list of the files.
-# release-please keeps a pull request open with the next version and what is new in it. Merging it makes the release.
-# It needs the secret RELEASE_KEY. The README says what that is, under Updates.
+# Every version of Porchlight comes from here: the app for Windows and for Arch Linux, and a signed list of the files.
+# To publish one, raise `version` in Cargo.toml on main. A version that is out already is left alone.
+# It needs the secret RELEASE_KEY. The README says what that is, under Updates. Without it everything is built and tested,
+# and nothing is published.
 name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+# Something newer on main takes the place of what is still being built.
+concurrency:
+  group: release
+  cancel-in-progress: true
 jobs:
-  # Its settings are in release-please-config.json. The type is "simple" and not "rust", because that one would give
-  # core/ the version of the app as well.
-  release-please:
-    # Forks that follow along don't make releases of their own.
-    if: ${{ !github.event.repository.fork }}
+  look:
     runs-on: ubuntu-latest
-    # Two at once could both try to make the same release.
-    concurrency: release-please
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
     outputs:
-      created: ${{ steps.release.outputs.release_created }}
-      id: ${{ steps.release.outputs.id }}
-      tag: ${{ steps.release.outputs.tag_name }}
-      version: ${{ steps.release.outputs.version }}
-      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.look.outputs.version }}
+      new: ${{ steps.look.outputs.new }}
     steps:
-      - id: release
-        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+      - uses: actions/checkout@v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then echo "$version is out already"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
 
-  # Everything from here on is in the same run, because a tag that a workflow makes doesn't start another one.
   windows:
-    needs: release-please
-    if: needs.release-please.outputs.created == 'true'
+    needs: look
+    if: needs.look.outputs.new == 'yes'
     runs-on: windows-latest
     env:
       # Everything Windows needs goes into the one file, so it starts on any computer.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release-please.outputs.sha }}
-      - name: The release and Cargo.toml must agree
-        shell: bash
-        env:
-          VERSION: ${{ needs.release-please.outputs.version }}
-        run: |
-          have=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          test "$have" = "$VERSION" || { echo "Cargo.toml says $have, the release says $VERSION"; exit 1; }
       - name: NASM, for faster video
         shell: bash
         run: |
@@ -67,8 +56,8 @@ jobs:
           if-no-files-found: error
 
   arch:
-    needs: release-please
-    if: needs.release-please.outputs.created == 'true'
+    needs: look
+    if: needs.look.outputs.new == 'yes'
     strategy:
       matrix:
         include:
@@ -81,8 +70,6 @@ jobs:
       FILE: porchlight-arch-${{ matrix.cpu }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release-please.outputs.sha }}
       - name: Sound, and NASM for faster video
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev nasm
       - run: rustup update stable --no-self-update && rustup default stable
@@ -99,39 +86,41 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [release-please, windows, arch]
-    # The first Ubuntu whose OpenSSL knows ML-DSA.
-    runs-on: ubuntu-26.04
+    needs: [look, windows, arch]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.look.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release-please.outputs.sha }}
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
+      - name: What signs
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          cargo build --release --locked --manifest-path tools/key/Cargo.toml
+          cp tools/key/target/release/release-key "$RUNNER_TEMP/release-key"
       - name: Sign the list of files
+        id: sign
         working-directory: files
         env:
           RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
-          VERSION: ${{ needs.release-please.outputs.version }}
         run: |
-          test -n "$RELEASE_KEY" || { echo "The secret RELEASE_KEY is missing"; exit 1; }
           { echo "# Porchlight $VERSION"; sha256sum porchlight-*; } > SHA256SUMS
-          openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$RELEASE_KEY") -in SHA256SUMS -out SHA256SUMS.sig
-          # Apps only trust the key they were built with. Signed with another one, nobody could update.
-          openssl pkeyutl -verify -rawin -pubin -inkey ../assets/release-key.der -in SHA256SUMS -sigfile SHA256SUMS.sig
           cat SHA256SUMS
+          if [ -z "$RELEASE_KEY" ]; then echo "::warning::Everything was built and tested, but the secret RELEASE_KEY is not set, so nothing is published."; exit 0; fi
+          "$RUNNER_TEMP/release-key" sign - SHA256SUMS
+          # Apps only trust the key they were built with. Signed with another one, nobody could update.
+          "$RUNNER_TEMP/release-key" check ../assets/release-key.der SHA256SUMS
+          echo "done=yes" >> "$GITHUB_OUTPUT"
       - name: Put it on the releases page
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-please.outputs.tag }}
-          VERSION: ${{ needs.release-please.outputs.version }}
-          ID: ${{ needs.release-please.outputs.id }}
+        if: steps.sign.outputs.done == 'yes'
         run: |
-          gh release upload "$TAG" files/* --clobber
-          # A draft until now, so no app has seen it half done. "legacy" makes the highest version the latest one, also
-          # when an older one that had failed is finished after it.
-          gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -f name="Porchlight $VERSION" -F draft=false -f make_latest=legacy
+          # A draft until everything is there, so no app sees it half done.
+          gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Porchlight $VERSION" --generate-notes
+          gh release upload "v$VERSION" files/* --clobber
+          gh release edit "v$VERSION" --target "$GITHUB_SHA" --draft=false --latest
