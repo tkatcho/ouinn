@@ -537,8 +537,8 @@ impl App {
             ui.add_space(8.0);
             if sizes { slider(ui, &mut c.thick, 1.5..=14.0, 92.0, "Line thickness").on_hover_text("Line thickness"); ui.add_space(4.0); }
             let mine = c.strokes.iter().rposition(|s| s.who == ME);
-            if (icon_btn_ex(ui, i::ARROW_COUNTER_CLOCKWISE, 34.0, "Undo (Ctrl Z)", false, if mine.is_none() { Some(p.line) } else { None }).clicked() || undo) && !c.live && let Some(k) = mine { let s = c.strokes.remove(k); c.undone.push(s) }
-            if (icon_btn_ex(ui, i::ARROW_CLOCKWISE, 34.0, "Redo (Ctrl Shift Z)", false, if c.undone.is_empty() { Some(p.line) } else { None }).clicked() || redo) && let Some(s) = c.undone.pop() { c.strokes.push(s) }
+            if (icon_btn_if(ui, mine.is_some(), i::ARROW_COUNTER_CLOCKWISE, 34.0, "Undo (Ctrl Z)").clicked() || undo) && !c.live && let Some(k) = mine { let s = c.strokes.remove(k); c.undone.push(s) }
+            if (icon_btn_if(ui, !c.undone.is_empty(), i::ARROW_CLOCKWISE, 34.0, "Redo (Ctrl Shift Z)").clicked() || redo) && let Some(s) = c.undone.pop() { c.strokes.push(s) }
             if icon_btn_ex(ui, i::TRASH, 34.0, "Clear everything", false, None).clicked() { c.strokes.clear(); c.undone.clear(); wipe = true }
         });
         if wipe { self.pass(crate::live::Passing::Wipe) }

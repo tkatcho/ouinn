@@ -28,8 +28,9 @@ pub fn text_l(p: &Painter, at: Pos2, s: &str, f: FontId, col: Color32, max_w: f3
     w
 }
 
-pub fn named(r: Response, role: Role, name: &str) -> Response {
-    r.widget_info(|| WidgetInfo::labeled(role, true, name));
+pub fn named(r: Response, role: Role, name: &str) -> Response { named_if(r, true, role, name) }
+fn named_if(r: Response, can: bool, role: Role, name: &str) -> Response {
+    r.widget_info(|| WidgetInfo::labeled(role, can, name));
     crate::shots::drawn(name, r.rect);
     r
 }
@@ -40,11 +41,17 @@ fn focus_ring(ui: &Ui, r: &Response, cr: impl Into<CornerRadius>) {
     }
 }
 
-pub fn icon_btn_ex(ui: &mut Ui, icon: &str, size: f32, tip: &str, on: bool, tint: Option<Color32>) -> Response {
+pub fn icon_btn_ex(ui: &mut Ui, icon: &str, size: f32, tip: &str, on: bool, tint: Option<Color32>) -> Response { icon_btn_any(ui, true, icon, size, tip, on, tint) }
+
+/// One that may have nothing to do right now. Then it is dim, does not light up under the pointer and takes no clicks.
+pub fn icon_btn_if(ui: &mut Ui, can: bool, icon: &str, size: f32, tip: &str) -> Response { icon_btn_any(ui, can, icon, size, tip, false, if can { None } else { Some(alpha(pal().sub, 0.4)) }) }
+
+fn icon_btn_any(ui: &mut Ui, can: bool, icon: &str, size: f32, tip: &str, on: bool, tint: Option<Color32>) -> Response {
     let p = pal();
-    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let r = named(r, Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
-    let h = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.10);
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), if can { Sense::click() } else { Sense::hover() });
+    let r = named_if(r, can, Role::Button, tip);
+    let r = if can { r.on_hover_cursor(CursorIcon::PointingHand) } else { r };
+    let h = ui.ctx().animate_bool_with_time(r.id, r.hovered() && can, 0.10);
     if h > 0.0 || on {
         ui.painter().rect_filled(rect, size * 0.28, if on { p.active } else { alpha(p.active, h) });
     }

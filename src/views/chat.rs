@@ -1118,7 +1118,7 @@ impl App {
                 }
                 if !tight {
                     if icon_btn_ex(ui, i::TEXT_T, 34.0, "Formatting", self.fmt_bar, None).clicked() { self.fmt_bar = !self.fmt_bar }
-                    if icon_btn_ex(ui, i::MICROPHONE, 34.0, if files { "Voice message" } else { "Your role can't send files or voice messages here" }, false, if files { None } else { Some(p.line) }).clicked() && files { self.rec = Some((key.clone(), self.salt)); self.rec_seen = true; self.audio.record() }
+                    if icon_btn_if(ui, files, i::MICROPHONE, 34.0, if files { "Voice message" } else { "Your role can't send files or voice messages here" }).clicked() { self.rec = Some((key.clone(), self.salt)); self.rec_seen = true; self.audio.record() }
                 }
                 let b = icon_btn_ex(ui, i::SMILEY, 34.0, "Emoji, GIFs and stickers", false, None);
                 let pid = Id::unique(("picker", key.clone(), self.salt));

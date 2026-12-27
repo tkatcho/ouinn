@@ -719,8 +719,8 @@ impl App {
             let full = ui.max_rect();
             at(ui, UiBuilder::new().max_rect(Rect::from_min_max(pos2(full.left() + 12.0, full.top()), pos2(full.left() + 80.0, full.bottom()))).layout(Layout::left_to_right(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_btn_ex(ui, i::ARROW_LEFT, 29.0, "Back", false, if self.back.is_empty() { Some(p.line) } else { None }).clicked() { self.nav(false) }
-                if icon_btn_ex(ui, i::ARROW_RIGHT, 29.0, "Forward", false, if self.fwd.is_empty() { Some(p.line) } else { None }).clicked() { self.nav(true) }
+                if icon_btn_if(ui, !self.back.is_empty(), i::ARROW_LEFT, 29.0, "Back").clicked() { self.nav(false) }
+                if icon_btn_if(ui, !self.fwd.is_empty(), i::ARROW_RIGHT, 29.0, "Forward").clicked() { self.nav(true) }
             });
             // right side
             let right_w = 346.0_f32.min(full.width() * 0.34);
