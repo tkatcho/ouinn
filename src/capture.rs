@@ -27,16 +27,32 @@ impl Quality {
 }
 
 #[derive(Default)]
-struct Inner { latest: Mutex<Option<Arc<ColorImage>>>, slot: Arc<crate::video::Slot>, stop: AtomicBool, over: AtomicBool, err: Mutex<Option<String>>, /// Pictures so far, and when each of the last few came.
-    ticks: Mutex<Vec<Instant>>, size: Mutex<[usize; 2]> }
+struct Inner { latest: Mutex<Option<Arc<ColorImage>>>, slot: Arc<crate::video::Slot>, stop: AtomicBool, over: AtomicBool, err: Mutex<Option<String>>, size: Mutex<[usize; 2]>, /// When my own window last showed it, how often it wants a new one, and when it last got one.
+    seen: Mutex<Option<(Instant, Duration)>>, shown: Mutex<Option<Instant>>, /// When a picture last went anywhere.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    gave: Mutex<Option<Instant>> }
 
 impl Inner {
     fn put(&self, ctx: &Context, img: ColorImage) {
-        *hold(&self.size) = img.resolution();
+        self.size(img.resolution());
         let img = Arc::new(img);
-        self.slot.put(&img);
+        self.slot.put(crate::video::Shot::Here(img.clone()));
+        if self.preview_due() { self.preview(ctx, img) }
+    }
+    fn size(&self, s: [usize; 2]) {
+        *hold(&self.size) = s;
+        let now = Instant::now();
+        *hold(&self.gave) = Some(now);
+    }
+    /// Whether my own window shows this at the moment.
+    fn looked(&self) -> bool { hold(&self.seen).is_some_and(|s| s.0.elapsed() < Duration::from_millis(1500)) }
+    /// My own window gets a few pictures a second at most. Each one makes it draw itself again, which costs a game more than
+    /// the stream does.
+    fn preview_due(&self) -> bool { self.looked() && hold(&self.shown).is_none_or(|t| t.elapsed() + Duration::from_millis(4) >= hold(&self.seen).map_or(Duration::ZERO, |s| s.1)) }
+    fn preview(&self, ctx: &Context, img: Arc<ColorImage>) {
+        *hold(&self.shown) = Some(Instant::now());
+        *hold(&self.gave) = Some(Instant::now());
         *hold(&self.latest) = Some(img);
-        { let now = Instant::now(); let mut t = hold(&self.ticks); t.push(now); t.retain(|x| now - *x < Duration::from_secs(1)) }
         ctx.request_repaint();
     }
     fn fail(&self, ctx: &Context, why: String) { *hold(&self.err) = Some(why); self.over.store(true, Relaxed); ctx.request_repaint() }
@@ -61,12 +77,12 @@ impl Feed {
     /// Where whoever sends the pictures finds them.
     pub fn slot(&self) -> Arc<crate::video::Slot> { self.me.slot.clone() }
     pub fn fresh(&self) -> Option<Arc<ColorImage>> { hold(&self.me.latest).take() }
+    /// It is on screen here, and a new picture is welcome this often.
+    pub fn looked(&self, every: Duration) { *hold(&self.me.seen) = Some((Instant::now(), every)) }
     pub fn error(&self) -> Option<String> { hold(&self.me.err).clone() }
     /// The window was closed, or the camera unplugged.
     pub fn over(&self) -> bool { self.me.over.load(Relaxed) }
     pub fn size(&self) -> [usize; 2] { *hold(&self.me.size) }
-    /// Pictures in the last second.
-    pub fn fps(&self) -> usize { let now = Instant::now(); hold(&self.me.ticks).iter().filter(|x| now - **x < Duration::from_secs(1)).count() }
 }
 
 /// Four bytes to a pixel, rows `pitch` bytes apart, made to fit into `room` without ever being stretched.
@@ -76,24 +92,24 @@ fn fit(src: &[u8], pitch: usize, w: usize, h: usize, blue_first: bool, room: [us
     let mut px = vec![Color32::BLACK; ow * oh];
     let (r, b) = if blue_first { (2, 0) } else { (0, 2) };
     if (ow, oh) == (w, h) {
-        px.par_chunks_mut(ow).enumerate().for_each(|(y, row)| {
+        crate::video::light(|| px.par_chunks_mut(ow).enumerate().for_each(|(y, row)| {
             let line = &src[y * pitch..][..w * 4];
             for (o, s) in row.iter_mut().zip(line.chunks_exact(4)) { *o = Color32::from_rgb(s[r], s[1], s[b]) }
-        });
+        }));
     } else {
         // Enough samples in each direction that thin lines and small text do not drop out.
         let n = by.ceil() as usize;
         let at = |k: usize, j: usize, len: usize| (((k as f32 + (j as f32 + 0.5) / n as f32) * by) as usize).min(len - 1);
         let xs: Vec<usize> = (0..ow).flat_map(|x| (0..n).map(move |j| at(x, j, w) * 4)).collect();
         let div = (n * n) as u32;
-        px.par_chunks_mut(ow).enumerate().for_each(|(y, row)| {
+        crate::video::light(|| px.par_chunks_mut(ow).enumerate().for_each(|(y, row)| {
             let mut sum = vec![[0u32; 3]; ow];
             for j in 0..n {
                 let line = &src[at(y, j, h) * pitch..][..w * 4];
                 for (s, xs) in sum.iter_mut().zip(xs.chunks_exact(n)) { for &x in xs { let q = &line[x..x + 4]; s[0] += q[r] as u32; s[1] += q[1] as u32; s[2] += q[b] as u32 } }
             }
             for (o, s) in row.iter_mut().zip(&sum) { *o = Color32::from_rgb((s[0] / div) as u8, (s[1] / div) as u8, (s[2] / div) as u8) }
-        });
+        }));
     }
     ColorImage::new([ow, oh], px)
 }
@@ -195,17 +211,22 @@ mod sys {
     use windows_capture::settings::*;
     use windows_capture::window::Window;
 
-    struct Grab { me: Arc<Inner>, ctx: Context, quality: Quality, due: Option<Instant> }
+    struct Grab { me: Arc<Inner>, ctx: Context, quality: Quality, due: Option<Instant>, card: Option<crate::gpu::Card> }
     impl GraphicsCaptureApiHandler for Grab {
         type Flags = (Arc<Inner>, Context, Quality);
         type Error = String;
-        fn new(b: Begin<Self::Flags>) -> Result<Self, String> { let (me, ctx, quality) = b.flags; Ok(Self { me, ctx, quality, due: None }) }
+        fn new(b: Begin<Self::Flags>) -> Result<Self, String> { let (me, ctx, quality) = b.flags; Ok(Self { me, ctx, quality, due: None, card: None }) }
         fn on_frame_arrived(&mut self, f: &mut Frame, ctl: InternalCaptureControl) -> Result<(), String> {
             if self.me.stopped() { ctl.stop(); return Ok(()) }
+            let (want, peek) = (self.me.slot.wanted(), self.me.preview_due());
+            if !want && !peek { return Ok(()) }
             // Screens change more often than was asked for. Being a little early is fine, or 60 would turn into 30.
             let (now, gap) = (Instant::now(), Duration::from_secs(1) / self.quality.fps);
             if self.due.is_some_and(|d| now + gap / 4 < d) { return Ok(()) }
             self.due = Some(self.due.map_or(now, |d| (d + gap).max(now)));
+            if hold(&self.me.slot.no_card).is_none() || self.card.is_some() {
+                match self.with_card(f, want, peek) { Ok(()) => return Ok(()), Err(e) => { self.card = None; self.me.slot.card_failed(e) } }
+            }
             let mut b = f.buffer().map_err(|e| e.to_string())?;
             let (w, h, pitch) = (b.width() as usize, b.height() as usize, b.row_pitch() as usize);
             let raw = b.as_raw_buffer();
@@ -213,10 +234,32 @@ mod sys {
             self.me.put(&self.ctx, fit(raw, pitch, w, h, true, self.quality.room()));
             Ok(())
         }
-        fn on_closed(&mut self) -> Result<(), String> { self.me.over.store(true, Relaxed); self.ctx.request_repaint(); Ok(()) }
+        fn on_closed(&mut self) -> Result<(), String> {  self.me.over.store(true, Relaxed); self.ctx.request_repaint(); Ok(()) }
     }
 
+    impl Grab {
+        /// The picture never leaves the graphics card, except for the small one that my own window shows.
+        fn with_card(&mut self, f: &Frame, want: bool, peek: bool) -> Result<(), String> {
+            if self.card.is_none() { self.card = Some(crate::gpu::Card::new(f.device(), f.device_context())?) }
+            let c = self.card.as_mut().unwrap();
+            let less = self.me.slot.less.load(Relaxed).max(1);
+            let mut room = self.quality.room();
+            // The most that cards pack is 4096 across.
+            room = [room[0].min(3840), room[1].min(2160)];
+            let full = crate::gpu::fitting([f.width() as usize, f.height() as usize], room);
+            if want && let Some(p) = c.take(f.as_raw_texture(), [full[0] / less, full[1] / less])? { self.me.size([p.w, p.h]); self.me.slot.put(crate::video::Shot::Card(p)) }
+            if peek { if !want { *hold(&self.me.size) = full } let i = c.preview(f.as_raw_texture(), [1280, 720])?; self.me.preview(&self.ctx, Arc::new(i)) }
+            Ok(())
+        }
+    }
+
+    /// Keeps going until it is stopped. A still screen says nothing, so someone who starts looking would see nothing: then
+    /// it is begun again, because the first thing that brings is a picture.
     fn begin<T: TryInto<GraphicsCaptureItemType> + Clone + Send + 'static>(item: T, ctx: &Context, q: Quality, cursor: bool, me: &Arc<Inner>) -> Result<(), String> {
+        while !me.stopped() && !me.over.load(Relaxed) { once(item.clone(), ctx, q, cursor, me)? }
+        Ok(())
+    }
+    fn once<T: TryInto<GraphicsCaptureItemType> + Clone + Send + 'static>(item: T, ctx: &Context, q: Quality, cursor: bool, me: &Arc<Inner>) -> Result<(), String> {
         let mut why = String::new();
         // Older versions of Windows cannot leave out the yellow frame, or hide the pointer. Ask for less each time.
         for go in 0..3 {
@@ -226,7 +269,15 @@ mod sys {
             match Grab::start_free_threaded(s) {
                 Ok(c) => {
                     // A still window sends no pictures, so stopping cannot wait for one.
-                    while !me.stopped() && !me.over.load(Relaxed) && !c.is_finished() { std::thread::sleep(Duration::from_millis(40)) }
+                    let now = || (me.slot.wanted(), me.looked());
+                    let (mut had, mut rose) = (now(), None::<Instant>);
+                    while !me.stopped() && !me.over.load(Relaxed) && !c.is_finished() {
+                        std::thread::sleep(Duration::from_millis(40));
+                        let is = now();
+                        if is.0 && !had.0 || is.1 && !had.1 { rose = Some(Instant::now()) }
+                        if let Some(r) = rose && r.elapsed() > Duration::from_millis(150) { if (is.0 || is.1) && hold(&me.gave).is_none_or(|g| g < r) { break } rose = None }
+                        had = is;
+                    }
                     return c.stop().map_err(|e| format!("The picture stopped: {e}"));
                 }
                 Err(e) => why = e.to_string(),

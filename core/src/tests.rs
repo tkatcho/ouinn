@@ -211,9 +211,17 @@ fn pictures_arrive_in_order_and_say_when_they_were_seen() {
     b.c().line(&[ka]);
     let s = a.c().show(show::SCREEN);
     assert!(s.wants_key());
+    // Being in the call is not enough. Nothing leaves, neither pictures nor their sound, until someone opens it.
+    s.push(true, vec![1; 20_000]);
+    for _ in 0..5 { a.c().voices().play(&vec![0.2; voice::FRAME * 2]) }
+    assert!(s.lookers() == 0 && rx.recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(!b.c().voices().hear_shares(&mut [0.0; voice::FRAME * 2]));
+    b.c().watching([ka].into());
+    a.c().viewers([kb].into());
+    assert_eq!(s.lookers(), 1);
     for k in 0..50u32 { s.push(k == 0, vec![k as u8; 20_000]); std::thread::sleep(Duration::from_millis(5)); }
     let got: Vec<_> = (0..50).map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
-    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), (1..=50).collect::<Vec<_>>());
+    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), (2..=51).collect::<Vec<_>>());
     assert!(got[0].1 && got[0].2 && got[1..].iter().all(|g| !g.1 && !g.2 && g.3 == 20_000));
     std::thread::sleep(Duration::from_millis(300));
     assert!(s.behind() > Duration::from_millis(250), "eleven were never seen");
@@ -285,6 +293,8 @@ fn a_server_of_three_where_two_are_strangers() {
     let (tx, rx) = std::sync::mpsc::channel();
     for (x, n) in [(&b, 1), (&c, 2)] { let (tx, eyes) = (tx.clone(), x.c().eyes()); x.c().on_pictures(move |who, p| { let _ = tx.send((n, who)); eyes.seen(&who, p.kind, p.n) }); x.c().line(&[ka]); }
     a.c().line(&[kb, kc]);
+    a.c().viewers([kb, kc].into());
+    for x in [&b, &c] { x.c().watching([ka].into()) }
     let s = a.c().show(show::SCREEN);
     for _ in 0..40 { let k = s.wants_key(); s.push(k, vec![1; 3000]); std::thread::sleep(Duration::from_millis(20)); }
     std::thread::sleep(Duration::from_millis(300));

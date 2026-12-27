@@ -34,6 +34,7 @@ const TOUR: &[(&str, Setup)] = &[
     ("rail_wide", |a, _| { a.modal = Modal_::None; a.rail_w = 220.0; a.float.open = true }),
     ("float_chat", |a, _| a.float.dm = Some(1)),
     ("float_bubble", |a, _| a.float.bubble = true),
+    ("shareevent", |a, _| { a.float.open = false; a.modal = Modal_::ShareEvent(1) }),
     ("newevent", |a, _| { a.float.open = false; a.modal = Modal_::NewEvent }),
     ("profile", |a, c| { a.modal = Modal_::None; let v = a.tabs[0]; a.go(v); let porch = a.d.comms[0].groups[0].chans[1].id; a.go(View::Chan(0, porch)); a.side = Side::Members; a.show_profile(c, 5, pos2(420.0, 200.0)) }),
     ("watch", |a, _| { a.profile = None; a.go(View::Mod(0)) }),

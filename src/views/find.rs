@@ -38,7 +38,7 @@ impl Ask {
 fn brings(m: &Said) -> String {
     let mut s: String = m.parts.iter().map(|p| match p {
         Part::File { name, kind, .. } => format!("{name} {} ", match kind { FileKind::Picture => "picture", FileKind::Video => "video", FileKind::Voice(..) => "voice message", FileKind::File => "file" }),
-        Part::Loop(_) => "gif ".into(), Part::Sticker(k) => format!("{} sticker ", art::STICKERS[*k as usize % art::STICKERS.len()].0),
+        Part::Loop(_) => "gif ".into(), Part::Event { .. } => "event ".into(), Part::Sticker(k) => format!("{} sticker ", art::STICKERS[*k as usize % art::STICKERS.len()].0),
     }).collect();
     if let Some(p) = &m.poll { s += &format!("{} {} poll ", p.q, p.opts.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(" ")) }
     if m.text.contains("http://") || m.text.contains("https://") { s += "link " }
@@ -51,7 +51,7 @@ fn carries(m: &Msg) -> String {
     m.att.iter().map(|a| match a {
         Att::Image(_, n) => format!("{n} picture "), Att::Photo(x) => format!("{} picture ", x.name), Att::Clip(f) => format!("{} video ", f.name), Att::File(f) => format!("{} file ", f.name),
         Att::Link(a, b, c, _) => format!("{a} {b} {c} link "), Att::Video(..) => "video ".into(), Att::Voice(_) => "voice message ".into(), Att::Loop(_) => "gif ".into(), Att::Sticker(k) => format!("{} sticker ", art::STICKERS[*k].0),
-        Att::Poll(q) => format!("{} {} poll ", q.q, q.opts.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(" ")), Att::Event(_) => "event ".into(), Att::Invite(_) => "invite ".into(),
+        Att::Poll(q) => format!("{} {} poll ", q.q, q.opts.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(" ")), Att::Event(_) => "event ".into(), Att::Plan(p) => format!("{} event ", p.ev.as_ref().map_or("", |e| &e.title)), Att::Invite(_) => "invite ".into(),
     }).collect::<String>().to_lowercase()
 }
 

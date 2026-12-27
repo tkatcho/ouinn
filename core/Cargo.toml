@@ -19,3 +19,8 @@ unsafe-libopus = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+noq = { version = "1.7", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }

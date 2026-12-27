@@ -6,8 +6,10 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Whose releases to look at.
-pub const REPO: &str = "tkatcho/kestrel";
+/// Whose releases to look at, by the number GitHub gives a project. Its name can change, this cannot, and nobody else can
+/// take it over by picking an old name.
+const PROJECT: u64 = 1507981071;
+const OWNER: &str = "tkatcho";
 const FILE: &str = "porchlight-windows.exe";
 
 #[derive(Clone, PartialEq, Debug)]
@@ -32,6 +34,8 @@ impl Update {
 fn numbers(v: &str) -> Option<[u32; 3]> { let mut p = v.trim().trim_start_matches('v').split('.').map(|x| x.parse().ok()); let r = [p.next()??, p.next()??, p.next()??]; p.next().is_none().then_some(r) }
 pub fn newer(a: &str, b: &str) -> bool { matches!((numbers(a), numbers(b)), (Some(a), Some(b)) if a > b) }
 
+/// Whether a download is on one of our own release pages, whatever the project is called at the moment.
+fn ours(url: &str) -> bool { url.strip_prefix(&format!("https://github.com/{OWNER}/")).and_then(|r| r.split_once('/')).is_some_and(|(name, r)| !name.is_empty() && r.starts_with("releases/download/") && !url.contains("..")) }
 fn read(raw: &[u8], have: &str) -> Result<Option<New>, String> {
     let v: serde_json::Value = serde_json::from_slice(raw).map_err(|_| "GitHub sent something odd. Try again later")?;
     let version = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_owned();
@@ -40,7 +44,7 @@ fn read(raw: &[u8], have: &str) -> Result<Option<New>, String> {
     let url = a["browser_download_url"].as_str().unwrap_or("").to_owned();
     let sum = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_lowercase();
     // Only from our own page, and only with a checksum to hold it against.
-    if !url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) || sum.len() != 64 { return Err("The new version can't be checked, so it won't be installed".into()) }
+    if !ours(&url) || sum.len() != 64 { return Err("The new version can't be checked, so it won't be installed".into()) }
     Ok(Some(New { version, notes: v["body"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() || *c == '\n').take(1500).collect(), url, size: a["size"].as_u64().unwrap_or(0).min(400 << 20), sum }))
 }
 
@@ -86,7 +90,7 @@ impl App {
         self.update = Update::Looking;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = match crate::juke::fetch(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 1 << 20) { Ok(b) => read(&b, VERSION), Err(e) if e == "status 404" => Err("No versions have been published yet".into()), Err(_) => Err("Couldn't reach GitHub. Check your connection and try again".into()) };
+            let r = match crate::juke::fetch(&format!("https://api.github.com/repositories/{PROJECT}/releases/latest"), 1 << 20) { Ok(b) => read(&b, VERSION), Err(e) if e == "status 404" => Err("No versions have been published yet".into()), Err(_) => Err("Couldn't reach GitHub. Check your connection and try again".into()) };
             let _ = tx.send(Back::Update(Heard::Looked(r)));
             ctx.request_repaint();
         });
@@ -118,7 +122,7 @@ mod tests {
     fn only_newer_ones_from_the_right_place() {
         assert!(newer("0.10.0", "0.9.9") && newer("v1.0.0", "0.9.9") && !newer("0.2.0", "0.2.0") && !newer("junk", "0.1.0") && !newer("0.3", "0.2.0"));
         let j = |tag: &str, url: &str, sum: &str| format!(r#"{{"tag_name":"{tag}","body":"Things","assets":[{{"name":"{FILE}","size":5,"digest":"{sum}","browser_download_url":"{url}"}}]}}"#);
-        let (good, sum) = (format!("https://github.com/{REPO}/releases/download/v9.0.0/{FILE}"), format!("sha256:{}", "a".repeat(64)));
+        let (good, sum) = (format!("https://github.com/{OWNER}/ouinn/releases/download/v9.0.0/{FILE}"), format!("sha256:{}", "a".repeat(64)));
         assert_eq!(read(j("v9.0.0", &good, &sum).as_bytes(), "0.2.0").unwrap().unwrap().version, "9.0.0");
         assert_eq!(read(j("v0.1.0", &good, &sum).as_bytes(), "0.2.0").unwrap(), None);
         assert!(read(j("v9.0.0", "https://evil.example/x.exe", &sum).as_bytes(), "0.2.0").is_err());

@@ -11,7 +11,7 @@ use eframe::egui::layers::ShapeIdx;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Event, *};
 
-enum Do { Reply(usize), Edit(usize, String), Delete(usize), Pin(usize), React(usize, &'static str), Thread(usize), Profile(usize, Pos2), Vote(usize, usize), Media(Att0), Copy(String), Save(FileRef), SavePic(Med), CopyPic(Med), Play(FileRef), Zap(usize), Quote(usize, usize, String), Jump(usize), Chan(String), Invite(usize), Fetch(FileRef, usize), Hold([u8; 32], bool), Drop([u8; 32]), Folder(std::path::PathBuf), /// An attachment came into view that is not open yet.
+enum Do { Reply(usize), Edit(usize, String), Delete(usize), Pin(usize), React(usize, &'static str), Thread(usize), Profile(usize, Pos2), Vote(usize, usize), Sign(usize, usize, bool), Plan([u8; 32], usize), Media(Att0), Copy(String), Save(FileRef), SavePic(Med), CopyPic(Med), Play(FileRef), Zap(usize), Quote(usize, usize, String), Jump(usize), Chan(String), Invite(usize), Fetch(FileRef, usize), Hold([u8; 32], bool), Drop([u8; 32]), Folder(std::path::PathBuf), /// An attachment came into view that is not open yet.
     Look(FileRef), /// Play a voice message once it is here, from this second on.
     Hear(FileRef, usize, f32) }
 
@@ -31,6 +31,9 @@ fn shape_of(m: &Msg, grouped: bool) -> u64 {
     for a in &m.att { (std::mem::discriminant(a), matches!(a, Att::Poll(q) if q.mine.is_some())).hash(&mut h) }
     h.finish()
 }
+
+/// What the height of an event depends on.
+fn tall_as(e: Option<&crate::data::Event>) -> u64 { e.map_or(1, |e| 2 + e.slots.len() as u64 * 8 + (e.note.trim().is_empty() as u64) * 2 + ((e.note.len() as u64) << 20) + (e.signed.is_empty() && e.more.iter().all(|m| *m == 0)) as u64) }
 
 /// Sounds from here up belong to clips, which stop when they are out of sight.
 pub const CLIP: usize = 1 << 40;
@@ -53,7 +56,7 @@ impl App {
         while let Some(at) = text.find(LINK) {
             let n: String = text[at + LINK.len()..].chars().take_while(|c| c.is_ascii_digit()).collect();
             text.replace_range(at..at + LINK.len() + n.len(), "");
-            if let Ok(id) = n.parse() && self.d.events.iter().any(|e| e.id == id) { att.push(Att::Event(id)) }
+            if let Ok(id) = n.parse() && self.find_event(id).is_some() { att.push(Att::Event(id)) }
         }
         let text = text.trim().to_owned();
         let mut quotes = self.quoted.remove(&format!("{v:?}")).unwrap_or_default();
@@ -223,7 +226,7 @@ impl App {
                 let grouped = prev.is_some_and(|q| q.by == m.by && q.kind == m.kind && m.reply.is_none() && q.day == m.day && m.kind == MsgKind::Normal && mins(&m.at) - mins(&q.at) < 7);
                 prev = Some(m);
                 let top = ui.cursor().top();
-                let mark = shape_of(m, grouped);
+                let mark = shape_of(m, grouped) ^ m.att.iter().map(|a| if let Att::Plan(x) = a { tall_as(self.event_in(&x.from, x.id).or(x.ev.as_ref())) } else { 0 }).sum::<u64>();
                 let known = rows.tall.get(&m.id).filter(|r| r.1 == mark).map(|r| r.0);
                 let busy = self.editing.as_ref().is_some_and(|e| e.0 == m.id);
                 let r = match known {
@@ -326,6 +329,8 @@ impl App {
                     if q.until == "closed" { return self.say(ctx, "This poll is closed") }
                     return self.vote_live(ctx, k, *id, (q.mine != Some(*o)).then_some(*o));
                 }
+                Do::Sign(id, k, on) => return self.plan_sign(ctx, v, *id, *k, *on),
+                Do::Plan(s, id) => return self.plan_open(s, *id),
                 Do::Fetch(f, by) => { if let Some(k) = self.key_of(*by) { self.fetch_big(ctx, k, f) } return }
                 _ => {}
             }
@@ -341,6 +346,7 @@ impl App {
             Do::Thread(id) => self.side = Side::Thread(id),
             Do::Profile(u, at) => self.show_profile(ctx, u, at),
             Do::Vote(id, o) => if let Some(m) = self.msgs_mut(v).iter_mut().find(|m| m.id == id) { for a in &mut m.att { if let Att::Poll(q) = a { if let Some(b) = q.mine { q.opts[b].1 -= 1 } if q.mine == Some(o) { q.mine = None } else { q.opts[o].1 += 1; q.mine = Some(o) } } } },
+            Do::Sign(..) | Do::Plan(..) => {}
             Do::Media(m) => self.modal = Modal_::Media(m),
             Do::Copy(s) => { ctx.copy_text(s); self.say(ctx, "Copied") }
             Do::Save(f) => self.with_file(ctx, &f.clone(), Then::Save(f)),
@@ -773,6 +779,11 @@ impl App {
                     named(resp, Role::Image, art::STICKERS[*k].0).on_hover_text(art::STICKERS[*k].0);
                 }
                 Att::Event(id) => self.event_card(ui, *id, full),
+                Att::Plan(x) => {
+                    let inside = self.comm_by(&x.from).is_some();
+                    let e = if inside { self.event_in(&x.from, x.id) } else { x.ev.as_ref() }.cloned();
+                    match self.event_face(ui, e.as_ref(), full, inside, true) { Some(Ok((k, on))) => acts.push(Do::Sign(m.id, k, on)), Some(Err(())) => acts.push(Do::Plan(x.from, x.id)), None => {} }
+                }
                 Att::Voice(vo) => {
                     let gain = self.media_gain();
                     let (on, at_s) = self.audio.state(m.id).unwrap_or((false, 0.0));

@@ -88,7 +88,7 @@ impl App {
     fn shape(&mut self, to: &To, said: Vec<Said>) -> Vec<Msg> {
         let l = self.live.as_mut().unwrap();
         for m in &said { for r in std::iter::once(m.id).chain(m.reply).chain(m.thread.iter().map(|t| t.id)).chain(m.quotes.iter().map(|q| q.1)) { l.number(to, r, &mut self.d.next); } }
-        let writers: HashSet<Key> = said.iter().flat_map(|m| std::iter::once(m.id.by).chain(m.thread.iter().map(|t| t.id.by))).collect();
+        let writers: HashSet<Key> = said.iter().flat_map(|m| std::iter::once(m.id.by).chain(m.thread.iter().map(|t| t.id.by)).chain(m.signs.iter().map(|s| s.0))).collect();
         let me = l.core.me();
         let by: HashMap<Key, usize> = writers.into_iter().map(|k| (k, if k == me { ME } else { self.user_for(&k) })).collect();
         let now = core::now();
@@ -98,7 +98,7 @@ impl App {
             let (at, day) = crate::live::stamp(m.at);
             let who = by[&m.id.by];
             Msg { id: id(&m.id).unwrap_or(0), by: who, text: m.text, at, day, reply: m.reply.as_ref().and_then(id), react: m.react.iter().filter_map(|(n, who)| Some(Reaction { name: crate::live::emoji(n)?, n: who.len() as u32, mine: who.contains(me) })).collect(),
-                att: m.parts.iter().map(|p| a.att_of(to, who, p)).chain(m.poll.map(|p| Att::Poll(Poll { q: p.q, mine: p.opts.iter().position(|o| o.1.contains(me)), opts: p.opts.into_iter().map(|(o, w)| (o, w.len() as u32)).collect(), until: crate::live::closes(p.until, now) }))).collect(),
+                att: m.parts.iter().map(|p| if let Part::Event { from, id, body } = p { App::plan_of(from, *id, body, &m.signs, by) } else { a.att_of(to, who, p) }).chain(m.poll.map(|p| Att::Poll(Poll { q: p.q, mine: p.opts.iter().position(|o| o.1.contains(me)), opts: p.opts.into_iter().map(|(o, w)| (o, w.len() as u32)).collect(), until: crate::live::closes(p.until, now) }))).collect(),
                 edited: m.edited, pinned: m.pinned, kind: MsgKind::Normal, thread: m.thread.into_iter().map(|t| one(a, to, me, by, now, t)).collect(), quotes: m.quotes.into_iter().filter_map(|(s, r)| Some((s, id(&r)?))).collect() }
         }
         said.into_iter().map(|m| one(self, to, &me, &by, now, m)).collect()
@@ -107,6 +107,7 @@ impl App {
         let l = self.live.as_ref().unwrap();
         match p {
             Part::Loop(k) => Att::Loop(*k as usize % crate::art::LOOPS.len()),
+            Part::Event { .. } => Att::Sticker(0),
             Part::Sticker(k) => Att::Sticker(*k as usize % crate::art::STICKERS.len()),
             Part::File { name, len, hash, kind } => l.shelf.open.get(hash).cloned().unwrap_or_else(|| {
                 let big = *len > SMALL;

@@ -14,13 +14,22 @@ type Flat = BTreeMap<String, Vec<u8>>;
 
 #[derive(Default)]
 pub struct World { /// Each server as it was when both sides last agreed, by its number.
-    base: HashMap<Conv, Flat>, last: HashMap<Conv, (Flat, f64)>, next: f64, /// Pictures of servers, once they are kept as files.
+    base: HashMap<Conv, Flat>, last: HashMap<Conv, (Flat, f64)>, next: f64, plans: f64, /// What I last said about events in other places.
+    pub told: HashMap<(To, porchlight_core::Ref), Vec<u8>>, /// Pictures of servers, once they are kept as files.
     pics: HashMap<u64, Part>, near: std::collections::HashSet<Key>, pub asked: Vec<Conv> }
 
 #[derive(Serialize, Deserialize)]
 struct Card { title: String, tag: u8, who: Vec<Key>, due: String, done: (u32, u32), col: u8, pos: u32 }
 #[derive(Serialize, Deserialize)]
-struct Ev { title: String, day: u8, time: String, slots: Vec<(String, String, u32)>, note: String, banner: u8, reserve: bool, multi: bool, pos: u32 }
+pub struct Ev { title: String, day: u8, time: String, slots: Vec<(String, String, u32)>, note: String, banner: u8, reserve: bool, multi: bool, pos: u32 }
+impl Ev {
+    pub fn of(e: &Event, pos: u32) -> Self { Self { title: e.title.clone(), day: e.day as u8, time: e.time.clone(), slots: e.slots.iter().map(|s| (s.name.clone(), s.icon.to_owned(), s.max)).collect(), note: e.note.clone(), banner: e.banner, reserve: e.reserve, multi: e.multi, pos } }
+    /// It comes from someone else, so everything in it is kept within bounds.
+    pub fn event(self, id: usize) -> Option<Event> {
+        if self.slots.is_empty() || self.slots.len() > 30 { return None }
+        Some(Event { id, title: short(&self.title, 100), day: self.day as usize % 7, time: short(&self.time, 20), slots: self.slots.iter().map(|s| Slot { name: short(&s.0, 30), icon: mark(&s.1, i::USER), max: s.2.min(500) }).collect(), signed: vec![], note: short(&self.note, 1000), banner: self.banner % 10, reserve: self.reserve, multi: self.multi, guests: vec![], more: vec![] })
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct Leaf { title: String, icon: String, body: String, by: Key, checks: Vec<(String, bool)>, pos: u32 }
 #[derive(Serialize, Deserialize)]
@@ -29,8 +38,8 @@ struct Song { title: String, by: String, vid: String, len: u32, art: u8, from: K
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub struct Now { pub song: u64, pub since: i64, pub held: Option<i64> }
 
-fn b<T: Serialize>(t: &T) -> Vec<u8> { postcard::to_stdvec(t).unwrap_or_default() }
-fn un<T: DeserializeOwned>(v: &[u8]) -> Option<T> { postcard::from_bytes(v).ok() }
+pub fn b<T: Serialize>(t: &T) -> Vec<u8> { postcard::to_stdvec(t).unwrap_or_default() }
+pub fn un<T: DeserializeOwned>(v: &[u8]) -> Option<T> { postcard::from_bytes(v).ok() }
 fn short(s: &str, n: usize) -> String { s.chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect() }
 /// Only marks from the icon font. Anything else would stay in memory for good, and there could be no end to it.
 fn mark(s: &str, or: &'static str) -> &'static str { let mut c = s.chars(); match (c.next(), c.next()) { (Some(x), None) if ('\u{e000}'..='\u{f8ff}').contains(&x) => fixed(s), _ => or } }
@@ -54,6 +63,7 @@ impl App {
     fn flat(&mut self, c: usize) -> Flat {
         let pics = [self.d.comms[c].banner_pic.clone(), self.d.comms[c].icon_pic.clone()].map(|p| p.and_then(|p| self.keep_pic(&p)));
         let me = self.live.as_ref().unwrap().core.me();
+        let inside: Option<std::collections::HashSet<Key>> = self.d.comms[c].space.and_then(|s| self.live.as_ref().unwrap().core.space(&s, |s| s.members.keys().copied().collect()));
         let next = &mut self.d.next;
         let cm = &mut self.d.comms[c];
         let mut fix = |id: &mut usize| if *id == 0 { *next += 1; *id = *next };
@@ -83,8 +93,9 @@ impl App {
         let s = &cm.stuff;
         for (k, x) in s.cards.iter().enumerate() { f.insert(format!("card/{}", x.id), b(&Card { title: x.title.clone(), tag: x.tag as u8, who: x.who.iter().filter_map(|u| key(*u)).collect(), due: x.due.clone(), done: x.done, col: x.col as u8, pos: k as u32 })); }
         for (k, e) in s.events.iter().enumerate() {
-            f.insert(format!("event/{}", e.id), b(&Ev { title: e.title.clone(), day: e.day as u8, time: e.time.clone(), slots: e.slots.iter().map(|s| (s.name.clone(), s.icon.to_owned(), s.max)).collect(), note: e.note.clone(), banner: e.banner, reserve: e.reserve, multi: e.multi, pos: k as u32 }));
-            for u in e.signed.iter().map(|x| x.0).collect::<std::collections::HashSet<_>>() { if let Some(k) = key(u) { f.insert(format!("sign/{}/{}", e.id, hex(&k)), b(&e.signed.iter().filter(|x| x.0 == u).map(|x| x.1 as u8).collect::<Vec<_>>())); } }
+            f.insert(format!("event/{}", e.id), b(&Ev::of(e, k as u32)));
+            for g in &e.guests { f.insert(format!("guest/{}/{}", e.id, hex(&g.key)), b(&(&g.name, &g.picks, g.at))); }
+            for u in e.signed.iter().map(|x| x.0).collect::<std::collections::HashSet<_>>() { if let Some(k) = key(u).filter(|k| inside.as_ref().is_none_or(|i| i.contains(k)) || !e.guests.iter().any(|g| g.key == *k)) { f.insert(format!("sign/{}/{}", e.id, hex(&k)), b(&e.signed.iter().filter(|x| x.0 == u).map(|x| x.1 as u8).collect::<Vec<_>>())); } }
         }
         for (k, d) in s.docs.iter().enumerate() { f.insert(format!("doc/{}", d.id), b(&Leaf { title: d.title.clone(), icon: d.icon.into(), body: d.body.clone(), by: key(d.by).unwrap_or(me), checks: d.checks.clone(), pos: k as u32 })); }
         for t in &s.tracks {
@@ -145,9 +156,21 @@ impl App {
 
         let mut cards: Vec<(u32, BoardCard)> = under("card/").filter_map(|(k, v)| { let x = un::<Card>(v)?; Some((x.pos, BoardCard { id: id(k)?, title: short(&x.title, 300), tag: x.tag as usize % TAGS.len(), who: x.who.iter().filter_map(|k| people.get(k).copied()).collect(), due: short(&x.due, 40), done: x.done, col: x.col as usize % BOARD_COLS.len() })) }).collect();
         cards.sort_by_key(|x| (x.0, x.1.id));
-        let mut events: Vec<(u32, Event)> = under("event/").filter_map(|(k, v)| { let x = un::<Ev>(v)?; if x.slots.is_empty() || x.slots.len() > 30 { return None } Some((x.pos, Event { id: id(k)?, title: short(&x.title, 100), day: x.day as usize % 7, time: short(&x.time, 20), slots: x.slots.iter().map(|s| Slot { name: short(&s.0, 30), icon: mark(&s.1, i::USER), max: s.2.min(500) }).collect(), signed: vec![], note: short(&x.note, 1000), banner: x.banner % 10, reserve: x.reserve, multi: x.multi })) }).collect();
+        let mut events: Vec<(u32, Event)> = under("event/").filter_map(|(k, v)| { let x = un::<Ev>(v)?; Some((x.pos, x.event(id(k)?)?)) }).collect();
         events.sort_by_key(|x| (x.0, x.1.id));
         for (k, v) in under("sign/") { if let (Some(e), Some(w), Some(l)) = (id(k), last(k), un::<Vec<u8>>(v)) && let Some(e) = events.iter_mut().find(|x| x.1.id == e) && let Some(u) = people.get(&w) { for s in l { if (s as usize) < e.1.slots.len() { e.1.signed.push((*u, s as usize)) } } } }
+        for (k, v) in under("guest/") {
+            let (Some(e), Some(w), Some((name, picks, at))) = (id(k), last(k), un::<(String, Vec<u8>, i64)>(v)) else { continue };
+            let Some(n) = events.iter().position(|x| x.1.id == e).filter(|n| events[*n].1.guests.len() < 200) else { continue };
+            // Whoever came in since then speaks for themselves.
+            if !people.contains_key(&w) {
+                let u = who(&w, self);
+                if !(self.d.friends.contains(&u) || self.d.incoming.contains(&u) || self.d.outgoing.contains(&u) || self.d.blocked.contains(&u)) && !name.trim().is_empty() { self.d.users[u].name = short(&name, 40) }
+                let e = &mut events[n].1;
+                for s in &picks { if (*s as usize) < e.slots.len() { e.signed.push((u, *s as usize)) } }
+            }
+            events[n].1.guests.push(crate::plans::Guest { key: w, name, picks, at });
+        }
         let mut docs: Vec<(u32, Key, Doc)> = under("doc/").filter_map(|(k, v)| { let x = un::<Leaf>(v)?; Some((x.pos, x.by, Doc { id: id(k)?, title: short(&x.title, 100), icon: mark(&x.icon, i::NOTE), body: short(&x.body, 40_000), by: ME, checks: x.checks.into_iter().take(200).map(|(s, on)| (short(&s, 300), on)).collect() })) }).collect();
         docs.sort_by_key(|x| (x.0, x.2.id));
         let docs = docs.into_iter().map(|(_, k, d)| Doc { by: who(&k, self), ..d }).collect();
@@ -246,7 +269,7 @@ impl App {
         // A role has to be there before anyone can have it.
         puts.sort_by_key(|(k, v)| (!k.starts_with("role/")) ^ v.is_none());
         // Clicks go out at once. Text waits until the typing stops, or every letter would be kept forever.
-        let click = puts.iter().all(|(k, _)| matches!(k.split('/').next(), Some("vote" | "sign" | "juke" | "track" | "card" | "rm" | "ban")));
+        let click = puts.iter().all(|(k, _)| matches!(k.split('/').next(), Some("vote" | "sign" | "guest" | "juke" | "track" | "card" | "rm" | "ban")));
         if !all && !click {
             match w.last.get(conv) { Some((l, t)) if *l == f => if now - t < 0.9 { return }, _ => { w.last.insert(*conv, (f, now)); return } }
         }
@@ -255,7 +278,7 @@ impl App {
         let me = l.core.me();
         let (yes, no): (Vec<_>, Vec<_>) = puts.into_iter().partition(|(k, v)| l.core.space(conv, |s| s.can_put(&me, k, v.as_deref())).unwrap_or(false));
         // Votes and places of others only go when I am taking a whole song or event away, and those go by themselves.
-        let quiet = no.iter().all(|(k, v)| v.is_none() && matches!(k.split('/').next(), Some("vote" | "sign" | "rm")));
+        let quiet = no.iter().all(|(k, v)| v.is_none() && matches!(k.split('/').next(), Some("vote" | "sign" | "guest" | "rm")));
         let mut list = vec![];
         let mut size = 0;
         for p in yes {
@@ -363,6 +386,7 @@ impl App {
         let had = self.stuff_of;
         self.load_stuff(None);
         for c in 0..self.d.comms.len() { if self.d.comms[c].space.is_none() { self.plant(ctx, c) } }
+        if now > self.world().plans { self.world().plans = now + 1.5; self.mind_plans(ctx) }
         let all: Vec<Conv> = self.d.comms.iter().filter_map(|c| c.space).collect();
         for s in all { self.tell_changes(ctx, &s, now, false); if self.live.as_ref().unwrap().world.last.is_empty() { self.sign_in(&s) } }
         self.load_stuff(had.filter(|h| *h < self.d.comms.len()));

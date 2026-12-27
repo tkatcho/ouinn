@@ -1,4 +1,5 @@
-//! Pictures made small and large again, for sending. H.264 through OpenH264, on threads of its own.
+//! Pictures made small and large again, for sending. H.264, packed by the graphics card where it can, and otherwise by
+//! OpenH264 on threads of its own. Nothing is packed while nobody looks.
 //!
 //! The sender watches how far behind the friend is. When pictures pile up it leaves some out before they are made small,
 //! so nothing is wasted and what arrives is always recent, and it asks for less until the line keeps up.
@@ -11,10 +12,22 @@ use porchlight_core::Key;
 use porchlight_core::show::{Eyes, Pack, Show};
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+/// Work that comes second: on a few threads that give way to everything else, such as the game that is being shown.
+pub fn light<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let p = POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(std::thread::available_parallelism().map_or(2, |n| n.get() / 3).clamp(1, 4)).start_handler(|_| give_way()).build().ok());
+    match p { Some(p) => p.install(f), None => f() }
+}
+/// This thread runs when nothing more important wants to.
+pub fn give_way() {
+    #[cfg(windows)]
+    unsafe { use windows::Win32::System::Threading::*; let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+}
 
 /// Brightness for every pixel, and two colours for every four.
 struct Yuv { w: usize, h: usize, d: Vec<u8> }
@@ -29,7 +42,7 @@ impl Yuv {
         let (y, uv) = d.split_at_mut(w * h);
         let (u, v) = uv.split_at_mut(w * h / 4);
         let half = w / 2;
-        y.par_chunks_mut(w * 2).zip(u.par_chunks_mut(half)).zip(v.par_chunks_mut(half)).enumerate().for_each(|(k, ((yy, u), v))| {
+        light(|| y.par_chunks_mut(w * 2).zip(u.par_chunks_mut(half)).zip(v.par_chunks_mut(half)).enumerate().for_each(|(k, ((yy, u), v))| {
             let mut two = [[0i32; 3]; 2].map(|_| vec![[0i32; 3]; w]);
             for (j, line) in two.iter_mut().enumerate() {
                 let top = (k * 2 + j) * by;
@@ -47,7 +60,7 @@ impl Yuv {
                 u[x] = ((-38 * r - 74 * g + 112 * b + 512) / 1024 + 128).clamp(0, 255) as u8;
                 v[x] = ((112 * r - 94 * g - 18 * b + 512) / 1024 + 128).clamp(0, 255) as u8;
             }
-        });
+        }));
         Self { w, h, d }
     }
 }
@@ -66,7 +79,7 @@ impl Small {
             (f.SetOption?)(p, raw::ENCODER_OPTION_TRACE_LEVEL, (&raw mut quiet).cast());
             let mut o = raw::SEncParamExt::default();
             (f.GetDefaultParams?)(p, &mut o);
-            let many = std::thread::available_parallelism().map_or(2, |n| n.get()).div_ceil(2).clamp(1, 4);
+            let many = std::thread::available_parallelism().map_or(2, |n| n.get() / 3).clamp(1, 3);
             (o.iPicWidth, o.iPicHeight, o.iTargetBitrate, o.iMaxBitrate, o.fMaxFrameRate) = (w as i32, h as i32, rate as i32, raw::UNSPECIFIED_BIT_RATE as i32, fps as f32);
             // There is a mode for screens too, but it sends four times too much as soon as something on them moves.
             o.iUsageType = raw::CAMERA_VIDEO_REAL_TIME;
@@ -109,16 +122,39 @@ impl Small {
 }
 impl Drop for Small { fn drop(&mut self) { unsafe { if let Some(f) = (**self.p).Uninitialize { f(self.p); } self.api.WelsDestroySVCEncoder(self.p) } } }
 
-/// How much to send. It goes down at once when the friend falls behind, and back up bit by bit.
-struct Rate { now: f32, most: f32, down: f64, up: f64 }
+/// How much to send. It goes down at once when the friend falls behind or the line fills up, and back up bit by bit.
+struct Rate { now: f32, most: f32, down: f64, up: f64, /// The shortest way there and back lately: this half minute's, and the one's before.
+    base: [f64; 2], turned: f64, /// Since when the line has been filling up, and at what rate that last happened.
+    full: Option<f64>, wall: f32 }
 impl Rate {
-    fn new(most: f32) -> Self { Self { now: most * 0.6, most, down: -9.0, up: 0.0 } }
-    /// Whether there is room for one more picture. Times are in seconds.
+    fn new(most: f32) -> Self { Self { now: (most * 0.6).min(3_500_000.0), most, down: -9.0, up: 0.0, base: [f64::MAX; 2], turned: 0.0, full: None, wall: f32::MAX } }
+    /// Whether there is room for one more picture. Times are in seconds. `trip` is how long there and back takes now.
+    ///
+    /// A line that gets more than it can carry does not lose anything at first, it just gets slower, for everything on
+    /// it. So the way there and back is compared with how short it can be. Otherwise the delay that comes from sending
+    /// too much looks like a friend who lives far away.
     fn go(&mut self, t: f64, behind: f64, trip: f64) -> bool {
-        let late = behind - trip;
-        if late > 0.14 {
-            if t - self.down > 0.5 { self.now = (self.now * if late > 0.35 { 0.6 } else { 0.8 }).max(150_000.0); self.down = t }
-        } else if late < 0.07 && t - self.down > 2.0 && t - self.up > 0.5 { self.now = (self.now * 1.07).min(self.most); self.up = t }
+        if t - self.turned > 30.0 { self.base = [f64::MAX, self.base[0]]; self.turned = t }
+        if trip > 0.0 { self.base[0] = self.base[0].min(trip) }
+        let base = self.base[0].min(self.base[1]).min(trip);
+        let (late, extra) = (behind - base, trip - base);
+        self.full = if extra > (base * 0.4).clamp(0.012, 0.03) { self.full.or(Some(t)) } else { None };
+        let full = self.full.is_some_and(|f| t - f > 0.35);
+        if late > 0.14 || full {
+            if t - self.down > 0.5 {
+                // The first step down says where it went wrong. The ones right after it only follow from that.
+                if t - self.down > 3.0 { self.wall = self.now }
+                // Something else may be filling the line. A stream does not go to nothing for that.
+                let least = if late > 0.14 { 150_000.0 } else { (self.most * 0.12).max(500_000.0) };
+                self.now = (self.now * if late > 0.35 { 0.6 } else { 0.8 }).max(least.min(self.now));
+                self.down = t;
+            }
+        } else if late < 0.07 && self.full.is_none() && t - self.down > 2.0 && t - self.up > 0.5 {
+            // Slowly past the point where it went wrong last time.
+            let near = (self.wall * 0.8..self.wall * 1.15).contains(&self.now) && t - self.down < 40.0;
+            self.now = (self.now * if near { 1.01 } else { 1.07 }).min(self.most);
+            self.up = t;
+        }
         late < 0.22
     }
     /// Fewer pixels look better than a full picture made of mush.
@@ -127,20 +163,41 @@ impl Rate {
 /// The most worth sending, in bits a second.
 pub fn most(w: usize, h: usize, fps: u32) -> f32 { let px = (w * h) as f32 / (1920.0 * 1080.0); (6_000_000.0 * px.powf(0.8) * (fps as f32 / 30.0).powf(0.6)).clamp(500_000.0, 24_000_000.0) }
 
+/// A picture on its way to be packed: in ordinary memory, or still on the graphics card.
+#[derive(Clone)]
+pub enum Shot { Here(Arc<ColorImage>), #[cfg(windows)] Card(Arc<crate::gpu::Pic>) }
+impl Shot { fn size(&self) -> [usize; 2] { match self { Shot::Here(i) => i.resolution(), #[cfg(windows)] Shot::Card(p) => [p.w, p.h] } } }
+
 /// The newest picture, waiting for whoever sends it.
 #[derive(Default)]
-pub struct Slot { on: AtomicBool, img: Mutex<Option<Arc<ColorImage>>>, bell: Condvar }
+pub struct Slot { on: AtomicBool, /// Somebody is looking at it.
+    want: AtomicBool, img: Mutex<Option<Shot>>, bell: Condvar, /// Fewer pixels were asked for: each this many become one.
+    pub less: AtomicUsize, /// The most that may be sent, in bits a second. 0 leaves it open.
+    pub cap: AtomicU32, /// Why the graphics card does not help, once that is known.
+    pub no_card: Mutex<Option<String>> }
 impl Slot {
-    pub fn put(&self, i: &Arc<ColorImage>) { if self.on.load(Relaxed) { *hold(&self.img) = Some(i.clone()); self.bell.notify_one() } }
-    fn take(&self, wait: Duration) -> Option<Arc<ColorImage>> {
+    pub fn wanted(&self) -> bool { self.on.load(Relaxed) && self.want.load(Relaxed) }
+    pub fn put(&self, i: Shot) { if self.wanted() { *hold(&self.img) = Some(i); self.bell.notify_one() } }
+    pub fn card_failed(&self, why: String) { hold(&self.no_card).get_or_insert(why); }
+    fn take(&self, wait: Duration) -> Option<Shot> {
         let g = hold(&self.img);
         self.bell.wait_timeout_while(g, wait, |i| i.is_none()).unwrap_or_else(|e| e.into_inner()).0.take()
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Stats { pub w: usize, pub h: usize, pub fps: usize, /// Bits in the last second.
+#[derive(Clone, Default, Debug)]
+pub struct Stats { /// Who packs it, how many look, and why the graphics card does not help.
+    pub by: String, pub lookers: usize, pub why: Option<String>, pub w: usize, pub h: usize, pub fps: usize, /// Bits in the last second.
     pub bits: usize, pub held: bool }
+
+/// What packs the pictures.
+enum Pack1 { Small(Small), /// The card makes the picture smaller, the processor packs it.
+    #[cfg(windows)] Mixed(Small), #[cfg(windows)] Card(crate::gpu::Packer) }
+impl Pack1 {
+    /// Whether the card does all of it.
+    fn card(&self) -> bool { match self { Pack1::Small(_) => false, #[cfg(windows)] Pack1::Mixed(_) => false, #[cfg(windows)] Pack1::Card(_) => true } }
+    fn about(&self) -> (usize, usize, String) { match self { Pack1::Small(e) => (e.w, e.h, "processor".into()), #[cfg(windows)] Pack1::Mixed(e) => (e.w, e.h, "processor".into()), #[cfg(windows)] Pack1::Card(e) => (e.w, e.h, e.name.clone()) } }
+}
 
 /// Keeps sending what appears in a slot until dropped.
 pub struct Sending { stop: Arc<AtomicBool>, stats: Arc<Mutex<Stats>>, slot: Arc<Slot> }
@@ -152,21 +209,39 @@ impl Sending {
         let (stop, stats) = (me.stop.clone(), me.stats.clone());
         std::thread::spawn(move || {
             let t0 = Instant::now();
-            let (mut enc, mut rate, mut last, mut by): (Option<Small>, Option<Rate>, Option<Arc<ColorImage>>, usize) = (None, None, None, 1);
+            // Declared before anything that uses it, so that it goes last.
+            #[cfg(windows)]
+            let media = crate::gpu::Media::start();
+            let (mut enc, mut rate, mut last, mut by): (Option<Pack1>, Option<Rate>, Option<Shot>, usize) = (None, None, None, 1);
             // A picture that was held back, and how often to go over a still one to make it sharper.
             let (mut owed, mut polish, mut key) = (false, 0, true);
             let mut sent: Vec<(Instant, usize)> = vec![];
+            // What part of the time goes into packing with the processor, and how many pictures are left out for that.
+            let (mut load, mut every, mut turn, mut eased) = (0.0f32, 1u32, 0u32, Instant::now());
             while !stop.load(Relaxed) {
+                let lookers = show.lookers();
+                slot.want.store(lookers > 0, Relaxed);
+                if lookers == 0 {
+                    // Nobody looks, so nothing is made. The encoder goes back to the card.
+                    (enc, rate, last, owed, key) = (None, None, None, false, true);
+                    sent.clear();
+                    *hold(&stats) = Stats::default();
+                    let _ = slot.take(Duration::from_millis(80));
+                    continue;
+                }
                 let new = slot.take(Duration::from_millis(if owed { 12 } else { 180 }));
                 let fresh = new.is_some();
-                if fresh { last = new; polish = 6 }
+                if fresh { last = new; polish = 6; turn = turn.wrapping_add(1) }
                 key |= show.wants_key();
                 sent.retain(|s| s.0.elapsed() < Duration::from_secs(1));
-                { let mut s = hold(&stats); (s.fps, s.bits) = (sent.len(), sent.iter().map(|s| s.1 * 8).sum()) }
+                { let mut s = hold(&stats); (s.fps, s.bits, s.lookers) = (sent.len(), sent.iter().map(|s| s.1 * 8).sum(), lookers) }
                 if !fresh && !owed && !key { if polish == 0 { continue } polish -= 1 }
                 let Some(img) = &last else { continue };
-                let [w, h] = img.resolution();
-                let top = most(w, h, fps);
+                if every > 1 && turn % every != 0 && !key { continue }
+                let [w, h] = img.size();
+                let less = slot.less.load(Relaxed).max(1);
+                let cap = match slot.cap.load(Relaxed) { 0 => f32::MAX, c => c as f32 };
+                let top = most(w * if matches!(img, Shot::Here(_)) { 1 } else { less }, h * if matches!(img, Shot::Here(_)) { 1 } else { less }, fps).min(cap);
                 let r = rate.get_or_insert_with(|| Rate::new(top));
                 r.most = top;
                 r.now = r.now.min(top);
@@ -174,23 +249,61 @@ impl Sending {
                 hold(&stats).held = r.now < top * 0.35;
                 if !go { owed = true; continue }
                 owed = false;
-                // The largest H.264 that this can make is 3840 across.
-                let need = w.div_ceil(3840).max(h.div_ceil(2160)).max(1);
-                by = need.max(r.by(by));
-                let y = Yuv::from(img, by);
-                if y.w < 16 || y.h < 16 { continue }
-                if enc.as_ref().is_none_or(|e| (e.w, e.h) != (y.w, y.h)) { enc = Small::new(y.w, y.h, fps, r.now as u32); key = true }
-                let Some(e) = &mut enc else { std::thread::sleep(Duration::from_millis(300)); continue };
-                e.rate(r.now as u32);
-                match e.run(&y, key) {
-                    Some((k, d)) => { { let mut s = hold(&stats); (s.w, s.h) = (y.w, y.h) } sent.push((Instant::now(), d.len())); show.push(k, d); key = false }
-                    None => { enc = None; key = true }
+                by = r.by(by);
+                let t = Instant::now();
+                let done: Result<Vec<(bool, Vec<u8>)>, String> = match img {
+                    #[cfg(windows)]
+                    Shot::Card(p) => (|| {
+                        // The card makes the next ones smaller.
+                        slot.less.store(by, Relaxed);
+                        if !matches!(&enc, Some(Pack1::Card(e)) if (e.w, e.h) == (w, h)) && !matches!(&enc, Some(Pack1::Mixed(e)) if (e.w, e.h) == (w, h)) {
+                            enc = None;
+                            key = true;
+                            enc = Some(match media.as_ref().map_err(|e| e.clone()).and_then(|m| crate::gpu::Packer::new(m, p, fps, r.now as u32)) {
+                                Ok(e) => Pack1::Card(e),
+                                Err(e) => { slot.card_failed(e); Pack1::Mixed(Small::new(w, h, fps, r.now as u32).ok_or("no encoder")?) }
+                            });
+                        }
+                        match enc.as_mut().unwrap() {
+                            Pack1::Card(e) => { e.rate(r.now as u32); e.run(p, key) }
+                            Pack1::Mixed(e) | Pack1::Small(e) => { e.rate(r.now as u32); let y = Yuv { w, h, d: p.read()? }; Ok(e.run(&y, key).into_iter().collect()) }
+                        }
+                    })(),
+                    Shot::Here(i) => {
+                        // The largest H.264 that this can make is 3840 across.
+                        let y = Yuv::from(i, w.div_ceil(3840).max(h.div_ceil(2160)).max(1).max(by));
+                        if y.w < 16 || y.h < 16 { continue }
+                        if !matches!(&enc, Some(Pack1::Small(e)) if (e.w, e.h) == (y.w, y.h)) { drop(enc.take()); enc = Small::new(y.w, y.h, fps, r.now as u32).map(Pack1::Small); key = true }
+                        let Some(Pack1::Small(e)) = &mut enc else { std::thread::sleep(Duration::from_millis(300)); continue };
+                        e.rate(r.now as u32);
+                        e.run(&y, key).map(|x| vec![x]).ok_or_else(String::new)
+                    }
+                };
+                match done {
+                    Ok(v) => {
+                        // A card may hand a whole picture over a moment after it was asked for.
+                        if v.is_empty() { continue }
+                        let e = enc.as_ref().map_or((0, 0, String::new()), Pack1::about);
+                        { let mut s = hold(&stats); (s.w, s.h, s.by) = e }
+                        let card = enc.as_ref().is_some_and(|e| e.card());
+                        for (k, d) in v { if k { key = false } else if !card { key = false } sent.push((Instant::now(), d.len())); show.push(k, d) }
+                    }
+                    Err(e) => {
+                        if enc.as_ref().is_some_and(|e| e.card()) { slot.card_failed(e) }
+                        (enc, key) = (None, true);
+                    }
                 }
+                // The processor belongs to the game first. Too much work means fewer pictures.
+                if enc.as_ref().is_some_and(|e| !e.card()) {
+                    load = load * 0.95 + (t.elapsed().as_secs_f32() * fps as f32 / every as f32) * 0.05;
+                    if load > 0.5 && every < 4 && eased.elapsed() > Duration::from_secs(2) { every *= 2; load *= 0.5; eased = Instant::now() }
+                    else if load < 0.15 && every > 1 && eased.elapsed() > Duration::from_secs(20) { every /= 2; load *= 2.0; eased = Instant::now() }
+                } else { every = 1 }
             }
         });
         me
     }
-    pub fn stats(&self) -> Stats { *hold(&self.stats) }
+    pub fn stats(&self) -> Stats { let mut s = hold(&self.stats).clone(); s.why = hold(&self.slot.no_card).clone(); s }
 }
 
 /// What friends show, unpacked and ready to draw. One thread for each row of pictures.
@@ -247,6 +360,32 @@ fn start(k: (Key, u8), new: Arc<Mutex<HashMap<(Key, u8), Arc<ColorImage>>>>, ctx
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A line of so many bits a second, where what does not fit waits its turn. Returns the rate the stream settles at and
+    /// how much slower everything else on that line gets, in milliseconds, over the last third.
+    fn on_a_line(carries: f64, far: f64) -> (f64, f64) {
+        let (mut r, mut wait, mut t, mut smooth, mut sum, mut worst) = (Rate::new(9_000_000.0), 0.0f64, 0.0, far, 0.0, vec![]);
+        while t < 90.0 {
+            let trip = far + wait / carries;
+            smooth += (trip - smooth) * 0.12;
+            if r.go(t, trip + 0.02, smooth) { wait += r.now as f64 / 60.0 }
+            wait = (wait - carries / 60.0).max(0.0);
+            if t > 60.0 { sum += r.now as f64 / 1800.0; worst.push(wait / carries * 1000.0) }
+            t += 1.0 / 60.0;
+        }
+        worst.sort_by(f64::total_cmp);
+        (sum, worst[worst.len() * 95 / 100])
+    }
+    #[test]
+    fn a_stream_leaves_the_line_free_for_a_game() {
+        for (carries, far) in [(5_000_000.0, 0.02), (5_000_000.0, 0.12), (2_000_000.0, 0.03)] {
+            let (rate, ms) = on_a_line(carries, far);
+            println!("proof: a line of {} Mbit, {:.0} ms away: the stream takes {:.1} Mbit and adds {ms:.0} ms", carries / 1e6, far * 1000.0, rate / 1e6);
+            assert!(ms < 45.0 && rate > carries * 0.45, "{ms} ms, {rate}");
+        }
+        // With room to spare it takes all it wants, and adds nothing.
+        let (rate, ms) = on_a_line(30_000_000.0, 0.02);
+        assert!(rate > 8_500_000.0 && ms < 1.0, "{ms} ms, {rate}");
+    }
     fn picture(k: usize) -> ColorImage {
         let (w, h) = (640, 360);
         ColorImage::new([w, h], (0..w * h).map(|p| { let (x, y) = (p % w, p / w); if (x + k * 5) % 90 < 20 { Color32::from_rgb(250, 60, 40) } else { Color32::from_rgb((x / 3) as u8, (y / 2) as u8, 120) } }).collect())
@@ -295,6 +434,8 @@ mod tests {
         while !(a.online(&b.me()) && b.online(&a.me())) { assert!(t.elapsed().as_secs() < 20); std::thread::sleep(Duration::from_millis(50)) }
         a.line(&[b.me()]);
         b.line(&[a.me()]);
+        a.viewers([b.me()].into_iter().collect());
+        b.watching([a.me()].into_iter().collect());
         // The friend's line: so many bits a second, and everything waits its turn.
         let line = Arc::new(Mutex::new(1_200_000.0f64));
         let (tx, rx) = channel::<(Key, u32, Instant, usize)>();
@@ -313,7 +454,7 @@ mod tests {
         let run = |secs: u64, name: &str| {
             let t = Instant::now();
             let mut k = 0;
-            while t.elapsed() < Duration::from_secs(secs) { slot.put(&pics[k % 40]); k += 1; std::thread::sleep(Duration::from_millis(33)); if t.elapsed() < Duration::from_secs(secs / 2) { *hold(&late) = (0.0, 0) } }
+            while t.elapsed() < Duration::from_secs(secs) { slot.put(Shot::Here(pics[k % 40].clone())); k += 1; std::thread::sleep(Duration::from_millis(33)); if t.elapsed() < Duration::from_secs(secs / 2) { *hold(&late) = (0.0, 0) } }
             let l = *hold(&late);
             let st = s.stats();
             println!("{name}: {:.2} Mbit/s, at worst {:.2} s late, {} x {}, {} pictures a second", l.1 as f32 * 8.0 / (secs as f32 / 2.0) / 1e6, l.0, st.w, st.h, st.fps);

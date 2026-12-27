@@ -28,7 +28,8 @@ pub struct Live {
     pub typing: HashMap<(To, Key), f64>, typed: f64, pub line: Line, /// When a friend in a call dropped off.
     lost: Option<f64>, tune: f64,
     /// Pictures from friends in a call, and whether they are sharing or have their camera on.
-    theirs: crate::video::Theirs, tex: HashMap<(Key, u8), eframe::egui::TextureHandle>, shown: HashMap<Key, (bool, bool)>, inked: Vec<u8>, ink_at: f64,
+    theirs: crate::video::Theirs, tex: HashMap<(Key, u8), eframe::egui::TextureHandle>, shown: HashMap<Key, (bool, bool)>, /// Who opened my screen, and whom I told that I opened theirs.
+    lookers: HashSet<Key>, looking: HashSet<Key>, inked: Vec<u8>, ink_at: f64,
     /// Big files of mine, and whether they are still where they were.
     offers: HashMap<PathBuf, ([u8; 32], u64)>, still: HashMap<[u8; 32], (bool, f64)>, tidy_at: f64,
     asked: HashSet<[u8; 32]>, faces: HashSet<[u8; 32]>, saved: [u8; 32], save_at: f64, pub reach: Option<bool>,
@@ -98,7 +99,7 @@ impl App {
         let raw = core.store.raw("window");
         let theirs = crate::video::Theirs::default();
         core.on_pictures(theirs.viewer(ctx, core.eyes()));
-        self.live = Some(Live { theirs, tex: HashMap::new(), shown: HashMap::new(), world: Default::default(), here: HashMap::new(), room: None, mates: vec![], told: HashMap::new(), inked: vec![], ink_at: 0.0, offers: HashMap::new(), still: HashMap::new(), tidy_at: 0.0, core, keys: vec![], wins: HashMap::new(), shelf: Default::default(), ids: HashMap::new(), refs: HashMap::new(), bonds: HashMap::new(), typing: HashMap::new(), typed: 0.0, line: Line::Free, lost: None, tune: 0.0, asked: HashSet::new(), faces: HashSet::new(), saved: [0; 32], save_at: 0.0, reach: None });
+        self.live = Some(Live { theirs, tex: HashMap::new(), shown: HashMap::new(), lookers: HashSet::new(), looking: HashSet::new(), world: Default::default(), here: HashMap::new(), room: None, mates: vec![], told: HashMap::new(), inked: vec![], ink_at: 0.0, offers: HashMap::new(), still: HashMap::new(), tidy_at: 0.0, core, keys: vec![], wins: HashMap::new(), shelf: Default::default(), ids: HashMap::new(), refs: HashMap::new(), bonds: HashMap::new(), typing: HashMap::new(), typed: 0.0, line: Line::Free, lost: None, tune: 0.0, asked: HashSet::new(), faces: HashSet::new(), saved: [0; 32], save_at: 0.0, reach: None });
         self.call = None;
         // The made-up people move out.
         for s in [&mut self.hush, &mut self.deafs, &mut self.shut, &mut self.silenced, &mut self.quiet] { s.clear() }
@@ -210,6 +211,9 @@ impl App {
         if let Some(r) = trouble { if let Err(e) = r { self.say(ctx, e) } self.learn_friends() }
     }
 
+    /// Which places I take in the event of a message.
+    pub fn sign_live(&mut self, ctx: &Context, key: To, id: usize, picks: Vec<u8>) { if let Some(of) = self.at_ref(id) { self.wrote(ctx, &key, What::Sign { of, picks }); } }
+    pub fn tell_plan(&mut self, ctx: &Context, key: &To, w: What) { self.wrote(ctx, key, w); }
     fn wrote(&mut self, ctx: &Context, key: &To, w: What) -> bool {
         let says = matches!(w, What::Say { .. } | What::Poll { .. });
         let l = self.live.as_mut().unwrap();
@@ -218,7 +222,8 @@ impl App {
             l.core.write_in(&key.0, &What::At { room: key.1, what: Box::new(w) })
         };
         match r {
-            Ok(_) => {
+            Ok(e) => {
+                if let Some((_, What::Say { parts, .. })) = e.inner() { self.note_share(key, e.head.n, &parts) }
                 // Whoever writes wants to see it, so the end comes back into view.
                 if says && let Some(v) = self.view_to(key) { self.back_to_end(v) }
                 self.lay_out(key);
@@ -265,6 +270,7 @@ impl App {
                 Att::Voice(v) => file("voice message", Ok(v.packed().to_vec()), FileKind::Voice(v.secs, v.bars.iter().map(|b| (b.clamp(0.0, 1.0) * 255.0) as u8).collect())),
                 Att::Loop(k) => parts.push(Part::Loop(*k as u32)),
                 Att::Sticker(k) => parts.push(Part::Sticker(*k as u32)),
+                Att::Event(id) => match self.event_part(*id) { Some(p) => parts.push(p), None => no = Some("That event isn't there any more".into()) },
                 _ => no = Some("That can't be sent to friends yet".into()),
             }
         }
@@ -342,6 +348,9 @@ impl App {
                     let l = self.live.as_mut().unwrap();
                     l.told.remove(&k);
                     l.inked.clear();
+                    // They tell me again, and I them.
+                    if l.lookers.remove(&k) { l.core.viewers(l.lookers.clone()) }
+                    l.looking.remove(&k);
                     if on { l.shelf.hunt.retain(|_, h| *h == crate::pages::Hunt::On) }
                     if on { l.core.call(&k, Sig::Here(l.room)); l.core.call(&k, Sig::Tuned(self.juke.on)) } else { self.juke.tuned.remove(&k); l.typing.retain(|t, _| t.1 != k); l.here.remove(&k); }
                     match l.line {
@@ -517,11 +526,23 @@ impl App {
     /// New pictures from the friend in the call go to the screen.
     fn look_at_friends(&mut self, ctx: &Context) {
         let l = self.live.as_mut().unwrap();
-        if l.mates.is_empty() { let _ = l.theirs.take(); l.tex.clear(); l.shown.clear(); l.inked.clear(); return }
+        if l.mates.is_empty() { if !l.lookers.is_empty() { l.lookers.clear(); l.core.viewers(HashSet::new()) } l.looking.clear(); let _ = l.theirs.take(); l.tex.clear(); l.shown.clear(); l.inked.clear(); return }
+        // A screen is only sent to me while I have it open.
+        let open: HashSet<Key> = l.mates.iter().filter(|k| l.shown.get(*k).is_some_and(|s| s.0)).copied().collect();
+        let open: HashSet<Key> = open.into_iter().filter(|k| self.live.as_ref().unwrap().keys.iter().position(|x| x.as_ref() == Some(k)).is_some_and(|u| self.watched(u))).collect();
+        let l = self.live.as_mut().unwrap();
+        if open != l.looking {
+            l.core.watching(open.clone());
+            for (k, on) in l.looking.difference(&open).map(|k| (*k, false)).chain(open.difference(&l.looking).map(|k| (*k, true))).collect::<Vec<_>>() {
+                if let Ok(b) = postcard::to_stdvec(&Passing::Watch(on)) { l.core.extra(&k, b) }
+                if !on { l.tex.remove(&(k, SCREEN)); }
+            }
+            l.looking = open;
+        }
         l.tex.retain(|k, _| l.mates.contains(&k.0));
         l.shown.retain(|k, _| l.mates.contains(k));
         for (k, img) in l.theirs.take() {
-            if !l.shown.get(&k.0).is_some_and(|s| if k.1 == SCREEN { s.0 } else { s.1 }) { continue }
+            if !l.shown.get(&k.0).is_some_and(|s| if k.1 == SCREEN { s.0 && l.looking.contains(&k.0) } else { s.1 }) { continue }
             let o = eframe::egui::TextureOptions::LINEAR;
             match l.tex.get_mut(&k) { Some(t) => t.set(img, o), None => { l.tex.insert(k, ctx.load_texture("friend", img, o)); } }
         }
@@ -552,6 +573,7 @@ impl App {
                 }
             }
             Ok(Passing::Ping(mine, x, y)) => c.pings.push(Ping { at: eframe::egui::pos2(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)), born: now, who: u, on: whose(mine) }),
+            Ok(Passing::Watch(on)) => { let l = self.live.as_mut().unwrap(); if on { l.lookers.insert(k); } else { l.lookers.remove(&k); } l.core.viewers(l.lookers.clone()) }
             Ok(Passing::Wipe) => c.strokes.clear(),
             Ok(Passing::React(n)) => if let Some(name) = emoji(&n) && c.floaters.len() < 60 { let k = c.floaters.len() as f32; c.floaters.push(Floater { name, x: 0.62 + 0.3 * (k * 1.7 + now).sin().abs(), born: now }) },
             _ => {}
@@ -575,6 +597,8 @@ impl App {
     }
 
     fn mind_call(&mut self, ctx: &Context, now: f64) {
+        // Behind a game, the little signs of who is speaking can wait.
+        let calm = std::time::Duration::from_millis(if crate::art::awake(ctx) { 60 } else { 500 });
         // Everyone in the same voice room counts, and so does the friend who picked up.
         let at = self.call.as_ref().map(|c| c.at);
         let mine = at.and_then(|v| if let View::Chan(..) = v { self.to(v) } else { None }).map(|t| (t.0, t.1));
@@ -594,7 +618,7 @@ impl App {
         if let Some(c) = &self.call {
             let s = [c.muted, c.deaf, c.sharing.is_some(), c.cam];
             for k in l.mates.clone() { if l.told.get(&k) != Some(&s) { l.told.insert(k, s); l.core.call(&k, Sig::Mine(s[0], s[1])); l.core.call(&k, Sig::Showing(s[2], s[3])) } }
-            if !l.mates.is_empty() { ctx.request_repaint_after(std::time::Duration::from_millis(60)) }
+            if !l.mates.is_empty() { ctx.request_repaint_after(calm) }
         }
         let tune = |l: &mut Live, every: f64| if now - l.tune > every { l.tune = now; true } else { false };
         match l.line {
@@ -611,7 +635,7 @@ impl App {
             Line::Talking(k, _) => {
                 if l.lost.is_some_and(|t| now - t > 30.0) { l.line = Line::Free; l.lost = None; self.leave_call(); return self.say(ctx, "The connection was lost") }
                 let _ = k;
-                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                ctx.request_repaint_after(calm);
             }
             Line::Free => {}
         }
@@ -625,7 +649,8 @@ impl App {
 pub enum Passing { /// Everything I have drawn.
     Ink(Vec<Ink>), /// On whose screen, or nobody for my own, and where.
     Ping(Option<Key>, f32, f32), Wipe, React(String), /// Go to another voice room.
-    Come(Key, u64) }
+    Come(Key, u64), /// I opened your screen, or closed it.
+    Watch(bool) }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ink { color: [u8; 4], w: f32, pts: Vec<(u16, u16)>, on: Option<Key>, hard: bool }
 

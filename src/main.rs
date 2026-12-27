@@ -9,6 +9,8 @@ mod data;
 mod door;
 mod emoji_table;
 #[allow(dead_code)]
+#[cfg(windows)]
+mod gpu;
 mod icons;
 mod keep;
 mod juke;
@@ -18,6 +20,7 @@ mod live;
 mod checks;
 mod media;
 mod pages;
+mod plans;
 mod shots;
 mod theme;
 mod update;

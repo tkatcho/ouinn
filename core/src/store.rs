@@ -56,7 +56,7 @@ fn rows(e: &Entry) -> Vec<Row> {
     match w {
         What::Say { parts, .. } => { let mut v = of_parts(&parts); v.push(talk); v }
         What::Poll { .. } => vec![talk],
-        What::Edit { of, .. } | What::Remove { of } | What::React { of, .. } | What::Vote { of, .. } | What::In { of, .. } => vec![about(&of)],
+        What::Edit { of, .. } | What::Remove { of } | What::React { of, .. } | What::Vote { of, .. } | What::In { of, .. } | What::Sign { of, .. } | What::Plan { of, .. } => vec![about(&of)],
         What::Pin { of, .. } => vec![about(&of), (PINS, [c, &room, &of.by, &of.n.to_be_bytes()].concat())],
         _ => vec![],
     }

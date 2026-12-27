@@ -146,7 +146,7 @@ impl App {
                     let owner = live[k - who.len()];
                     let resp = named(ui.interact(r, ui.scope_id().with(("watch", owner)), Sense::click()), Role::Button, "Watch screen").on_hover_cursor(CursorIcon::PointingHand);
                     self.paint_share(ui.painter(), r, owner, 14);
-                    ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(if resp.hovered() { 90 } else { 130 }));
+                    if owner == ME || !self.real() { ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(if resp.hovered() { 90 } else { 130 })); } else if resp.hovered() { ui.painter().rect_filled(r, 14.0, p.active); }
                     ui.painter().text(r.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, i::MONITOR_PLAY, ico_fill(32.0), p.accent);
                     ui.painter().text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, if owner == ME { "See what you share".to_owned() } else { format!("Watch {}'s screen", self.user(owner).name.split(' ').next().unwrap()) }, font(14.5, W::S), Color32::WHITE);
                     if resp.clicked() { self.call.as_mut().unwrap().watching = Some(owner) }
@@ -185,6 +185,7 @@ impl App {
                 let name = if who == ME { "Your stream".to_owned() } else { format!("{}'s stream", self.user(who).name.split(' ').next().unwrap()) };
                 let resp = named(ui.interact(r, ui.scope_id().with("bar_stream"), Sense::click()), Role::Button, &name).on_hover_cursor(CursorIcon::PointingHand);
                 self.paint_share(ui.painter(), r, who, 10);
+                if who != ME && !self.watched(who) { ui.painter().text(r.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, i::MONITOR_PLAY, ico_fill(22.0), p.accent); ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Watch", font(13.0, W::S), p.text); }
                 ui.painter().rect_stroke(r, 10.0, Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, if resp.hovered() { p.accent } else { p.line }), StrokeKind::Inside);
                 if resp.hovered() { ui.painter().rect_filled(r, 10.0, Color32::from_black_alpha(120)); ui.painter().text(r.center(), Align2::CENTER_CENTER, i::ARROWS_OUT_SIMPLE, ico(22.0), Color32::WHITE); }
                 if resp.on_hover_text(format!("{name}. Click to make it big")).clicked() { self.call.as_mut().unwrap().watching = Some(who); open = true }

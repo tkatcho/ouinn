@@ -110,10 +110,12 @@ pub struct Prefs {
     pub dm_who: usize, pub friend_who: usize, pub activity: bool, pub typing: bool, pub receipts: bool,
     pub streamer: bool, pub stream_hide: [bool; 4], pub overlay: bool, pub overlay_pos: usize, pub overlay_alpha: f32, /// The most that attachments from others may take up, in megabytes, and the same for single conversations by their
     /// number. 0 is no limit.
-    pub room: u32, pub room_in: std::collections::BTreeMap<String, u32>, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
+    /// The most a stream may send, in megabits a second. 0 leaves it open.
+    pub up_limit: u32, /// Events I sent to other places.
+    pub shares: Vec<crate::plans::Share>, pub room: u32, pub room_in: std::collections::BTreeMap<String, u32>, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
 }
 
-impl Default for Prefs { fn default() -> Self { Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
+impl Default for Prefs { fn default() -> Self { Prefs { shares: vec![], theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, up_limit: 0, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
 
 pub struct App {
     pub d: Data,
@@ -1000,7 +1002,7 @@ impl App {
             avatar(ui.painter(), pos2(r.left() + 31.0, r.center().y + 5.0), 11.0, self.user(dm.with[1]), None);
         } else { avatar(ui.painter(), pos2(r.left() + 26.0, r.center().y), 17.0, self.user(dm.with[0]), Some(bg)) }
         let last = self.last_in(k);
-        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::File(f)) if let Some(x) = &f.far && !matches!(x.kind, porchlight_core::FileKind::File | porchlight_core::FileKind::Video) => if x.kind == porchlight_core::FileKind::Picture { "Sent a picture" } else { "Sent a voice message" }.into(), Some(Att::Event(_)) => "Shared an event".into(), Some(Att::Poll(q)) => format!("Poll: {}", q.q), _ => "Sent a file".into() } }).unwrap_or_default();
+        let sub = last.map(|m| if !m.text.is_empty() { m.text.replace("**", "").replace('*', "") } else { match m.att.first() { Some(Att::Loop(_)) => "Sent a GIF".into(), Some(Att::Sticker(_)) => "Sent a sticker".into(), Some(Att::Image(..) | Att::Photo(_)) => "Sent a picture".into(), Some(Att::Voice(_)) => "Sent a voice message".into(), Some(Att::File(f)) if let Some(x) = &f.far && !matches!(x.kind, porchlight_core::FileKind::File | porchlight_core::FileKind::Video) => if x.kind == porchlight_core::FileKind::Picture { "Sent a picture" } else { "Sent a voice message" }.into(), Some(Att::Event(_) | Att::Plan(_)) => "Shared an event".into(), Some(Att::Poll(q)) => format!("Poll: {}", q.q), _ => "Sent a file".into() } }).unwrap_or_default();
         let x = r.left() + 52.0;
         let w = r.width() - 52.0 - if dm.unread > 0 { 34.0 } else { 12.0 };
         let strong = on || dm.unread > 0;

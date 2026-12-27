@@ -50,7 +50,11 @@ fn bars(q: &Painter, r: Rect, level: f32, on: Color32, off: Color32) {
     for k in 0..n { q.rect_filled(Rect::from_min_size(r.min + vec2(k as f32 * 7.0, 0.0), vec2(4.5, r.height())), 2.0, if (k as f32) < level * n as f32 { on } else { off }); }
 }
 
+/// Choices for the most a stream may send, in megabits a second. 0 leaves it open.
+const UP: [u32; 5] = [0, 2, 4, 8, 15];
 impl App {
+    /// Whether I opened someone's screen, here or in a window of its own.
+    pub fn watched(&self, who: usize) -> bool { !self.real() || self.call.as_ref().is_some_and(|c| c.watching == Some(who) || c.split.contains(&who) || c.out.contains(&who)) }
     /// Send what I show to the friend in the call, and stop when it is over.
     fn send_out(&mut self) {
         let who = (!self.mates().is_empty()).then_some(());
@@ -59,6 +63,7 @@ impl App {
             let feed = if k == 0 { &self.eyes.share } else { &self.eyes.cam };
             let want = feed.as_ref().filter(|_| on[k]).map(|f| (f.slot(), f.quality.fps)).filter(|_| who.is_some());
             let Some(l) = &self.live else { continue };
+            if let Some((s, _)) = &want { s.cap.store(self.prefs.up_limit * 1_000_000, std::sync::atomic::Ordering::Relaxed) }
             let Some((slot, fps)) = want else { if self.eyes.out[k].take().is_some() { l.core.unshow(kind) } continue };
             if self.eyes.out[k].as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(&o.1, &slot)) { continue }
             self.eyes.out[k] = None;
@@ -124,7 +129,9 @@ impl App {
     pub fn their_camera(&self, q: &Painter, r: Rect, who: usize, round: impl Into<CornerRadius>) -> bool { let Some(t) = self.picture_of(who, CAMERA) else { return false }; cover(q, r, t, round.into(), false); true }
     /// What I am sharing. `false` if there is nothing real to draw.
     pub fn my_screen(&self, q: &Painter, r: Rect, round: impl Into<CornerRadius>) -> bool {
-        if self.eyes.share.is_none() { return false }
+        let Some(f) = &self.eyes.share else { return false };
+        // While another window is in front, one a second is enough to see that it works.
+        f.looked(std::time::Duration::from_millis(if art::awake(q.ctx()) { 90 } else { 1000 }));
         match &self.eyes.share_tex {
             Some(t) => cover(q, r, t, round.into(), false),
             None => { q.rect_filled(r, round, pal().side); q.text(r.center(), Align2::CENTER_CENTER, "Starting", font(15.0, W::S), pal().sub); }
@@ -138,8 +145,9 @@ impl App {
         let name = if f.from.what == What::Window { cased(&f.from.app) } else { f.from.name.clone() };
         let tall = if f.quality.tall == 0 { format!("{h}p") } else { format!("{}p", f.quality.tall) };
         let words = match self.eyes.out[0].as_ref().map(|o| o.0.stats()) {
-            Some(s) if s.w > 0 => format!("Sending {} x {}, {} pictures and {:.1} Mbit in the last second. {}", s.w, s.h, s.fps, s.bits as f32 / 1e6, if s.held { "Held back because the connection can't keep up" } else { "A still screen needs fewer" }),
-            _ => format!("Sending {w} x {h}. {} new pictures in the last second. A still screen needs fewer", f.fps()),
+            Some(s) if s.w > 0 => format!("{} watching. Sending {} x {}, {} pictures and {:.1} Mbit in the last second. {}\nMade by: {}{}", s.lookers, s.w, s.h, s.fps, s.bits as f32 / 1e6, if s.held { "Held back because the connection can't keep up" } else { "A still screen needs fewer" }, s.by, s.why.map_or(String::new(), |w| format!(" ({w})"))),
+            Some(_) => "Nobody is watching yet, so nothing is sent".into(),
+            _ => format!("{w} x {h}"),
         };
         Some((name, format!("{tall} {}", f.quality.fps), words))
     }
@@ -222,6 +230,7 @@ impl App {
             row(ui, "Sharpness", &mut |ui| { seg(ui, "shq", &mut self.prefs.quality, &TALLS); });
             row(ui, "Smoothness", &mut |ui| { seg(ui, "shf", &mut self.prefs.fps, &RATES); label(ui, ["Saves the most, for slides and reading", "Fine for most things", "For games and video"][self.prefs.fps.min(2)], 13.5, W::R, p.sub); });
             row(ui, "Sound", &mut |ui| self.sound_pick(ui));
+            row(ui, "Upload limit", &mut |ui| { let mut k = UP.iter().position(|x| *x == self.prefs.up_limit).unwrap_or(0); if seg(ui, "shu", &mut k, &["Automatic", "2 Mbit", "4 Mbit", "8 Mbit", "15 Mbit"]) { self.prefs.up_limit = UP[k] } });
             row(ui, "Mouse pointer", &mut |ui| { toggle(ui, &mut self.prefs.pointer, "Show my mouse pointer"); label(ui, "Show it to everyone watching", 13.5, W::R, p.sub); });
             ui.add_space(6.0);
             let ok = self.eyes.pick.is_some();
@@ -323,6 +332,7 @@ impl App {
     pub fn paint_share(&self, q: &Painter, r: Rect, who: usize, round: impl Into<CornerRadius> + Copy) {
         if who == ME && self.my_screen(q, r, round) { return }
         if self.real() && who != ME {
+            if !self.watched(who) { q.rect_filled(r, round, pal().side); return }
             match self.picture_of(who, SCREEN) { Some(t) => cover(q, r, t, round.into(), false), None => { q.rect_filled(r, round, pal().side); q.text(r.center(), Align2::CENTER_CENTER, "Waiting for the picture", font(15.0, W::S), pal().sub); } }
             return;
         }

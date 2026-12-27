@@ -6,7 +6,7 @@ use crate::log::{Entry, Key, Part, What, talk};
 use crate::store::{Bond, Friend, Store};
 use crate::voice::Voices;
 use crate::{Call, Hurry, News, Opts, SMALL};
-use iroh::endpoint::{Connection, QuicTransportConfig, RelayMode, presets};
+use iroh::endpoint::{Connection, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use crate::log::Conv;
@@ -47,7 +47,8 @@ pub struct Net {
     pub(crate) store: Arc<Store>, secret: SecretKey, me: Key, opts: Opts,
     ep: Mutex<Option<Endpoint>>, pub(crate) peers: Mutex<HashMap<Key, Peer>>, dials: Mutex<HashMap<Key, Dial>>,
     look: Mutex<(String, Vec<u8>, u8, Option<[u8; 32]>)>, news: Mutex<std::sync::mpsc::Sender<News>>, wake: Box<dyn Fn(Hurry) + Send + Sync>,
-    pub voices: Arc<Voices>, pub(crate) line: Mutex<HashSet<Key>>, pub(crate) stays: Mutex<Vec<Stay>>, spaces: Mutex<HashMap<Conv, Space>>, pub(crate) shows: Mutex<HashMap<u8, Arc<crate::show::Show>>>, pub(crate) viewer: Mutex<Option<crate::show::Viewer>>, pub(crate) gets: Mutex<HashMap<[u8; 32], Arc<crate::files::Get>>>, serial: AtomicU64, poke: Notify, fetching: Semaphore, seeking: Mutex<HashSet<[u8; 32]>>, shut: AtomicBool, pub(crate) rt: tokio::runtime::Handle,
+    pub voices: Arc<Voices>, pub(crate) line: Mutex<HashSet<Key>>, /// Who opened my screen, and whose I opened.
+    pub(crate) viewers: Mutex<HashSet<Key>>, pub(crate) watched: Mutex<HashSet<Key>>, pub(crate) stays: Mutex<Vec<Stay>>, spaces: Mutex<HashMap<Conv, Space>>, pub(crate) shows: Mutex<HashMap<u8, Arc<crate::show::Show>>>, pub(crate) viewer: Mutex<Option<crate::show::Viewer>>, pub(crate) gets: Mutex<HashMap<[u8; 32], Arc<crate::files::Get>>>, serial: AtomicU64, poke: Notify, fetching: Semaphore, seeking: Mutex<HashSet<[u8; 32]>>, shut: AtomicBool, pub(crate) rt: tokio::runtime::Handle,
 }
 
 pub(crate) fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -65,7 +66,7 @@ pub fn picture(k: &str, v: &[u8]) -> Option<Part> { if k.starts_with("info/pic")
 impl Net {
     pub fn start(rt: &tokio::runtime::Runtime, store: Arc<Store>, secret: SecretKey, opts: Opts, news: std::sync::mpsc::Sender<News>, wake: Box<dyn Fn(Hurry) + Send + Sync>) -> Arc<Self> {
         let stays = store.get::<Vec<Stay>>("stays").unwrap_or_default();
-        let n = Arc::new(Self { me: *secret.public().as_bytes(), store, secret, opts, ep: Mutex::default(), peers: Mutex::default(), dials: Mutex::default(), look: Mutex::default(), news: Mutex::new(news), wake, voices: Arc::default(), line: Mutex::default(), stays: Mutex::new(stays), spaces: Mutex::default(), shows: Mutex::default(), viewer: Mutex::default(), gets: Mutex::default(), serial: AtomicU64::new(1), poke: Notify::new(), fetching: Semaphore::new(3), seeking: Mutex::default(), shut: AtomicBool::new(false), rt: rt.handle().clone() });
+        let n = Arc::new(Self { me: *secret.public().as_bytes(), store, secret, opts, ep: Mutex::default(), peers: Mutex::default(), dials: Mutex::default(), look: Mutex::default(), news: Mutex::new(news), wake, voices: Arc::default(), line: Mutex::default(), viewers: Mutex::default(), watched: Mutex::default(), stays: Mutex::new(stays), spaces: Mutex::default(), shows: Mutex::default(), viewer: Mutex::default(), gets: Mutex::default(), serial: AtomicU64::new(1), poke: Notify::new(), fetching: Semaphore::new(3), seeking: Mutex::default(), shut: AtomicBool::new(false), rt: rt.handle().clone() });
         for s in hold(&n.stays).clone() { if s.state == Step::Said(true) { hold(&n.spaces).insert(s.conv, Space::of(&s.conv, &n.store.all(&s.conv))); } }
         rt.spawn(n.clone().run());
         n.go_on();
@@ -78,7 +79,7 @@ impl Net {
     }
 
     async fn bind(&self) -> Result<Endpoint, String> {
-        let t = QuicTransportConfig::builder().keep_alive_interval(Duration::from_secs(4)).max_idle_timeout(Some(Duration::from_secs(16).try_into().map_err(|_| "timeout")?)).datagram_receive_buffer_size(Some(256 << 10)).build();
+        let t = crate::pace::transport();
         let b = if self.opts.folder.is_some() { Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).clear_ip_transports().bind_addr("127.0.0.1:0").map_err(|e| e.to_string())? } else { Endpoint::builder(presets::N0) };
         b.secret_key(self.secret.clone()).alpns(vec![ALPN.to_vec()]).transport_config(t).bind().await.map_err(|e| e.to_string())
     }
@@ -181,7 +182,7 @@ impl Net {
         let (n, c2) = (self.clone(), c.clone());
         let extra = tokio::spawn(async move {
             loop { tokio::select! {
-                d = c2.read_datagram() => { let Ok(d) = d else { break }; if hold(&n.line).contains(&who) { n.voices.heard(who, &d) } }
+                d = c2.read_datagram() => { let Ok(d) = d else { break }; if hold(&n.line).contains(&who) { if d.first() != Some(&2) || hold(&n.watched).contains(&who) { n.voices.heard(who, &d) } } }
                 s = c2.accept_bi() => { let Ok((tx, rx)) = s else { break }; let n = n.clone(); tokio::spawn(async move { let _ = n.hand_over(who, tx, rx).await; }); }
                 s = c2.accept_uni() => { let Ok(rx) = s else { break }; let n = n.clone(); tokio::spawn(async move { n.watch(who, rx).await; }); }
             } }
@@ -539,7 +540,7 @@ impl Net {
     pub fn line(self: &Arc<Self>, who: &[Key]) {
         let new: HashSet<Key> = who.iter().copied().collect();
         let was = std::mem::replace(&mut *hold(&self.line), new.clone());
-        for k in was.difference(&new) { self.voices.forget(k); }
+        for k in was.difference(&new) { self.voices.forget(k); hold(&self.viewers).remove(k); hold(&self.watched).remove(k); }
         for s in hold(&self.shows).values() { s.only(&new) }
         if new.is_empty() { return self.voices.stop() }
         if !was.is_empty() { return }
@@ -549,7 +550,7 @@ impl Net {
         self.rt.spawn(async move {
             // Looked up each time, so a call survives a connection being made anew.
             while let Some(p) = rx.recv().await {
-                let to: Vec<Connection> = { let l = hold(&n.line).clone(); let p = hold(&n.peers); l.iter().filter_map(|k| p.get(k).map(|p| p.conn.clone())).collect() };
+                let to: Vec<Connection> = { let l: Vec<Key> = if p.first() == Some(&2) { n.eager(crate::show::SCREEN) } else { hold(&n.line).iter().copied().collect() }; let p = hold(&n.peers); l.iter().filter_map(|k| p.get(k).map(|p| p.conn.clone())).collect() };
                 let p: bytes::Bytes = p.into();
                 for c in to { let _ = c.send_datagram(p.clone()); }
             }

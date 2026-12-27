@@ -63,6 +63,9 @@ pub enum Att {
     Voice(std::sync::Arc<crate::audio::Voice>),
     /// An event from the sign-ups app, by id. Always shows its current state.
     Event(usize),
+    /// The same from a server shared with friends.
+    #[serde(skip)]
+    Plan(Box<crate::plans::Plan>),
     Loop(usize),
     Sticker(usize),
     Poll(Poll),
@@ -193,7 +196,9 @@ pub struct BoardCard { #[serde(default)] pub id: usize, pub title: String, pub t
 #[derive(Clone)]
 #[derive(Serialize, Deserialize)]
 #[serde(bound(deserialize = "'de: 'static"))]
-pub struct Event { pub id: usize, pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool }
+pub struct Event { pub id: usize, pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool,
+    /// People from outside of the server, and in a copy how many places are taken by others.
+    #[serde(default)] pub guests: Vec<crate::plans::Guest>, #[serde(default)] pub more: Vec<u32> }
 #[derive(Clone)]
 #[derive(Serialize, Deserialize)]
 pub struct Slot { pub name: String, pub icon: &'static str, pub max: u32 }
@@ -234,7 +239,7 @@ pub fn perm(name: &str) -> usize { PERMS.iter().flat_map(|g| g.1).position(|p| p
 
 impl Event {
     pub fn when(&self) -> String { { let d = crate::views::apps::week()[self.day % 7]; format!("{} at {}", d.format("%A, %B %-d"), self.time) } }
-    pub fn count(&self, slot: usize) -> u32 { self.signed.iter().filter(|x| x.1 == slot).count() as u32 }
+    pub fn count(&self, slot: usize) -> u32 { self.signed.iter().filter(|x| x.1 == slot).count() as u32 + self.more.get(slot).copied().unwrap_or(0) }
     /// Places filled and places there are.
     pub fn filled(&self) -> (u32, u32) { ((0..self.slots.len()).map(|k| self.count(k).min(self.slots[k].max)).sum(), self.slots.iter().map(|s| s.max).sum()) }
     /// Where things stand, in a sentence or two, ready to send.
@@ -486,9 +491,9 @@ impl Data {
         ];
         let slots = |a, b, c, d| vec![slot("Shield", i::SHIELD, a), slot("Mender", i::FIRST_AID, b), slot("Blade", i::SWORD, c), slot("Scout", i::COMPASS, d)];
         let events = vec![
-            Event { id: 1, title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into(), banner: 1, reserve: true, multi: false },
-            Event { id: 2, title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into(), banner: 3, reserve: true, multi: false },
-            Event { id: 3, title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false },
+            Event { id: 1, title: "Lantern Run".into(), day: 4, time: "6:00 PM".into(), slots: slots(2, 3, 4, 1), signed: vec![(1, 0), (0, 1), (10, 2), (6, 3), (8, 2), (15, 2), (4, 2)], note: "Bring two lamp oils each. We go in by the sluice gate.".into(), banner: 1, reserve: true, multi: false, guests: vec![], more: vec![] },
+            Event { id: 2, title: "Learners' night".into(), day: 5, time: "7:30 PM".into(), slots: slots(1, 2, 3, 1), signed: vec![(10, 0), (8, 1)], note: "Slow pace, lots of talking, no blame.".into(), banner: 3, reserve: true, multi: false, guests: vec![], more: vec![] },
+            Event { id: 3, title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false, guests: vec![], more: vec![] },
         ];
         let docs = vec![
             Doc { id: 0, title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },

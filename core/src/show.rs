@@ -33,6 +33,8 @@ impl Show {
         }
         most
     }
+    /// How many are looking. With nobody, there is no need to make any pictures.
+    pub fn lookers(&self) -> usize { self.net.upgrade().map_or(0, |n| n.eager(self.kind).len()) }
     /// Whether the next picture has to stand on its own. Asking takes the wish away.
     pub fn wants_key(&self) -> bool { self.key.swap(false, Relaxed) }
     /// There and back to the one furthest away, in milliseconds.
@@ -41,8 +43,10 @@ impl Show {
         let Some(net) = self.net.upgrade() else { return };
         let n = self.n.fetch_add(1, Relaxed) + 1;
         let data = Arc::new(data);
-        let who: Vec<Key> = hold(&net.line).iter().copied().collect();
+        let who = net.eager(self.kind);
         let mut ways = hold(&self.ways);
+        // Whoever closed it gets nothing more, and holds nobody up.
+        ways.retain(|k, _| who.contains(k));
         for k in who {
             let w = ways.entry(k).or_insert_with(|| Way { out: VecDeque::new(), fresh: true, tx: net.lane(k, self.kind, self.key.clone()) });
             if w.fresh { if !key { self.key.store(true, Relaxed); continue } w.fresh = false }
@@ -67,6 +71,8 @@ impl Eyes {
 }
 
 impl Net {
+    /// Who in the call wants these pictures. A camera is for everyone, a screen only for those who opened it.
+    pub(crate) fn eager(&self, kind: u8) -> Vec<Key> { let w = hold(&self.viewers).clone(); hold(&self.line).iter().filter(|k| kind != SCREEN || w.contains(*k)).copied().collect() }
     pub fn on_pictures(&self, f: Viewer) { *hold(&self.viewer) = Some(f) }
     pub fn unshow(&self, kind: u8) { hold(&self.shows).remove(&kind); }
     pub fn show(self: &Arc<Self>, kind: u8) -> Arc<Show> {
@@ -116,6 +122,8 @@ impl Net {
             if len > BIGGEST || kind[0] > CAMERA || !hold(&self.line).contains(&who) { return None }
             let mut data = vec![0u8; len];
             rx.read_exact(&mut data).await.ok()?;
+            // A screen that nobody here opened is not worth unpacking.
+            if kind[0] == SCREEN && !hold(&self.watched).contains(&who) { self.seen(&who, SCREEN, u32::from_le_bytes(head[4..8].try_into().unwrap())); first = false; continue }
             if let Some(v) = &*hold(&self.viewer) { v(who, Pack { kind: kind[0], n: u32::from_le_bytes(head[4..8].try_into().unwrap()), key: head[8] == 1, first, data }) }
             first = false;
         }

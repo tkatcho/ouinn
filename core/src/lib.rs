@@ -2,6 +2,7 @@
 //! Nothing in here draws anything, so a program without a window can be built on the same thing.
 pub mod files;
 pub mod log;
+mod pace;
 mod net;
 pub mod page;
 pub mod show;
@@ -207,6 +208,9 @@ impl Core {
     pub fn around(&self, c: &Conv) -> Vec<Key> { self.net.around(c) }
     pub fn typing_in(&self, c: &Conv, room: u64) { self.net.typing_in(c, room) }
     pub fn fill(&self, c: &Conv) { self.net.fill(c) }
+    /// Who opened my screen, and whose I opened. Only they get its pictures and sound.
+    pub fn viewers(&self, who: std::collections::HashSet<Key>) { *net::hold(&self.net.viewers) = who }
+    pub fn watching(&self, who: std::collections::HashSet<Key>) { *net::hold(&self.net.watched) = who }
     /// Start sending pictures of one kind to whoever is on the line.
     pub fn show(&self, kind: u8) -> Arc<show::Show> { self.net.show(kind) }
     pub fn unshow(&self, kind: u8) { self.net.unshow(kind) }

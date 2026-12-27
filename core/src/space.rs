@@ -120,7 +120,7 @@ impl Space {
             // How I look is mine to say.
             "who" => a == me,
             "vote" | "sign" => b == me && self.allows(by, may::USE_APPS) || v.is_none() && self.allows(by, may::MANAGE_APPS),
-            "card" | "event" | "doc" | "track" | "juke" => self.allows(by, may::USE_APPS),
+            "card" | "event" | "guest" | "doc" | "track" | "juke" => self.allows(by, may::USE_APPS),
             _ => false,
         }
     }

@@ -1,5 +1,5 @@
 
-**[Download for Windows](https://github.com/tkatcho/kestrel/releases/latest)**: get `porchlight-windows.exe` and start it.
+**[Download for Windows](https://github.com/tkatcho/ouinn/releases/latest)**: get `porchlight-windows.exe` and start it.
 Windows warns the first time, because the app is not signed. Choose "More info", then "Run anyway".
 
 Direct messages, calls and shared servers are real and go straight from computer to computer. There is no company
@@ -9,8 +9,8 @@ server in the middle that keeps anything.
 
     cargo run --release
 
-On Windows, `run.bat` builds it, tests the new build and starts it. A failing test stops it, and the full report is in
-`target\tests.txt`. `run.bat fast` leaves the tests out. By hand: `cargo test --release -p porchlight -p porchlight-core`.
+On Windows, `run.bat` builds and starts it. `test.bat` runs the tests, and puts the full report in `target\tests.txt`.
+By hand: `cargo test --release -p porchlight -p porchlight-core`.
 
 Needs Rust 1.95 or newer (`rustup update stable`). On Windows, use the default MSVC toolchain.
 On Linux you may need `libxkbcommon`, `libasound2-dev` and OpenGL drivers.
@@ -40,8 +40,16 @@ Windows warns about it at the first start, because it is not signed. The note in
   leave them there. A download can be paused, and goes on after a restart.
 - Clear chat, on the right-click menu of a private chat, removes it from this computer for good. If you want, what you
   wrote goes from your friend's computer as well.
+- An event from plans can be sent to any chat as a card, and people sign up right on it. Friends who are not in that
+  server see how many places are taken, but not by whom. Their sign-ups reach the server through whoever sent the card.
 - Links open only after you have seen the address they really lead to.
-- Screens, cameras and drawings go along in calls. The picture gets smaller by itself when the connection cannot keep up.
+- Screens, cameras and drawings go along in calls. A shared screen only goes to people who press Watch. While nobody
+  watches, nothing is captured, packed or sent.
+- Porchlight sends no faster than the line carries, so that games and calls on the same connection are not held up.
+- The picture gets smaller by itself when the connection cannot keep up, or when it starts to slow down everything else
+  on it. The share dialog has an upload limit too.
+- On Windows the graphics card shrinks and packs the picture when it can. Rest the pointer on the name of your own share
+  to see who watches, how much it sends and what made it. Without a card that can, the processor does it.
 
 Your data is in `%LOCALAPPDATA%\Porchlight` on Windows and `~/.local/share/Porchlight` on Linux. Messages are not
 encrypted on your own disk. On Windows the secret key is locked to your Windows account.
@@ -75,7 +83,7 @@ installed when its checksum matches. To publish one, raise `version` in `Cargo.t
 Several apps on the shelf (they say so), invite links, webhooks, phone apps, and big calls that don't lean on
 everyone's upload.
 
-Pictures in calls are made small by the processor. With [NASM](https://nasm.us) installed while building, that takes
+Where the graphics card cannot help, the processor makes the pictures in calls small. With [NASM](https://nasm.us) installed while building, that takes
 about half the work.
 
 `PORCHLIGHT_HOME=folder` runs with its data somewhere else, which is how two copies can run on one computer.
@@ -102,7 +110,10 @@ about half the work.
 | `src/views/call.rs` | Voice, camera tiles, screen share, drawing, pings, reactions |
 | `src/audio.rs` | Microphone and speakers: voice messages, call sounds, microphone test, choosing devices |
 | `src/clean.rs` | Echo removal, noise removal and an even level |
+| `src/plans.rs` | Events inside messages, and signing up on them |
+| `core/src/pace.rs` | How fast to send without slowing down the rest of the line |
 | `src/video.rs` | Making pictures small for sending, and large again |
+| `src/gpu.rs` | Windows: the graphics card shrinks and packs a shared screen |
 | `src/capture.rs` | Real screens, windows and cameras, and the sound of a share |
 | `src/views/share.rs` | Choosing what to share, how sharp, with which sound, and the camera |
 | `vendor/deep_filter` | DeepFilterNet 3, the network that takes noise out of voices |

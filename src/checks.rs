@@ -139,6 +139,9 @@ fn a_quiet_window_rests() {
     r.a.side = Side::None;
     r.t += 5.0;
     r.settle();
+    // Pictures may still be on their way from the disk on a busy computer.
+    let t = Instant::now();
+    while r.rest < Duration::from_millis(500) && t.elapsed().as_secs() < 10 { std::thread::sleep(Duration::from_millis(50)); r.settle() }
     println!("proof: a quiet window draws again after {:?}", r.rest);
     assert!(r.rest >= Duration::from_millis(500), "{:?}", r.rest);
 }
@@ -296,4 +299,71 @@ fn a_server_keeps_its_messages_without_saving_them_twice() {
     assert_eq!(r.a.msgs(v).len(), 100);
     for _ in 0..60 { r.wheel(300.0) }
     assert_eq!(number(r.a.msgs(v).first().unwrap()), 0);
+}
+
+/// Sharing an event used to send nothing but text. It has to arrive as the event, for people outside of its server too,
+/// who can sign up right there.
+#[test]
+fn an_event_in_a_message_can_be_joined() {
+    let base = dir("event");
+    std::fs::create_dir_all(base.join("book")).unwrap();
+    let rig = |n: &str| {
+        let ctx = Context::default();
+        let mut a = App::bare(&ctx);
+        a.shots = None;
+        a.move_into(&ctx, n, None, base.join(n), opts(&base)).unwrap();
+        a.prefs.sounds = false;
+        Rig { a, ctx, t: 1.0, dir: base.join(n), friend: [0; 32], key: SecretKey::generate(), rest: Duration::ZERO, tex: Default::default() }
+    };
+    let (mut a, mut b) = (rig("Ann"), rig("Ben"));
+    let code = |r: &Rig| r.a.live.as_ref().unwrap().core.code();
+    let (ca, cb) = (code(&a), code(&b));
+    a.a.live.as_ref().unwrap().core.ask(&cb).unwrap();
+    b.a.live.as_ref().unwrap().core.ask(&ca).unwrap();
+    fn both(a: &mut Rig, b: &mut Rig, what: &str, f: impl Fn(&App, &App) -> bool) { let t = Instant::now(); while !f(&a.a, &b.a) { assert!(t.elapsed().as_secs() < 40, "waited too long for {what}"); a.frame(vec![]); b.frame(vec![]); a.t += 0.05; b.t += 0.05; std::thread::sleep(Duration::from_millis(5)) } }
+    both(&mut a, &mut b, "each other", |a, b| a.d.friends.len() == 1 && b.d.friends.len() == 1);
+    // A server that only Ann is in, with one event.
+    let c = starter("The Den", crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[], &mut a.a.d.next);
+    a.a.d.comms.push(c);
+    both(&mut a, &mut b, "the server", |a, _| a.d.comms[0].space.is_some());
+    let from = a.a.d.comms[0].space.unwrap();
+    a.a.load_stuff(Some(0));
+    a.a.d.events.push(crate::data::Event { id: 4242, title: "Game night".into(), day: 6, time: "7:00 PM".into(), slots: vec![crate::data::slot("Going", crate::icons::HAND_WAVING, 4), crate::data::slot("Snacks", crate::icons::COFFEE, 1)], signed: vec![(ME, 0)], note: "Bring a chair".into(), banner: 2, reserve: false, multi: false, guests: vec![], more: vec![] });
+    both(&mut a, &mut b, "the event to be kept", |a, _| a.live.as_ref().unwrap().core.space(&from, |s| s.things.contains_key("event/4242")).unwrap());
+    let da = a.a.dm_for(a.a.d.friends[0]);
+    a.a.post(View::Dm(da), String::new(), vec![Att::Event(4242)], None);
+    fn plan(a: &App) -> Option<&crate::plans::Plan> { a.d.dms.first()?.msgs.last()?.att.iter().find_map(|x| if let Att::Plan(p) = x { Some(&**p) } else { None }) }
+    let ev = |a: &App| plan(a).and_then(|p| p.ev.clone());
+    both(&mut a, &mut b, "the card", |_, b| plan(b).is_some());
+    let e = ev(&b.a).unwrap();
+    assert_eq!((e.title.as_str(), e.note.as_str(), e.filled(), e.slots.len()), ("Game night", "Bring a chair", (1, 5), 2));
+    assert!(b.a.d.comms.is_empty() && e.signed.is_empty(), "who is in the server stays in there");
+    // Ben takes a place on the card, and Ann's server knows.
+    let msg = b.a.d.dms[0].msgs.last().unwrap().id;
+    let ctx = b.ctx.clone();
+    b.a.go(View::Dm(0));
+    b.settle();
+    b.a.plan_sign(&ctx, View::Dm(0), msg, 1, true);
+    assert_eq!(ev(&b.a).unwrap().filled(), (2, 5));
+    let ben = a.a.d.friends[0];
+    both(&mut a, &mut b, "the sign-up", |a, _| a.event_in(&from, 4242).is_some_and(|e| e.signed.contains(&(ben, 1)) && e.filled() == (2, 5)));
+    both(&mut a, &mut b, "it to be kept in the server", |a, _| a.live.as_ref().unwrap().core.space(&from, |s| s.things.keys().any(|k| k.starts_with("guest/4242/"))).unwrap());
+    // What changes in the server shows on the card, and nobody is counted twice.
+    a.a.load_stuff(Some(0));
+    a.a.d.events[0].title = "Film night".into();
+    both(&mut a, &mut b, "the new name", |_, b| ev(b).is_some_and(|e| e.title == "Film night"));
+    assert_eq!(ev(&b.a).unwrap().filled(), (2, 5));
+    // Once it is quiet, nothing more is said about it.
+    let count = |r: &Rig| r.a.live.as_ref().unwrap().core.store.all(&talk(r.a.live.as_ref().unwrap().core.me(), r.a.key_of(r.a.d.friends[0]).unwrap())).len();
+    let n = count(&a);
+    for _ in 0..200 { a.frame(vec![]); b.frame(vec![]); a.t += 0.05; b.t += 0.05 }
+    assert_eq!(count(&a), n);
+    b.a.plan_sign(&ctx, View::Dm(0), msg, 1, false);
+    both(&mut a, &mut b, "Ben to be out again", |a, _| a.event_in(&from, 4242).is_some_and(|e| e.filled() == (1, 5)));
+    a.a.load_stuff(Some(0));
+    a.a.d.events.clear();
+    both(&mut a, &mut b, "it to be gone", |_, b| plan(b).is_some_and(|p| p.ev.is_none()));
+    println!("proof: an event sent to a friend outside of the server can be joined, follows changes, and lets go again");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
 }

@@ -25,7 +25,8 @@ pub enum FileKind { File, Picture, Video, /// Length in seconds, and how tall ea
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum Part { File { name: String, len: u64, hash: [u8; 32], kind: FileKind }, /// Ones that every copy of the app has, by number.
-    Loop(u32), Sticker(u32) }
+    Loop(u32), Sticker(u32), /// An event of a server, and how it looks for people who are not in there. What is in that is up to the app.
+    Event { from: Conv, id: u64, body: Vec<u8> } }
 
 /// New kinds go at the end. An older copy keeps and passes on what it does not know, and shows nothing for it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -48,6 +49,10 @@ pub enum What {
     /// Things about a server, by name: its rooms, roles, cards and so on. `None` takes one away.
     Put(Vec<(String, Option<Vec<u8>>)>),
     Admit { who: Key }, Expel { who: Key }, Leave,
+    /// Which places I take in the event that a message carries. Always all of them, so none means I am out.
+    Sign { of: Ref, picks: Vec<u8> },
+    /// How that event looks by now. Nothing when it is gone.
+    Plan { of: Ref, body: Vec<u8> },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -103,7 +108,8 @@ impl Entry {
 /// A message as it stands after everything that happened to it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Said { pub id: Ref, pub order: i64, pub at: i64, pub text: String, pub reply: Option<Ref>, pub quotes: Vec<(String, Ref)>, pub parts: Vec<Part>, pub edited: bool, pub pinned: bool, /// Each reaction and who gave it.
-    pub react: Vec<(String, Vec<Key>)>, pub thread: Vec<Said>, pub poll: Option<Asked> }
+    pub react: Vec<(String, Vec<Key>)>, pub thread: Vec<Said>, pub poll: Option<Asked>, /// Who takes which places in the event it carries, and since when.
+    pub signs: Vec<(Key, Vec<u8>, i64)> }
 
 /// A poll and who picked what.
 #[derive(Clone, PartialEq, Debug)]
@@ -120,7 +126,7 @@ pub fn read_as(entries: &[Entry], keeper: impl Fn(&Key) -> bool) -> Vec<Said> {
     let mut gone = std::collections::HashSet::<Ref>::new();
     for e in v {
         let Some((_, w)) = e.inner() else { continue };
-        let new = |text: String| Said { id: e.key(), order: e.head.order, at: e.head.at, text, reply: None, quotes: vec![], parts: vec![], edited: false, pinned: false, react: vec![], thread: vec![], poll: None };
+        let new = |text: String| Said { id: e.key(), order: e.head.order, at: e.head.at, text, reply: None, quotes: vec![], parts: vec![], edited: false, pinned: false, react: vec![], thread: vec![], poll: None, signs: vec![] };
         match w {
             What::Say { text, reply, quotes, parts } => { at.insert(e.key(), out.len()); out.push(Said { reply, quotes, parts, ..new(text) }) }
             What::Poll { q, opts, until } if (2..=10).contains(&opts.len()) => { at.insert(e.key(), out.len()); out.push(Said { poll: Some(Asked { q, opts: opts.into_iter().map(|o| (o, vec![])).collect(), until }), ..new(String::new()) }) }
@@ -129,6 +135,14 @@ pub fn read_as(entries: &[Entry], keeper: impl Fn(&Key) -> bool) -> Vec<Said> {
                 for o in &mut p.opts { o.1.retain(|x| *x != e.head.by) }
                 if let Some(o) = pick.and_then(|k| p.opts.get_mut(k as usize)) { o.1.push(e.head.by) }
             },
+            What::Sign { of, mut picks } => if let Some(m) = at.get(&of).map(|k| &mut out[*k]) && m.parts.iter().any(|p| matches!(p, Part::Event { .. })) {
+                picks.sort();
+                picks.dedup();
+                picks.truncate(30);
+                m.signs.retain(|s| s.0 != e.head.by);
+                m.signs.push((e.head.by, picks, e.head.order));
+            },
+            What::Plan { of, body: new } if of.by == e.head.by => if let Some(m) = at.get(&of).map(|k| &mut out[*k]) { for p in &mut m.parts { if let Part::Event { body, .. } = p { *body = new.clone() } } },
             // Only the writer can change or remove a message.
             What::Edit { of, text } if of.by == e.head.by => if let Some(m) = at.get(&of).map(|k| &mut out[*k]) { m.text = text; m.edited = true },
             What::Remove { of } if of.by == e.head.by || keeper(&e.head.by) => { gone.insert(of); }
