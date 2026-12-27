@@ -139,8 +139,10 @@ fn a_quiet_window_rests() {
     r.a.side = Side::None;
     r.t += 5.0;
     r.settle();
-    println!("proof: a quiet window draws again after {:?}", r.rest);
-    assert!(r.rest >= Duration::from_millis(500), "{:?}", r.rest);
+    // The network waking up may ask for a picture or two in between, so a single one says little.
+    let rest = middle((0..30).map(|_| { r.frame(vec![]); r.rest }).collect());
+    println!("proof: a quiet window draws again after {rest:.0} ms");
+    assert!(rest >= 500.0, "{rest} ms");
 }
 
 /// P6: a long GIF used to take 460 MB.
@@ -183,6 +185,8 @@ fn pictures_out_of_sight_are_let_go() {
     let mut most = (0, 0);
     let mut seen = std::collections::HashSet::new();
     for _ in 0..500 {
+        // What was opened in the last two seconds always stays. A fast computer would be through all of them by then.
+        std::thread::sleep(Duration::from_millis(100));
         r.wheel(200.0);
         r.wait("pictures", |a| !a.live.as_ref().unwrap().shelf.opening());
         r.frame(vec![]);
