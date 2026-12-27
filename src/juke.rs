@@ -50,8 +50,8 @@ fn test() -> bool { std::env::var_os("PORCHLIGHT_TEST_SONGS").is_some() }
 
 #[derive(Default)]
 pub struct Juke { /// The server I am listening to.
-    pub on: Option<Conv>, pub tuned: HashMap<Key, Conv>, told: Option<Conv>, pub busy: bool, to: Option<Conv>, /// Whose jukebox the open tab showed a moment ago. Coming to one is joining it, going away changes nothing.
-    room: Option<Conv>, wake: bool, web: player::Web, late: f64, /// When to say again where I am.
+    pub on: Option<Conv>, pub tuned: HashMap<Key, Conv>, told: Option<Conv>, pub busy: bool, to: Option<Conv>,
+    wake: bool, web: player::Web, late: f64, /// When to say again where I am.
     again: f64, /// Where the page or a card made room for the picture in this frame, and where it really is.
     pub spot: Option<Rect>, pub seat: Option<Rect>, /// Its page is open, but the picture there is scrolled out of sight.
     pub gone: bool, /// Where the list of channels ends.
@@ -81,11 +81,13 @@ impl App {
             self.d.comms[c].stuff.tracks.push(Track { title: if title.is_empty() { "A song".into() } else { title }, by, len: if test() { 14 } else { 0 }, votes: 1, from: ME, art: art as u8, mine: true, id: self.d.next, vid, at: porchlight_core::now(), fans: vec![ME] });
         }
     }
-    /// Listen to this server's jukebox, or to none. There is only one place to put it, so whoever comes to one leaves the other.
+    /// Listen to this server's jukebox, or to none. Only a click on Listen or Leave does that, never just looking at one. There
+    /// is only one place to put it, so whoever joins one leaves the other.
     pub fn tune(&mut self, ctx: &Context, conv: Option<Conv>) {
         if self.juke.on == conv { return }
         if conv.is_some() && let Some(c) = self.juke.on.and_then(|s| self.comm_by(&s)) { let n = self.d.comms[c].name.clone(); self.say(ctx, format!("You left the jukebox in {n}")) }
         self.juke.bad.clear();
+        self.juke.web.retry();
         (self.juke.on, self.juke.wake, self.juke.late) = (conv, conv.is_some(), 0.0);
     }
     /// The server whose jukebox the open tab shows.
@@ -105,8 +107,6 @@ impl App {
     /// Keep the queue going and the player in step. Runs once a frame.
     pub fn mind_juke(&mut self, ctx: &Context, now: f64) {
         if !self.real() { return }
-        let page = self.juke_page();
-        if page != self.juke.room { self.juke.room = page; if page.is_some() { self.juke.web.retry(); self.tune(ctx, page) } }
         // The server, its jukebox or my way into it is gone.
         if self.juke.on.is_some_and(|s| self.comm_by(&s).and_then(|c| self.juke_room(c).filter(|r| self.sees(c, *r))).is_none()) { self.tune(ctx, None) }
         let on = self.juke.on;

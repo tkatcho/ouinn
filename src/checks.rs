@@ -522,6 +522,8 @@ fn with_jukeboxes(a: &mut Rig, b: &mut Rig, names: &[&str]) -> Vec<porchlight_co
 fn songs(a: &App, c: usize) -> Vec<String> { a.d.comms[c].stuff.tracks.iter().map(|t| t.title.clone()).collect() }
 fn hall(a: &App, s: &porchlight_core::Conv, juke: bool) -> View { let c = a.comm_by(s).unwrap(); View::Chan(c, a.d.comms[c].groups[0].chans[juke as usize].id) }
 
+/// Open a jukebox and press Listen.
+fn listen(r: &mut Rig, s: &porchlight_core::Conv) { let (v, ctx) = (hall(&r.a, s, true), r.ctx.clone()); r.a.go(v); r.a.tune(&ctx, Some(*s)) }
 fn at(x: &App) -> Vec<porchlight_core::Conv> { x.d.comms.iter().filter_map(|c| c.space).filter(|s| x.listeners(s).contains(&ME)).collect() }
 /// Where someone sees the other one listening.
 fn other(x: &App) -> Vec<porchlight_core::Conv> { x.d.comms.iter().filter_map(|c| c.space).filter(|s| x.listeners(s).iter().any(|u| *u != ME)).collect() }
@@ -531,8 +533,7 @@ fn other(x: &App) -> Vec<porchlight_core::Conv> { x.d.comms.iter().filter_map(|c
 fn the_jukebox_goes_on_while_i_look_elsewhere() {
     let (mut a, mut b, base) = two("juke-on");
     let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
-    let v = hall(&a.a, &s[0], true);
-    a.a.go(v);
+    listen(&mut a, &s[0]);
     both(&mut a, &mut b, "the music", |a, b| a.juke.on == Some(s[0]) && other(b) == [s[0]] && a.juke_plays(0).is_some());
     assert!(a.a.juke_away().is_none(), "its page is open");
     let dm = View::Dm(a.a.dm_for(a.a.d.friends[0]));
@@ -591,8 +592,7 @@ fn in_sight(a: &App) -> bool { a.juke.seat.is_some_and(|r| r.width() >= 199.9 &&
 fn the_jukebox_has_a_picture_everywhere() {
     let (mut a, mut b, base) = two("juke-seat");
     let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
-    let v = hall(&a.a, &s[0], true);
-    a.a.go(v);
+    listen(&mut a, &s[0]);
     both(&mut a, &mut b, "the music", |a, _| a.juke_plays(0).is_some());
     a.settle();
     let page = a.a.juke.seat.unwrap();
@@ -643,18 +643,24 @@ fn the_jukebox_has_a_picture_everywhere() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// Coming to a second jukebox leaves the first, for everyone who can see it.
+/// Only Listen joins a jukebox, and joining a second leaves the first, for everyone who can see it.
 #[test]
 fn nobody_is_at_two_jukeboxes() {
     let (mut a, mut b, base) = two("juke-one");
     let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
     let held = |x: &App, c: usize| x.d.comms[c].stuff.now.held.is_some();
     let go = |r: &mut Rig, s: &porchlight_core::Conv, j: bool| { let v = hall(&r.a, s, j); r.a.go(v) };
+    // Looking at one is not joining it.
     go(&mut a, &s[0], true);
+    for _ in 0..20 { beat(&mut a, &mut b); assert!(at(&a.a).is_empty() && other(&b.a).is_empty()) }
+    listen(&mut a, &s[0]);
     both(&mut a, &mut b, "Ann at the first", |a, b| at(a) == [s[0]] && other(b) == [s[0]] && b.juke_plays(0).is_some());
     go(&mut a, &s[0], false);
     beat(&mut a, &mut b);
+    // Nor does looking at a second one take her away from the first.
     go(&mut a, &s[1], true);
+    for _ in 0..20 { beat(&mut a, &mut b); assert!(at(&a.a) == [s[0]] && other(&b.a) == [s[0]] && !held(&a.a, 0)) }
+    listen(&mut a, &s[1]);
     // Neither of them may ever see her at both, not even for a moment.
     let t = Instant::now();
     while other(&b.a) != [s[1]] || !held(&b.a, 0) { assert!(t.elapsed().as_secs() < 40); beat(&mut a, &mut b); assert!(at(&a.a).len() < 2 && other(&b.a).len() < 2) }
@@ -663,7 +669,7 @@ fn nobody_is_at_two_jukeboxes() {
     assert!(held(&a.a, 0) && b.a.juke_plays(0).is_none());
     both(&mut a, &mut b, "the song at the second", |a, b| !held(a, 1) && b.juke_plays(1).is_some());
     // Ben goes to the first. Music plays in both now, and each of them is at one.
-    go(&mut b, &s[0], true);
+    listen(&mut b, &s[0]);
     both(&mut a, &mut b, "each at their own", |a, b| at(a) == [s[1]] && other(a) == [s[0]] && at(b) == [s[0]] && other(b) == [s[1]] && a.juke_plays(0).is_some());
     assert!(a.a.tuned_in(1) && !a.a.tuned_in(0) && !held(&a.a, 0));
     // Another jukebox in a window of its own is only looked at.
@@ -671,7 +677,7 @@ fn nobody_is_at_two_jukeboxes() {
     a.a.popped.push((99, v));
     for _ in 0..20 { beat(&mut a, &mut b); assert_eq!(at(&a.a), [s[1]]) }
     a.a.popped.clear();
-    // Leaving while its page is open lasts until it is opened again.
+    // Leaving lasts until she presses Listen again, also when its page is opened anew.
     let ctx = a.ctx.clone();
     a.a.tune(&ctx, None);
     for _ in 0..20 { beat(&mut a, &mut b) }
@@ -679,6 +685,8 @@ fn nobody_is_at_two_jukeboxes() {
     go(&mut a, &s[1], false);
     beat(&mut a, &mut b);
     go(&mut a, &s[1], true);
+    for _ in 0..20 { beat(&mut a, &mut b); assert!(at(&a.a).is_empty()) }
+    listen(&mut a, &s[1]);
     both(&mut a, &mut b, "her to be back", |a, b| at(a) == [s[1]] && other(b) == [s[1]]);
     // A word that got lost is said again, and a word from outside of a server counts for nothing.
     let ann = a.a.live.as_ref().unwrap().core.me();
@@ -698,8 +706,7 @@ fn a_server_that_goes_mixes_up_no_queues() {
     let names = ["Attic", "Barn", "Cellar"];
     let s = with_jukeboxes(&mut a, &mut b, &names);
     let own = |x: &App| x.d.comms.iter().enumerate().all(|(c, m)| { let l = songs(x, c); l.len() == 2 && l.iter().all(|t| t.starts_with(&m.name)) });
-    let v = hall(&a.a, &s[1], true);
-    a.a.go(v);
+    listen(&mut a, &s[1]);
     both(&mut a, &mut b, "the music", |a, b| at(a) == [s[1]] && other(b) == [s[1]]);
     let v = hall(&a.a, &s[2], false);
     a.a.go(v);
@@ -713,8 +720,7 @@ fn a_server_that_goes_mixes_up_no_queues() {
     let c = a.a.comm_by(&s[1]).unwrap();
     a.a.d.comms[c].groups[0].chans.pop();
     both(&mut a, &mut b, "the end of it", |a, b| a.juke.on.is_none() && at(a).is_empty() && other(b).is_empty());
-    let v = hall(&a.a, &s[2], true);
-    a.a.go(v);
+    listen(&mut a, &s[2]);
     both(&mut a, &mut b, "the other one", |a, _| at(a) == [s[2]]);
     let c = a.a.comm_by(&s[2]).unwrap();
     a.a.leave_space(c);

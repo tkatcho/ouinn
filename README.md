@@ -76,8 +76,8 @@ encrypted on your own disk. On Windows the secret key is locked to your Windows 
 ## Jukebox
 
 Paste a link from YouTube or YouTube Music and vote. The song with most votes is next. Opening the
-jukebox joins in where the song is now. It goes on while you are in other channels, servers or calls, with its picture above
-your name, until you press Leave or open the jukebox of another server. You are only ever at one. A server has one jukebox,
+jukebox only shows it. Press Listen to join in where the song is now. It goes on while you are in other channels, servers or calls, with its picture above
+your name, until you press Leave, or Listen in another server. You are only ever at one. A server has one jukebox,
 and a small note on its icon shows that something is playing. The note is lit where you listen yourself. It plays in
 YouTube's own player, which stays visible while it plays. Some songs may not
 be played outside YouTube. Those are passed over and stay in the list with the reason. The player is only on Windows so far and uses WebView2, which is part of Windows 11.

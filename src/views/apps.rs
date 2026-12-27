@@ -770,7 +770,7 @@ impl App {
                 });
             } else {
                 text_l(ui.painter(), pos2(x, r.top() + 60.0), "Nothing on yet", font(23.0, W::D), p.text, w);
-                let g = ui.painter().layout("Paste a link from YouTube or YouTube Music below and it starts by itself.".into(), font(14.5, W::R), p.sub, w);
+                let g = ui.painter().layout(if on { "Paste a link from YouTube or YouTube Music below and it starts by itself." } else { "Paste a link from YouTube or YouTube Music below, and press Listen to hear it." }.into(), font(14.5, W::R), p.sub, w);
                 ui.painter().galley(pos2(x, r.top() + 82.0), g, p.sub);
                 at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 152.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| toggle = btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SIGN_OUT } else { i::HEADPHONES }), if on { "Leave" } else { "Listen" }, 0.0, 36.0, true).clicked());
             }
