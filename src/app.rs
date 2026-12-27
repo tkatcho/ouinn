@@ -1387,8 +1387,9 @@ impl eframe::App for App {
         self.frame(ui);
         if *SLOW.get_or_init(|| std::env::var_os("PORCHLIGHT_SLOW").is_some()) && t.elapsed().as_millis() > 12 { eprintln!("slow {:?} {:?} {:?} {}", t.elapsed(), self.page, self.view(), self.shots.as_ref().map_or("", |s| s.name())) }
     }
-    /// All that runs while the window is minimized. Without it the queue would stop after the song that is on.
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { if self.juke.on.is_some() && ctx.input(|i| i.viewport().minimized == Some(true)) { self.unseen(ctx) } }
+    /// All that runs while the window is minimized. Without it messages would wait until it is opened, and the queue would
+    /// stop after the song that is on.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { if self.live.is_some() && ctx.input(|i| i.viewport().visible() == Some(false)) { self.unseen(ctx) } }
     /// Turns a held middle button into scrolling, and notices pastes that carry files.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use egui::Event as E;

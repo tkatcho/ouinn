@@ -1,6 +1,6 @@
 # Every version of Porchlight comes from here: the app for Windows and for Arch Linux, and a signed list of the files.
 # To publish one, raise `version` in Cargo.toml on main. A version that is out already is left alone.
-# It needs the secret RELEASE_KEY. The README says what that is, under Updates. Without it everything is built and tested,
+# It needs the secret RELEASE_KEY. The README says what that is, under Updates. Without it the last step fails,
 # and nothing is published.
 name: Release
 on:
@@ -105,20 +105,17 @@ jobs:
           cargo build --release --locked --manifest-path tools/key/Cargo.toml
           cp tools/key/target/release/release-key "$RUNNER_TEMP/release-key"
       - name: Sign the list of files
-        id: sign
         working-directory: files
         env:
           RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
         run: |
           { echo "# Porchlight $VERSION"; sha256sum porchlight-*; } > SHA256SUMS
           cat SHA256SUMS
-          if [ -z "$RELEASE_KEY" ]; then echo "::warning::Everything was built and tested, but the secret RELEASE_KEY is not set, so nothing is published."; exit 0; fi
-          "$RUNNER_TEMP/release-key" sign - SHA256SUMS
+          if [ -z "$RELEASE_KEY" ]; then echo "::error::Everything was built and tested, but it was NOT published: the secret RELEASE_KEY is not set. Set it, then re-run only this job."; exit 1; fi
+          "$RUNNER_TEMP/release-key" sign - SHA256SUMS || { echo "::error::NOT published: what is in the secret RELEASE_KEY is not a release key. Fix it, then re-run only this job."; exit 1; }
           # Apps only trust the key they were built with. Signed with another one, nobody could update.
           "$RUNNER_TEMP/release-key" check ../assets/release-key.der SHA256SUMS
-          echo "done=yes" >> "$GITHUB_OUTPUT"
       - name: Put it on the releases page
-        if: steps.sign.outputs.done == 'yes'
         run: |
           # A draft until everything is there, so no app sees it half done.
           gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Porchlight $VERSION" --generate-notes
