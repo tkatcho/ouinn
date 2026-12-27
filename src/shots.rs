@@ -1,10 +1,22 @@
 //! Screenshot tour for checking the interface without clicking through it.
 //! Run with `PORCHLIGHT_SHOTS=some/folder cargo run` and it saves one PNG per screen.
 use crate::app::*;
-use eframe::egui::{Context, ViewportCommand, pos2, vec2};
+use eframe::egui::{Context, Event, Modifiers, PointerButton, Popup, RawInput, Rect, ViewportCommand, pos2, vec2};
 use std::path::PathBuf;
 
 pub struct Shots { dir: PathBuf, k: usize, wait: u32, only: Option<String> }
+
+thread_local! { /// Where everything with a name was drawn last, while the tour runs.
+    static PLACES: std::cell::RefCell<Option<std::collections::HashMap<String, Rect>>> = const { std::cell::RefCell::new(None) }; }
+pub fn drawn(name: &str, r: Rect) { PLACES.with(|p| if let Some(m) = p.borrow_mut().as_mut() { m.insert(name.to_owned(), r); }) }
+
+/// Screens where the pointer rests on something, by its name, and whether it is clicked first.
+const POINT: &[(&str, &str, bool)] = &[
+    ("rail_hover", "Saltmarsh Runners", false),
+    ("forward", "Forward", false),
+    ("inbox", "Inbox", true),
+    ("inbox_empty", "Inbox", true),
+];
 
 type Setup = fn(&mut App, &Context);
 const TOUR: &[(&str, Setup)] = &[
@@ -58,31 +70,52 @@ const TOUR: &[(&str, Setup)] = &[
     ("light_chat", |a, _| { a.page = Page::App; a.prefs.theme = 1; let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v); a.side = Side::Members }),
     ("light_boards", |a, _| { let v = a.d.comms[0].groups[1].chans[0].id; a.go(View::Chan(0, v)) }),
     ("harbor_chat", |a, _| { a.prefs.theme = 4; let v = a.d.comms[1].groups[0].chans[0].id; a.go(View::Chan(1, v)) }),
+    ("rail_open", |a, _| { a.prefs.theme = 0; a.float.open = false; a.side = Side::Members; a.rail_w = 74.0; let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v) }),
+    ("rail_hover", |a, _| a.rail_w = 220.0),
+    ("forward", |a, _| a.rail_w = 74.0),
+    ("inbox", |_, _| {}),
     ("small", |a, c| { a.prefs.theme = 0; c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(920.0, 600.0))); let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v) }),
+    // What somebody who just started sees. The made-up people don't come back after this.
+    ("inbox_empty", |a, c| { c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1360.0, 860.0))); a.go(View::Friends); a.tabs = vec![View::Friends]; a.cur = 0; a.d.notices.clear(); a.d.dms.clear() }),
+    ("messages_empty", |a, _| { a.float = Default::default(); a.float.open = true }),
 ];
 
 impl Shots {
     pub fn from_env() -> Option<Self> {
         let dir = PathBuf::from(std::env::var_os("PORCHLIGHT_SHOTS")?);
         std::fs::create_dir_all(&dir).ok()?;
+        PLACES.with(|p| *p.borrow_mut() = Some(Default::default()));
         Some(Self { dir, k: 0, wait: 0, only: std::env::var("PORCHLIGHT_ONLY").ok() })
     }
     pub fn name(&self) -> &'static str { TOUR.get(self.k).map_or("", |t| t.0) }
+    fn skips(&self, name: &str) -> bool { self.only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == name)) }
+    /// The pointer goes where the tour wants it, whatever the real one does.
+    pub fn point(&self, raw: &mut RawInput) {
+        raw.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone));
+        let on = POINT.iter().find(|p| p.0 == self.name() && !self.skips(p.0));
+        let at = on.and_then(|p| PLACES.with(|m| m.borrow().as_ref()?.get(p.1).map(|r| r.center())));
+        let Some(pos) = at.filter(|_| self.wait > 2) else { return raw.events.push(Event::PointerGone) };
+        raw.events.push(Event::PointerMoved(pos));
+        if on.is_some_and(|p| p.2) && (self.wait == 4 || self.wait == 5) { raw.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: self.wait == 4, modifiers: Modifiers::NONE }) }
+    }
     pub fn tick(&mut self, ctx: &Context, app: &mut App) {
         ctx.request_repaint();
         let Some((name, setup)) = TOUR.get(self.k) else { ctx.send_viewport_cmd(ViewportCommand::Close); return };
-        let skip = self.only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == *name));
-        if self.wait == 0 { setup(app, ctx) }
-        if self.wait == 13 && crate::art::drawing() { return }
+        let skip = self.skips(name);
+        if self.wait == 0 { Popup::close_all(ctx); setup(app, ctx) }
+        // Notes come and go by themselves and would cover something. Menus need a moment to be all there.
+        app.toast = None;
+        let shot = if POINT.iter().any(|p| p.0 == *name) { 45 } else { 14 };
+        if self.wait == shot - 1 && crate::art::drawing() { return }
         self.wait += 1;
         if skip { if self.wait > 2 { self.k += 1; self.wait = 0 } return }
-        if self.wait == 14 {
+        if self.wait == shot {
             let path = self.dir.join(format!("{:02}_{name}.png", self.k));
             ctx.request_screenshot(move |img| {
                 let raw: Vec<u8> = img.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b(), 255]).collect();
                 let _ = image::save_buffer(path, &raw, img.width() as u32, img.height() as u32, image::ColorType::Rgba8);
             });
         }
-        if self.wait > 17 { self.k += 1; self.wait = 0 }
+        if self.wait > shot + 3 { self.k += 1; self.wait = 0 }
     }
 }

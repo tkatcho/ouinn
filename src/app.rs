@@ -1311,6 +1311,7 @@ impl eframe::App for App {
     /// Turns a held middle button into scrolling, and notices pastes that carry files.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use egui::Event as E;
+        if let Some(s) = &self.shots { s.point(raw) }
         let mut out = Vec::with_capacity(raw.events.len() + 1);
         for e in std::mem::take(&mut raw.events) {
             match e {

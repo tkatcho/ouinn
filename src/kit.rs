@@ -30,6 +30,7 @@ pub fn text_l(p: &Painter, at: Pos2, s: &str, f: FontId, col: Color32, max_w: f3
 
 pub fn named(r: Response, role: Role, name: &str) -> Response {
     r.widget_info(|| WidgetInfo::labeled(role, true, name));
+    crate::shots::drawn(name, r.rect);
     r
 }
 
