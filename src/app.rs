@@ -826,54 +826,48 @@ impl App {
         let named_rail = rw > 120.0;
         Panel::left("rail").exact_size(rw).frame(Frame::new().fill(p.rail)).show_separator_line(false).show(ui, |ui| {
             ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
+                // With names, the backgrounds nearly touch, like those of any other list.
+                let (tall, gap) = if named_rail { (60.0, 2.0) } else { (52.0, 8.0) };
+                ui.spacing_mut().item_spacing.y = gap;
                 ui.add_space(8.0);
                 let v = self.view();
                 let home = matches!(v, View::Friends | View::Dm(_) | View::Store(_));
-                let tile = |ui: &mut Ui, on: bool, name: &str| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(rw, 52.0), Sense::click());
+                // One place in the rail: where its picture goes, and how lit it is. The bar at the edge is long for the open
+                // one and short under the pointer. What is left of it without either says that something is new.
+                let tile = |ui: &mut Ui, on: bool, fresh: bool, name: &str| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(rw, tall), Sense::click());
                     let resp = named(resp, Role::Button, name).on_hover_cursor(CursorIcon::PointingHand);
                     let k = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.12);
-                    let w = 44.0 + 2.0 * k;
-                    let t = Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(w, w * 1.12));
-                    if named_rail && k > 0.0 { ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 12.0, alpha(p.hover, k)); }
-                    if on {
-                        for g in 0..4 { ui.painter().rect_filled(t.expand(3.0 + g as f32 * 2.0), art::arch(w + 8.0 + g as f32 * 4.0), alpha(p.accent, 0.10)); }
-                        ui.painter().rect_stroke(t.expand(2.5), art::arch(w + 5.0), Stroke::new(2.0, p.accent), StrokeKind::Outside);
-                    }
-                    (t, resp, k)
+                    let lit = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.12);
+                    let long = ui.ctx().animate_value_with_time(resp.id.with("bar"), if on { 34.0 } else if resp.hovered() { 16.0 } else if fresh { 8.0 } else { 0.0 }, 0.12);
+                    if named_rail && k > 0.0 { ui.painter().rect_filled(Rect::from_min_max(pos2(r.left() + 9.0, r.top()), pos2(r.right() - 8.0, r.bottom())), 13.0, alpha(p.raised, k * (0.6 + 0.3 * lit))); }
+                    if long > 0.5 { ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.center().y - long * 0.5), pos2(r.left() + 4.0, r.center().y + long * 0.5)), CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, mix(p.text, p.accent, lit)); }
+                    (Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(44.0, 49.0)), resp, k)
                 };
                 let caption = |ui: &Ui, t: Rect, a: &str, b: &str, on: bool| if named_rail {
-                    let (x, w) = (t.left() + 58.0, rw - 82.0);
+                    let (x, w) = (t.left() + 57.0, rw - 88.0);
                     text_l(ui.painter(), pos2(x, t.center().y - if b.is_empty() { 0.0 } else { 9.0 }), a, font(14.5, W::S), if on { p.text } else { p.sub }, w);
                     if !b.is_empty() { text_l(ui.painter(), pos2(x, t.center().y + 10.0), b, font(12.5, W::R), p.faint, w); }
                 };
                 let dm_unread: u32 = self.d.dms.iter().map(|d| d.unread).sum();
-                let (t, r, _) = tile(ui, home, "Home");
-                art::paint_mark(ui.painter(), t, home || r.hovered());
+                let (t, r, k) = tile(ui, home, false, "Home");
+                let t = Rect::from_center_size(t.center(), Vec2::splat(44.0));
+                ui.painter().rect_filled(t, 14.0, if home { p.accent } else { mix(p.raised, p.active, k) });
+                ui.painter().text(t.center(), Align2::CENTER_CENTER, i::HOUSE, if home { ico_fill(23.0) } else { ico(23.0) }, if home { p.accent_ink } else { mix(p.sub, p.text, k) });
                 if dm_unread > 0 { count_badge(ui.painter(), t.right_bottom() - vec2(3.0, 5.0), dm_unread, p.rail) }
                 caption(ui, t, "Home", "", home);
                 if r.clicked() { self.go(View::Friends) }
                 r.on_hover_text("Home and messages");
                 for k in self.rail_dms() {
                     let name = self.dm_title(k);
-                    let (r, resp) = ui.allocate_exact_size(vec2(rw, 52.0), Sense::click());
-                    let resp = named(resp, Role::Button, &format!("Messages from {name}")).on_hover_cursor(CursorIcon::PointingHand);
-                    let open = v == View::Dm(k);
-                    let h = ui.ctx().animate_bool_with_time(resp.id, open || resp.hovered(), 0.12);
-                    if named_rail && h > 0.0 { ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 12.0, alpha(p.hover, h)); }
-                    let c = pos2(r.left() + 37.0, r.center().y);
+                    let (t, resp, h) = tile(ui, v == View::Dm(k), false, &format!("Messages from {name}"));
+                    let c = t.center();
                     let dm = &self.d.dms[k];
                     if dm.with.len() > 1 {
                         for (n, o) in [vec2(-8.0, -6.0), vec2(8.0, 6.0)].into_iter().enumerate() { ui.painter().circle_filled(c + o, 17.0, p.rail); art::paint_avatar(ui.painter(), c + o, 15.0, self.user(dm.with[n]).seed, 0, false); }
                     } else { avatar(ui.painter(), c, 20.0 + 1.5 * h, self.user(dm.with[0]), None) }
-                    if open { ui.painter().circle_stroke(c, 25.0, Stroke::new(2.0, p.accent)); }
                     if dm.unread > 0 { count_badge(ui.painter(), c + vec2(18.0, 17.0), dm.unread, p.rail) }
-                    if named_rail {
-                        let n = dm.unread;
-                        text_l(ui.painter(), pos2(c.x + 35.0, c.y - 9.0), &name, font(14.5, W::S), p.text, rw - 82.0);
-                        text_l(ui.painter(), pos2(c.x + 35.0, c.y + 10.0), &match n { 0 => "Open now".to_owned(), 1 => "1 new message".into(), n => format!("{n} new messages") }, font(12.5, W::R), p.faint, rw - 82.0);
-                    }
+                    caption(ui, t, &name, &match dm.unread { 0 => "Open now".to_owned(), 1 => "1 new message".into(), n => format!("{n} new messages") }, true);
                     if resp.clicked() { self.float.kept = Some(k); self.go(View::Dm(k)) }
                     if resp.middle_clicked() { self.open_tab(View::Dm(k)) }
                     resp.context_menu(|ui| {
@@ -883,18 +877,17 @@ impl App {
                     });
                     if !named_rail { resp.on_hover_text(name); }
                 }
-                let (r, _) = ui.allocate_exact_size(vec2(74.0, 3.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(74.0, 19.0 - 2.0 * gap), Sense::hover());
                 ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(28.0, 2.0)), 1.0, p.line);
                 for c in 0..self.d.comms.len() {
                     let on = Self::comm_of(v) == Some(c);
                     let name = self.d.comms[c].name.clone();
-                    let (t, r, k) = tile(ui, on, &name);
+                    let (t, r, k) = tile(ui, on, self.d.comms[c].unread() && self.d.comms[c].mentions() == 0, &name);
                     let cm = &self.d.comms[c];
                     let q = ui.painter();
                     comm_icon(q, t, cm, 23.0, if cm.muted { 0.5 } else { 0.22 } * (1.0 - k));
                     let m = cm.mentions();
                     if m > 0 { count_badge(q, t.right_bottom() - vec2(3.0, 5.0), m, p.rail) }
-                    else if cm.unread() && !on { q.circle_filled(pos2(5.0, t.center().y), 3.5, p.text); }
                     let talks = self.voices(c);
                     if !talks.is_empty() {
                         let q0 = t.right_top() + vec2(-4.0, 7.0);
@@ -934,7 +927,7 @@ impl App {
                         }); }
                     }); }
                 }
-                let (t, r, h) = tile(ui, false, "Create or import a community");
+                let (t, r, h) = tile(ui, false, false, "Create or import a community");
                 ui.painter().rect_filled(t, art::arch(t.width()), mix(p.side, p.active, h));
                 ui.painter().text(t.center() + vec2(0.0, 2.0), Align2::CENTER_CENTER, i::PLUS, ico(21.0), if r.hovered() { p.accent_text() } else { p.sub });
                 caption(ui, t, "New community", "", r.hovered());
@@ -1025,7 +1018,6 @@ impl App {
                 if resp.clicked() { self.go(to) }
                 if resp.middle_clicked() { self.open_tab(to) }
             }
-                if self.d.dms.is_empty() { self.no_messages(ui, 28.0) }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 label(ui, "Messages", 13.0, W::S, p.sub);
@@ -1033,6 +1025,7 @@ impl App {
             });
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
+                if self.d.dms.is_empty() { self.no_messages(ui, 28.0) }
                 for k in 0..self.d.dms.len() {
                     let resp = self.dm_row(ui, k, v == View::Dm(k), p.side);
                     if resp.clicked() { self.go(View::Dm(k)) }
