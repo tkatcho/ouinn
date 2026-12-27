@@ -2,7 +2,7 @@
 //! Lines that start with "proof" say how fast and how large things are, for comparing versions.
 use crate::app::*;
 use crate::data::{Att, ChanKind, Channel, Group, Msg, hex, starter};
-use crate::live::To;
+use crate::live::{TYPING, To};
 use crate::pages::MOST;
 use eframe::egui::{self, *};
 use eframe::egui::Event;
@@ -269,10 +269,8 @@ fn a_link_never_opens_by_itself() {
     }
 }
 
-/// Messages in a server are kept once, by the core, and are all there after a restart.
-#[test]
-fn a_server_keeps_its_messages_without_saving_them_twice() {
-    let mut r = Rig::new("server", many(1));
+/// Start a server and open a room of it.
+fn server(r: &mut Rig) -> View {
     let mut c = starter("The Shed", crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[], &mut r.a.d.next);
     if c.groups.is_empty() { c.groups.push(Group { id: 71, name: "Talk".into(), open: true, chans: vec![] }) }
     if !c.groups[0].chans.iter().any(|x| x.kind == ChanKind::Text) { c.groups[0].chans.insert(0, Channel { id: 72, name: "hall".into(), icon: crate::icons::HASH, kind: ChanKind::Text, topic: String::new(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] }) }
@@ -282,6 +280,33 @@ fn a_server_keeps_its_messages_without_saving_them_twice() {
     let v = View::Chan(r.a.d.comms.len() - 1, ch);
     r.a.go(v);
     r.settle();
+    v
+}
+
+/// Somebody who stops to think is still typing, for a while. Their message ends it at once.
+#[test]
+fn typing_lasts_through_a_pause() {
+    let mut r = Rig::new("typing", many(1));
+    let room = server(&mut r);
+    let ctx = r.ctx.clone();
+    for v in [View::Dm(0), room] {
+        let to = r.a.to(v).unwrap();
+        let sees = |r: &Rig, at: f64| r.a.under_box(v, at).is_some_and(|u| u == (true, "Friend is typing".into()));
+        let now = r.t;
+        assert!(!sees(&r, now));
+        r.a.live.as_mut().unwrap().typing.insert((to, r.friend), now);
+        assert!(sees(&r, now) && sees(&r, now + TYPING - 0.1) && !sees(&r, now + TYPING + 0.1));
+        let e = Entry::new(&r.key, talk(r.a.live.as_ref().unwrap().core.me(), r.friend), 9, 9, 9, &say("There".into(), vec![]));
+        r.a.heard_from(&ctx, to, vec![e]);
+        assert!(!sees(&r, now));
+    }
+}
+
+/// Messages in a server are kept once, by the core, and are all there after a restart.
+#[test]
+fn a_server_keeps_its_messages_without_saving_them_twice() {
+    let mut r = Rig::new("server", many(1));
+    let v = server(&mut r);
     let to = r.a.to(v).unwrap();
     let ctx = r.ctx.clone();
     for k in 0..150 { r.a.post_live(&ctx, to, format!("Message {k} in here"), vec![], None, vec![]) }
