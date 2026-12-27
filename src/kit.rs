@@ -54,6 +54,40 @@ pub fn icon_btn_ex(ui: &mut Ui, icon: &str, size: f32, tip: &str, on: bool, tint
     if tip.is_empty() { r } else { r.on_hover_text(tip) }
 }
 
+/// An icon on a button as wide as its place. `off` is for something that is switched off and should be noticed.
+pub fn slab(ui: &mut Ui, size: Vec2, icon: &str, tip: &str, on: bool, off: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = named(resp, Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
+    slab_part(ui, r, &resp, (size.y * 0.28) as u8, icon, size.y * 0.56, on, off, true);
+    resp.on_hover_text(tip)
+}
+/// The same with an arrow at its right, which is a button of its own and leads to the choices. Without `solid` the
+/// button only shows under the pointer, and without room there is no arrow. Returns where all of it is, the button, and the arrow.
+pub fn split_slab(ui: &mut Ui, size: Vec2, arrow: f32, icon: &str, tips: (&str, &str), off: bool, solid: bool) -> (Rect, Response, Response) {
+    let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (a, b) = all.split_left_right_at_x(all.right() - arrow);
+    let id = ui.scope_id().with(("split", tips.1));
+    let one = |r: Rect, id: Id, tip: &str| named(ui.interact(r, id, Sense::click()), Role::Button, tip).on_hover_cursor(CursorIcon::PointingHand);
+    let (main, more) = (one(a, id, tips.0), one(b, id.with("more"), tips.1));
+    let k = (size.y * 0.28) as u8;
+    let end = if arrow > 0.0 { 0 } else { k };
+    slab_part(ui, a, &main, CornerRadius { nw: k, sw: k, ne: end, se: end }, icon, size.y * 0.56, false, off, solid);
+    if arrow > 0.0 { slab_part(ui, b, &more, CornerRadius { nw: 0, sw: 0, ne: k, se: k }, i::CARET_DOWN, 11.0, false, false, solid) }
+    if solid && arrow > 0.0 { ui.painter().vline(b.left(), b.y_range().shrink(size.y * 0.25), Stroke::new(1.0, pal().line)); }
+    (all, main.on_hover_text(tips.0), more.on_hover_text(tips.1))
+}
+fn slab_part(ui: &Ui, r: Rect, resp: &Response, cr: impl Into<CornerRadius>, icon: &str, size: f32, on: bool, off: bool, solid: bool) {
+    let p = pal();
+    let cr = cr.into();
+    let h = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.10);
+    let rest = if on { p.active } else if off { mix(p.raised, p.rose, 0.16) } else { mix(p.raised, p.active, 0.7) };
+    let hot = if off { mix(p.raised, p.rose, 0.26) } else { p.active };
+    ui.painter().rect_filled(r, cr, if solid { mix(rest, hot, h) } else { alpha(hot, h) });
+    focus_ring(ui, resp, cr);
+    let col = if off { p.rose } else if on { p.accent_text() } else { mix(p.sub, p.text, if solid { h } else { 1.0 }) };
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, if on || off { ico_fill(size) } else { ico(size) }, col);
+}
+
 pub fn icon_btn(ui: &mut Ui, icon: &str, tip: &str) -> Response {
     icon_btn_ex(ui, icon, 32.0, tip, false, None)
 }
@@ -389,6 +423,15 @@ pub fn fancy(p: &Painter, at: Pos2, s: &str, size: f32, l: &Cosmetics, base: Col
         x += w;
     }
     x - at.x
+}
+
+/// As much of a name as there is room for, and whether that is all of it.
+pub fn fitting(p: &Painter, s: &str, f: &FontId, max_w: f32) -> (String, bool) {
+    let wide = |c: char| p.layout_no_wrap(c.to_string(), f.clone(), Color32::PLACEHOLDER).size().x;
+    if s.chars().map(wide).sum::<f32>() <= max_w { return (s.to_owned(), true) }
+    let mut left = max_w - wide('…');
+    let some: String = s.chars().take_while(|c| { left -= wide(*c); left >= 0.0 }).collect();
+    (some.trim_end().to_owned() + "…", false)
 }
 
 thread_local! { static PEOPLE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) }; }

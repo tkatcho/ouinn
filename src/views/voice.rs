@@ -17,6 +17,9 @@ const UNMUTE: &[(f32, f32)] = &[(246.9, 0.0), (329.6, 0.07)];
 const DEAFEN: &[(f32, f32)] = &[(440.0, 0.0), (329.6, 0.07), (220.0, 0.14)];
 const UNDEAFEN: &[(f32, f32)] = &[(220.0, 0.0), (329.6, 0.07), (440.0, 0.14)];
 
+/// Deafened mutes as well, and hearing again brings back what was before.
+fn deafen((m, d, was): (bool, bool, bool)) -> (bool, bool, bool) { if d { (was, false, was) } else { (true, true, m) } }
+
 impl App {
     /// Voice channels with people in them that I can see: name and people.
     pub fn voices(&self, c: usize) -> Vec<(String, Vec<usize>)> {
@@ -40,18 +43,71 @@ impl App {
         list.len() as f32 * (size + 4.0)
     }
 
+    /// Muted, deafened, and muted before deafening: in the call I am in, or for the next one.
+    pub fn hushed(&self) -> (bool, bool, bool) { self.call.as_ref().map_or((self.prefs.muted, self.prefs.deaf, self.prefs.was_muted), |c| (c.muted, c.deaf, c.was_muted)) }
     pub fn toggle_mute(&mut self) {
         if self.before_test.is_some() { return self.mic_test(false) }
-        let Some(c) = &mut self.call else { return };
+        let (m, d, was) = self.hushed();
         // Speaking means hearing too.
-        if c.muted && c.deaf { c.deaf = false }
-        c.muted = !c.muted;
+        self.set_hush((!m, d && !m, was));
     }
     pub fn toggle_deaf(&mut self) {
         if self.before_test.is_some() { return self.mic_test(false) }
-        let Some(c) = &mut self.call else { return };
-        c.deaf = !c.deaf;
-        if c.deaf { c.was_muted = c.muted; c.muted = true } else { c.muted = c.was_muted }
+        self.set_hush(deafen(self.hushed()));
+    }
+    /// What I set for myself is remembered, for the next call and the next start.
+    fn set_hush(&mut self, to: (bool, bool, bool)) {
+        // Where my role can't talk, being muted isn't my doing. Only deafening is.
+        let mine = self.call.as_ref().and_then(|k| Self::comm_of(k.at)).is_none_or(|c| self.can(c, "Speak"));
+        let keep = (self.prefs.muted, self.prefs.deaf, self.prefs.was_muted);
+        (self.prefs.muted, self.prefs.deaf, self.prefs.was_muted) = if mine { to } else if keep.1 != to.1 { deafen(keep) } else { keep };
+        if let Some(c) = &mut self.call { (c.muted, c.deaf, c.was_muted) = to }
+    }
+
+    /// Mute and deafen, each with an arrow that leads to the devices.
+    pub fn hush_buttons(&mut self, ui: &mut Ui, size: Vec2, arrow: f32, solid: bool) {
+        let (m, d, _) = self.hushed();
+        let mic = split_slab(ui, size, arrow, if m { i::MICROPHONE_SLASH } else { i::MICROPHONE }, (if m { "Unmute" } else { "Mute" }, "Choose a microphone"), m, solid);
+        let ears = split_slab(ui, size, arrow, if d { i::HEADPHONES_SLASH } else { i::HEADPHONES }, (if d { "Undeafen" } else { "Deafen" }, "Choose speakers"), d, solid);
+        if mic.1.clicked() { self.toggle_mute() }
+        if ears.1.clicked() { self.toggle_deaf() }
+        self.device_menu(&mic.2, mic.0, true);
+        self.device_menu(&ears.2, ears.0, false);
+    }
+    fn device_menu(&mut self, b: &Response, by: Rect, mic: bool) {
+        let p = pal();
+        Popup::menu(b).anchor(by).align(RectAlign::TOP_START).width(262.0).show(|ui| {
+            ui.set_width(262.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let (mics, outs) = self.devices(ui);
+            let (list, cur) = if mic { (mics, self.prefs.mic.clone()) } else { (outs, self.prefs.speaker.clone()) };
+            let gone = !cur.is_empty() && !list.is_empty() && !list.contains(&cur);
+            ui.horizontal(|ui| { ui.add_space(10.0); label(ui, if mic { "Microphone" } else { "Speakers" }, 12.5, W::S, p.sub) });
+            let mut pick = None;
+            let mut rows = |ui: &mut Ui| {
+                let rest = list.iter().map(|n| (n.clone(), n.clone()));
+                for (n, words) in std::iter::once((String::new(), "System default".to_owned())).chain(gone.then(|| (cur.clone(), format!("{cur} (unplugged)")))).chain(rest) {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    let resp = named(resp, Role::MenuItem, &words).on_hover_cursor(CursorIcon::PointingHand);
+                    if resp.hovered() || resp.has_focus() { ui.painter().rect_filled(r, 7.0, p.active); }
+                    let on = n == cur;
+                    text_l(ui.painter(), pos2(r.left() + 10.0, r.center().y), &words, font(14.0, if on { W::S } else { W::M }), p.text, r.width() - 44.0);
+                    if on { ui.painter().text(pos2(r.right() - 16.0, r.center().y), Align2::CENTER_CENTER, i::CHECK, ico(15.0), p.accent_text()); }
+                    if resp.clicked() { pick = Some(n) }
+                }
+            };
+            if list.len() > 7 { ScrollArea::vertical().max_height(270.0).show(ui, rows); } else { rows(ui) }
+            if let Some(n) = pick { if mic { self.prefs.mic = n } else { self.prefs.speaker = n } ui.close() }
+        });
+    }
+    /// Microphones and speakers by name, looked for again every few seconds so that something just plugged in shows up.
+    pub fn devices(&self, ui: &Ui) -> (Vec<String>, Vec<String>) {
+        if self.shots.is_some() { return (vec!["Desk microphone".into(), "Headset".into()], vec!["Headset".into(), "Living room speakers".into()]) }
+        let key = Id::unique("looked");
+        let now = ui.input(|i| i.time);
+        if ui.data(|d| d.get_temp::<f64>(key)).is_none_or(|t| now - t > 3.0) { self.audio.look(); ui.data_mut(|d| d.insert_temp(key, now)); }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        self.audio.found()
     }
 
     /// While testing, nobody in the call is heard and nobody hears the test.

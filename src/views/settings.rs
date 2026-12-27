@@ -221,12 +221,7 @@ impl App {
             }
             3 => {
                 head(ui, "Voice and video", "");
-                // Look again every few seconds, so something just plugged in shows up.
-                let key = Id::unique("looked");
-                let now = ui.input(|i| i.time);
-                if ui.data(|d| d.get_temp::<f64>(key)).is_none_or(|t| now - t > 3.0) { self.audio.look(); ui.data_mut(|d| d.insert_temp(key, now)); }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                let (mics, outs) = self.audio.found();
+                let (mics, outs) = self.devices(ui);
                 let pick = |ui: &mut Ui, id: &str, list: &[String], cur: &mut String| {
                     let gone = !cur.is_empty() && !list.is_empty() && !list.contains(cur);
                     ComboBox::from_id_salt(id).width(250.0).truncate().selected_text(if cur.is_empty() { "System default".to_owned() } else if gone { format!("{cur} (unplugged)") } else { cur.clone() }).show_ui(ui, |ui| {

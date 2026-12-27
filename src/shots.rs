@@ -15,6 +15,7 @@ const POINT: &[(&str, &str, bool)] = &[
     ("rail_hover", "Saltmarsh Runners", false),
     ("forward", "Forward", false),
     ("inbox", "Inbox", true),
+    ("me_devices", "Choose a microphone", true),
     ("inbox_empty", "Inbox", true),
 ];
 
@@ -74,7 +75,10 @@ const TOUR: &[(&str, Setup)] = &[
     ("rail_hover", |a, _| a.rail_w = 220.0),
     ("forward", |a, _| a.rail_w = 74.0),
     ("inbox", |_, _| {}),
-    ("small", |a, c| { a.prefs.theme = 0; c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(920.0, 600.0))); let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v) }),
+    ("me_card", |a, c| { let v = a.d.comms[0].groups[2].chans[0].id; a.join(c, View::Chan(0, v)); a.pip = None }),
+    ("me_devices", |_, _| {}),
+    ("me_muted", |a, _| a.toggle_deaf()),
+    ("small", |a, c| { if a.call.is_some() { a.toggle_deaf(); a.leave_call() } a.prefs.theme = 0; c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(920.0, 600.0))); let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v) }),
     // What somebody who just started sees. The made-up people don't come back after this.
     ("inbox_empty", |a, c| { c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1360.0, 860.0))); a.go(View::Friends); a.tabs = vec![View::Friends]; a.cur = 0; a.d.notices.clear(); a.d.dms.clear() }),
     ("messages_empty", |a, _| { a.float = Default::default(); a.float.open = true }),

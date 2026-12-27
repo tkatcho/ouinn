@@ -301,3 +301,74 @@ fn a_server_keeps_its_messages_without_saving_them_twice() {
     for _ in 0..60 { r.wheel(300.0) }
     assert_eq!(number(r.a.msgs(v).first().unwrap()), 0);
 }
+
+/// Muting works before there is a call, is still there after a restart, and the next call starts with it.
+#[test]
+fn a_call_starts_as_muted_as_i_was() {
+    let ctx = Context::default();
+    let mut a = App::bare(&ctx);
+    let room = |a: &App, k: usize| View::Chan(0, a.d.comms[0].groups[2].chans[k].id);
+    let now = |a: &App| { let c = a.call.as_ref().unwrap(); (c.muted, c.deaf) };
+    a.toggle_mute();
+    assert!(a.call.is_none() && a.prefs.muted);
+    let v = room(&a, 0);
+    a.join(&ctx, v);
+    assert_eq!(now(&a), (true, false));
+    // What changes during a call counts for the next one as well.
+    a.toggle_mute();
+    a.leave_call();
+    a.join(&ctx, v);
+    assert_eq!(now(&a), (false, false));
+    a.leave_call();
+    // Deafening mutes too, and hearing again brings back what was before, also with a call in between.
+    for before in [false, true] {
+        assert_eq!(a.prefs.muted, before);
+        a.toggle_deaf();
+        assert_eq!(a.hushed(), (true, true, before));
+        a.join(&ctx, v);
+        assert_eq!(now(&a), (true, true));
+        a.toggle_deaf();
+        assert_eq!(now(&a), (before, false));
+        a.leave_call();
+        if !before { a.toggle_mute() }
+    }
+    // Speaking means hearing too.
+    a.toggle_deaf();
+    a.toggle_mute();
+    assert_eq!(a.hushed().0 || a.hushed().1, false);
+}
+
+/// A role that may only listen mutes me, but that isn't what I chose.
+#[test]
+fn being_held_silent_is_not_remembered() {
+    let ctx = Context::default();
+    let mut a = App::bare(&ctx);
+    let v = View::Chan(0, a.d.comms[0].groups[2].chans[0].id);
+    a.d.comms[0].owner = 1;
+    let speak = crate::data::perm("Speak");
+    for r in &mut a.d.comms[0].roles { if r.perms.len() <= speak { r.perms.resize(speak + 1, 1) } r.perms[speak] = 0 }
+    assert!(!a.can(0, "Speak"));
+    a.join(&ctx, v);
+    a.voice_rules(&ctx);
+    assert!(a.call.as_ref().unwrap().muted);
+    a.toggle_deaf();
+    a.toggle_deaf();
+    a.leave_call();
+    assert_eq!(a.hushed(), (false, false, false));
+}
+
+/// Settings from before there was something to remember, and a restart.
+#[test]
+fn older_settings_still_open_and_muting_survives() {
+    let old: crate::app::Prefs = serde_json::from_str(r#"{"theme":3,"mic":"Desk"}"#).unwrap();
+    assert_eq!((old.theme, old.mic.as_str(), old.muted, old.deaf), (3, "Desk", false, false));
+    let mut r = Rig::new("hush", many(1));
+    r.a.toggle_deaf();
+    r.a.save_now();
+    let (d, key) = (r.dir.clone(), r.key.clone());
+    r.a.live = None;
+    r.dir = PathBuf::from("/nowhere/at/all");
+    drop(r);
+    let r = Rig::open(d, key);
+    assert_eq!(r.a.hushed(), (true, true, false));
+}

@@ -103,7 +103,8 @@ pub struct Call {
 pub struct Prefs {
     pub theme: usize, pub custom_bg: [u8; 3], pub custom_accent: [u8; 3], pub zoom: f32, pub compact: bool, pub reduce_motion: bool, pub lite: bool, pub role_colors: usize, pub gap: f32,
     pub input: f32, pub output: f32, /// How loud clips and voice messages are.
-    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub mic: String, pub speaker: String, pub mirror: bool, /// Drawing tools and people under a stream.
+    pub media: f32, pub media_off: bool, pub ptt: bool, pub noise: usize, pub echo: bool, pub quality: usize, pub fps: usize, pub cam: String, pub cam_quality: usize, pub pointer: bool, pub even: bool, pub mic: String, pub speaker: String, /// Muted and deafened by my own hand, and muted before deafening. The next call starts like this.
+    pub muted: bool, pub deaf: bool, pub was_muted: bool, pub mirror: bool, /// Drawing tools and people under a stream.
     pub shelf: bool,
     pub notify: usize, pub sounds: bool, pub flash: bool, pub quiet_on: bool, pub preview_text: bool,
     pub previews: bool, pub autoplay: bool, pub send_enter: usize, pub spell: bool,
@@ -113,7 +114,7 @@ pub struct Prefs {
     pub room: u32, pub room_in: std::collections::BTreeMap<String, u32>, pub tray: bool, pub boot: bool, pub hw: bool, pub dev: bool, pub lang: usize,
 }
 
-impl Default for Prefs { fn default() -> Self { Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
+impl Default for Prefs { fn default() -> Self { Prefs { theme: 0, custom_bg: [40, 30, 52], custom_accent: [255, 140, 160], zoom: 1.0, compact: false, reduce_motion: false, lite: false, role_colors: 0, gap: 1.0, input: 0.8, output: 0.7, media: 0.8, media_off: false, ptt: false, noise: 2, echo: true, quality: 1, fps: 2, even: true, cam: String::new(), cam_quality: 0, pointer: true, mic: String::new(), speaker: String::new(), muted: false, deaf: false, was_muted: false, mirror: true, shelf: true, notify: 1, sounds: true, flash: true, quiet_on: true, preview_text: true, previews: true, autoplay: true, send_enter: 0, spell: true, dm_who: 1, friend_who: 1, activity: true, typing: true, receipts: false, streamer: false, stream_hide: [true, true, true, false], overlay: true, overlay_pos: 0, overlay_alpha: 0.85, room: 1024, room_in: Default::default(), tray: true, boot: false, hw: true, dev: false, lang: 0 } } }
 
 pub struct App {
     pub d: Data,
@@ -1189,68 +1190,84 @@ impl App {
         });
     }
 
+    /// The call I am in, and below it who I am. Both cards stand on the same grid: a round thing at the left, two lines of
+    /// text, a button at the right, and two buttons of the same width underneath.
     fn me_card(&mut self, ui: &mut Ui) {
+        const GAP: f32 = 8.0;
         let p = pal();
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        let card = || Frame::new().fill(p.raised).corner_radius(14).inner_margin(Margin::same(GAP as i8));
+        // The first row, without the button at its end. That one goes into the second rect.
+        let top = |ui: &mut Ui, name: &str| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            let (a, b) = r.split_left_right_at_x(r.right() - 32.0);
+            let a = a.with_max_x(a.right() - 6.0);
+            (a, Rect::from_center_size(b.center(), Vec2::splat(32.0)), named(ui.interact(a, Id::unique(name), Sense::click()), Role::Button, name).on_hover_cursor(CursorIcon::PointingHand))
+        };
+        let half = |ui: &Ui| vec2((ui.available_width() - GAP) * 0.5, 32.0);
+        // Where the round thing and the text go in it.
+        let (face, words) = (17.0, 42.0);
         if let Some(call) = &self.call {
-            let at = call.at;
-            let (_, name) = self.title(at);
-            let place = Self::comm_of(at).map(|c| self.d.comms[c].name.clone()).unwrap_or("Direct call".into());
-            let mut leave = false;
-            Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(9)).show(ui, |ui| {
+            let (at_, cam, sharing) = (call.at, call.cam, call.sharing.is_some());
+            let left = ui.input(|i| i.time) - call.since;
+            ui.ctx().request_repaint_after_secs(1.0 - left.fract() as f32);
+            let (_, name) = self.title(at_);
+            let place = Self::comm_of(at_).map(|c| self.d.comms[c].name.clone()).unwrap_or("Direct call".into());
+            let (place, time) = match self.call_words() { Some(w) => (w.to_owned(), String::new()), None => (place, format!(" · {}", clock(left as f32))) };
+            let (mut leave, mut film, mut share) = (false, false, false);
+            card().show(ui, |ui| {
+                let (r, end, resp) = top(ui, "Return to call");
+                let q = ui.painter();
+                q.text(pos2(r.left() + face, r.center().y), Align2::CENTER_CENTER, i::WIFI_HIGH, ico_fill(20.0), p.leaf);
+                let (x, w) = (r.left() + words, r.width() - words);
+                text_l(q, pos2(x, r.center().y - 9.0), &name, font(14.0, W::S), if resp.hovered() { p.accent_text() } else { p.text }, w);
+                let long = q.layout_no_wrap(time.clone(), font(12.5, W::R), p.sub).size().x;
+                let used = text_l(q, pos2(x, r.center().y + 9.5), &place, font(12.5, W::R), p.sub, w - long);
+                text_l(q, pos2(x + used, r.center().y + 9.5), &time, font(12.5, W::R), p.sub, w);
+                if resp.on_hover_text("Return to call").clicked() { self.go(at_) }
+                at(ui, UiBuilder::new().max_rect(end), |ui| leave = icon_btn_ex(ui, i::PHONE_DISCONNECT, 32.0, "Leave call", false, Some(p.rose)).clicked());
+                let size = half(ui);
                 ui.horizontal(|ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 38.0, 34.0), Sense::click());
-                    let resp = named(resp, Role::Button, "Return to call").on_hover_cursor(CursorIcon::PointingHand);
-                    ui.painter().text(pos2(r.left() + 9.0, r.top() + 9.0), Align2::CENTER_CENTER, i::WIFI_HIGH, ico_fill(15.0), p.leaf);
-                    text_l(ui.painter(), pos2(r.left() + 22.0, r.top() + 9.0), &name, font(14.0, W::S), p.text, r.width() - 22.0);
-                    text_l(ui.painter(), pos2(r.left() + 22.0, r.top() + 27.0), &place, font(12.5, W::R), p.sub, r.width() - 22.0);
-                    if resp.clicked() { self.go(at) }
-                    leave = icon_btn_ex(ui, i::PHONE_DISCONNECT, 32.0, "Leave call", false, Some(p.rose)).clicked();
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let c = self.call.as_mut().unwrap();
-                    if icon_btn_ex(ui, if c.cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, 30.0, if c.cam { "Turn camera off" } else { "Turn camera on" }, c.cam, None).clicked() { let ctx = ui.ctx().clone(); self.cam_button(&ctx) }
-                    let Some(c) = &self.call else { return };
-                    if icon_btn_ex(ui, i::MONITOR_ARROW_UP, 30.0, if c.sharing.is_some() { "Stop sharing" } else { "Share your screen" }, c.sharing.is_some(), None).clicked() { self.share_button() }
+                    film = slab(ui, size, if cam { i::VIDEO_CAMERA } else { i::VIDEO_CAMERA_SLASH }, if cam { "Turn camera off" } else { "Turn camera on" }, cam, false).clicked();
+                    share = slab(ui, size, i::MONITOR_ARROW_UP, if sharing { "Stop sharing" } else { "Share your screen" }, sharing, false).clicked();
                 });
             });
+            if film { let ctx = ui.ctx().clone(); self.cam_button(&ctx) }
+            if share { self.share_button() }
             if leave { self.leave_call() }
         }
-        Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 102.0, 38.0), Sense::click());
-                let resp = named(resp, Role::Button, "Your profile and status").on_hover_cursor(CursorIcon::PointingHand);
-                let me = self.user(ME);
-                avatar(ui.painter(), pos2(r.left() + 18.0, r.center().y), 15.0, me, Some(p.raised));
-                fancy(ui.painter(), pos2(r.left() + 42.0, r.center().y - 8.0), me.name.split(' ').next().unwrap_or(""), 14.0, &me.look, p.text, r.width() - 44.0);
-                text_l(ui.painter(), pos2(r.left() + 42.0, r.center().y + 10.0), STATUSES.iter().find(|s| s.0 == me.status).unwrap().1, font(12.0, W::R), p.sub, r.width() - 44.0);
-                Popup::menu(&resp).width(230.0).align(RectAlign::TOP_START).show(|ui| {
-                    for (s, n) in STATUSES {
-                        let w = ui.available_width();
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-                        let resp = named(resp, Role::MenuItem, n);
-                        if resp.hovered() { ui.painter().rect_filled(r, 7.0, p.active); }
-                        status_dot(ui.painter(), pos2(r.left() + 18.0, r.center().y), 5.0, s, if resp.hovered() { p.active } else { p.raised });
-                        ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, n, font(14.0, W::M), p.text);
-                        if self.user(ME).status == s { ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::CENTER_CENTER, i::CHECK, ico(15.0), p.accent_text()); }
-                        if resp.clicked() { self.d.users[ME].status = s; ui.close() }
-                    }
-                    menu_sep(ui);
-                    if menu_item(ui, i::PALETTE, "Edit profile", "", false).clicked() { *self.i("set") = 1; self.page = Page::Settings }
-                    if menu_item(ui, i::USER_CIRCLE, "View profile", "", false).clicked() { self.show_profile(ui.ctx(), ME, r.right_top()) }
-                    let s = self.prefs.streamer;
-                    if menu_item(ui, i::BROADCAST, if s { "Turn off streamer mode" } else { "Turn on streamer mode" }, "", false).clicked() { self.prefs.streamer = !s }
-                    menu_sep(ui);
-                    if self.real() { if menu_item(ui, i::SIGN_OUT, "Quit Porchlight", "", true).clicked() { crate::door::QUIT.store(true, std::sync::atomic::Ordering::Relaxed); ui.ctx().request_repaint() } }
-                    else if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
-                });
-                let (m, d) = self.call.as_ref().map(|c| (c.muted, c.deaf)).unwrap_or_default();
-                if icon_btn_ex(ui, if m { i::MICROPHONE_SLASH } else { i::MICROPHONE }, 32.0, if m { "Unmute" } else { "Mute" }, false, None).clicked() { if self.call.is_some() { self.toggle_mute() } else { self.say(ui.ctx(), "Join a voice channel first") } }
-                if icon_btn_ex(ui, if d { i::HEADPHONES_SLASH } else { i::HEADPHONES }, 32.0, if d { "Undeafen" } else { "Deafen" }, false, None).clicked() { if self.call.is_some() { self.toggle_deaf() } else { self.say(ui.ctx(), "Join a voice channel first") } }
-                if icon_btn(ui, i::GEAR_SIX, "Settings").clicked() { self.page = Page::Settings }
+        card().show(ui, |ui| {
+            let (r, end, resp) = top(ui, "Your profile and status");
+            let me = self.user(ME);
+            avatar(ui.painter(), pos2(r.left() + face, r.center().y), 16.0, me, Some(p.raised));
+            let (x, w) = (r.left() + words, r.width() - words);
+            let (name, all) = fitting(ui.painter(), &me.name, &name_font(14.0, &me.look), w);
+            fancy(ui.painter(), pos2(x, r.center().y - 9.0), &name, 14.0, &me.look, p.text, w + 1.0);
+            text_l(ui.painter(), pos2(x, r.center().y + 9.5), STATUSES.iter().find(|s| s.0 == me.status).unwrap().1, font(12.5, W::R), p.sub, w);
+            let resp = if all { resp } else { let n = me.name.clone(); resp.on_hover_text(n) };
+            Popup::menu(&resp).width(230.0).align(RectAlign::TOP_START).show(|ui| {
+                for (s, n) in STATUSES {
+                    let w = ui.available_width();
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+                    let resp = named(resp, Role::MenuItem, n);
+                    if resp.hovered() { ui.painter().rect_filled(r, 7.0, p.active); }
+                    status_dot(ui.painter(), pos2(r.left() + 18.0, r.center().y), 5.0, s, if resp.hovered() { p.active } else { p.raised });
+                    ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, n, font(14.0, W::M), p.text);
+                    if self.user(ME).status == s { ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::CENTER_CENTER, i::CHECK, ico(15.0), p.accent_text()); }
+                    if resp.clicked() { self.d.users[ME].status = s; ui.close() }
+                }
+                menu_sep(ui);
+                if menu_item(ui, i::PALETTE, "Edit profile", "", false).clicked() { *self.i("set") = 1; self.page = Page::Settings }
+                if menu_item(ui, i::USER_CIRCLE, "View profile", "", false).clicked() { self.show_profile(ui.ctx(), ME, r.right_top()) }
+                let s = self.prefs.streamer;
+                if menu_item(ui, i::BROADCAST, if s { "Turn off streamer mode" } else { "Turn on streamer mode" }, "", false).clicked() { self.prefs.streamer = !s }
+                menu_sep(ui);
+                if self.real() { if menu_item(ui, i::SIGN_OUT, "Quit Porchlight", "", true).clicked() { crate::door::QUIT.store(true, std::sync::atomic::Ordering::Relaxed); ui.ctx().request_repaint() } }
+                else if menu_item(ui, i::SIGN_OUT, "Sign out", "", true).clicked() { self.modal = Modal_::Confirm("Sign out?".into(), "Your tabs will be here when you come back.".into(), Act::SignOut) }
             });
+            at(ui, UiBuilder::new().max_rect(end), |ui| if icon_btn(ui, i::GEAR_SIX, "Settings").clicked() { self.page = Page::Settings });
+            let size = half(ui);
+            ui.horizontal(|ui| self.hush_buttons(ui, size, 26.0, true));
         });
     }
 
