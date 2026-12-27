@@ -20,6 +20,66 @@ pub struct Guest { pub key: Key, pub name: String, pub picks: Vec<u8>, pub at: i
 pub struct Share { conv: Conv, room: u64, n: u64, from: Conv, id: u64 }
 const MOST: usize = 40;
 
+/// An event being written or changed. Saving takes over only what was changed in it, because others go on signing up, and
+/// may be changing the same event.
+#[derive(Clone)]
+pub struct Draft { pub ev: Event, was: Event, /// Where each role stood when the dialog opened, or nothing for a new one.
+    from: Vec<Option<usize>> }
+impl Draft {
+    pub fn new(ev: Event) -> Self { let from = vec![None; ev.slots.len()]; Self { was: ev.clone(), ev, from } }
+    pub fn of(was: Event) -> Self {
+        let from = was.roles();
+        let mut ev = was.clone();
+        ev.slots = from.iter().map(|k| was.slots[*k].clone()).collect();
+        Self { ev, was, from: from.into_iter().map(Some).collect() }
+    }
+    /// Start over with other roles. People stay where they are in the list, as far as it goes.
+    pub fn set(&mut self, slots: Vec<Slot>) { self.from.resize(slots.len(), None); self.ev.slots = slots }
+    pub fn add(&mut self, s: Slot) { self.ev.slots.push(s); self.from.push(None) }
+    pub fn remove(&mut self, k: usize) { self.ev.slots.remove(k); self.from.remove(k); }
+    /// Nothing may stay without a name or a time.
+    pub fn done(mut self) -> Self {
+        if self.ev.time.trim().is_empty() { self.ev.time = "7:00 PM".into() }
+        for s in &mut self.ev.slots { if s.name.trim().is_empty() { s.name = "Anyone".into() } }
+        self
+    }
+    /// Put the changes into the event as it is by now.
+    pub fn onto(&self, cur: &mut Event) {
+        let (e, was) = (&self.ev, &self.was);
+        if e.title != was.title { cur.title = e.title.clone() }
+        if e.day != was.day { cur.day = e.day }
+        if e.time != was.time { cur.time = e.time.clone() }
+        if e.note != was.note { cur.note = e.note.clone() }
+        if e.banner != was.banner { cur.banner = e.banner }
+        if e.reserve != was.reserve { cur.reserve = e.reserve }
+        if e.multi != was.multi { cur.multi = e.multi }
+        let seen = was.roles();
+        if self.from.iter().copied().eq(seen.iter().map(|k| Some(*k))) && seen.iter().zip(&e.slots).all(|(k, s)| was.slots[*k] == *s) { return }
+        // Where each role from back then stands now. Somebody else may have changed the roles too.
+        let same = cur.slots.len() == was.slots.len() && cur.slots.iter().zip(&was.slots).all(|(a, b)| a.name == b.name);
+        let mut now: HashMap<usize, usize> = HashMap::new();
+        for k in &seen { if let Some(j) = if same { Some(*k) } else { cur.roles().into_iter().find(|j| cur.slots[*j].name == was.slots[*k].name && !now.values().any(|x| x == j)) } { now.insert(*k, j); } }
+        let mut want: Vec<(Slot, Option<usize>)> = vec![];
+        for (s, k) in e.slots.iter().zip(&self.from) {
+            let j = k.and_then(|k| now.get(&k).copied());
+            match (k.map(|k| was.slots[k] == *s), j) { (Some(true), Some(j)) => want.push((cur.slots[j].clone(), Some(j))), (Some(true), None) => {} _ => want.push((s.clone(), j)) }
+        }
+        for j in cur.roles() { if !now.values().any(|x| *x == j) { want.push((cur.slots[j].clone(), Some(j))) } }
+        if want.is_empty() { return }
+        // My own place moves along with its role. Those of others can't, so then the roles stay where they are in the list.
+        let others: HashSet<usize> = cur.signed.iter().filter(|x| x.0 != ME).map(|x| x.1).chain(cur.guests.iter().flat_map(|g| g.picks.iter().map(|p| *p as usize))).filter(|s| *s < cur.slots.len()).collect();
+        if !others.iter().all(|s| want.get(*s).is_some_and(|w| w.1 == Some(*s))) {
+            let mut list: Vec<(Slot, Option<usize>)> = (0..cur.slots.len()).map(|j| match want.iter().position(|w| w.1 == Some(j)) { Some(k) => want.remove(k), None => (Slot { max: 0, ..cur.slots[j].clone() }, Some(j)) }).collect();
+            while list.last().is_some_and(|w| w.0.max == 0 && !others.contains(&w.1.unwrap_or(0))) { list.pop(); }
+            list.append(&mut want);
+            want = list;
+        }
+        let gone = |s: usize| want.iter().position(|w| w.1 == Some(s) && w.0.max > 0);
+        cur.signed = std::mem::take(&mut cur.signed).into_iter().filter_map(|(u, s)| if u == ME { gone(s).map(|s| (u, s)) } else { Some((u, s)) }).collect();
+        cur.slots = want.into_iter().map(|w| w.0).collect();
+    }
+}
+
 /// The copy that travels: the event, and how many places are taken in it. Names stay in the server.
 fn packed(e: &Event, but: &HashSet<usize>) -> Vec<u8> {
     let taken: Vec<u32> = (0..e.slots.len()).map(|k| e.signed.iter().filter(|x| x.1 == k && !but.contains(&x.0)).count() as u32).collect();
@@ -37,15 +97,16 @@ pub fn change(ev: &mut Event, slot: usize, join: bool) {
 }
 
 impl App {
-    /// An event of any server, by its number. The server that is open comes first.
-    pub fn find_event(&self, id: usize) -> Option<(Option<usize>, &Event)> {
-        self.d.events.iter().find(|e| e.id == id).map(|e| (self.stuff_of, e)).or_else(|| self.d.comms.iter().enumerate().find_map(|(c, x)| x.stuff.events.iter().find(|e| e.id == id).map(|e| (Some(c), e))))
+    /// An event by its number alone, as in a link. The server where it was asked for comes first.
+    pub fn find_event(&self, id: usize, near: Option<usize>) -> Option<EventAt> {
+        near.into_iter().chain(0..self.d.comms.len()).filter_map(|c| self.d.comms.get(c)).find(|c| c.stuff.events.iter().any(|e| e.id == id)).map(|c| EventAt(c.key, id))
     }
-    pub fn event_in(&self, from: &Conv, id: usize) -> Option<&Event> { let c = self.comm_by(from)?; if self.stuff_of == Some(c) { &self.d.events } else { &self.d.comms[c].stuff.events }.iter().find(|e| e.id == id) }
-    fn event_in_mut(&mut self, from: &Conv, id: usize) -> Option<&mut Event> { let c = self.comm_by(from)?; if self.stuff_of == Some(c) { &mut self.d.events } else { &mut self.d.comms[c].stuff.events }.iter_mut().find(|e| e.id == id) }
+    pub fn event_at(&self, at: EventAt) -> Option<&Event> { let at = if at.0 == Srv::ANY { self.find_event(at.1, None)? } else { at }; self.d.comms[self.comm_at(at.0)?].stuff.events.iter().find(|e| e.id == at.1) }
+    pub fn event_in(&self, from: &Conv, id: usize) -> Option<&Event> { self.d.comms[self.comm_by(from)?].stuff.events.iter().find(|e| e.id == id) }
+    fn event_in_mut(&mut self, from: &Conv, id: usize) -> Option<&mut Event> { let c = self.comm_by(from)?; self.d.comms[c].stuff.events.iter_mut().find(|e| e.id == id) }
 
     /// What a message says about an event.
-    pub fn event_part(&self, id: usize) -> Option<Part> { let (c, e) = self.find_event(id)?; Some(Part::Event { from: self.d.comms.get(c?)?.space?, id: id as u64, body: packed(e, &HashSet::new()) }) }
+    pub fn event_part(&self, at: EventAt) -> Option<Part> { let e = self.event_at(at)?; Some(Part::Event { from: self.d.comms[self.comm_at(at.0)?].space?, id: e.id as u64, body: packed(e, &HashSet::new()) }) }
     /// The other way round, with whoever signed up on the message. `who` knows people by their key.
     pub fn plan_of(from: &Conv, id: u64, body: &[u8], signs: &[(Key, Vec<u8>, i64)], who: &HashMap<Key, usize>) -> Att {
         let mut ev = unpacked(id as usize, body);
@@ -75,9 +136,8 @@ impl App {
     /// Open the plans of the server that an event belongs to.
     pub fn plan_open(&mut self, from: &Conv, id: usize) {
         let Some(c) = self.comm_by(from) else { return };
-        let Some(x) = self.d.comms[c].groups.iter().flat_map(|g| &g.chans).find(|x| x.kind == ChanKind::App(AppKind::Muster)).map(|x| x.id).filter(|x| self.sees(c, *x)) else { return };
-        self.load_stuff(Some(c));
-        if let Some(k) = self.d.events.iter().position(|e| e.id == id) { *self.i("event") = k }
+        let Some(x) = self.d.comms[c].rooms_of(AppKind::Muster).find(|x| self.sees(c, x.id)).map(|x| x.id) else { return };
+        self.open_item(c, AppKind::Muster, id);
         self.go(View::Chan(c, x));
     }
 

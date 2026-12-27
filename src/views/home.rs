@@ -1,5 +1,6 @@
 //! Friends, the app shelf and the empty tab.
 use crate::app::*;
+use crate::apps::{on_shelf, shelf};
 use crate::art;
 use crate::data::*;
 use crate::icons as i;
@@ -216,9 +217,13 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| field(ui, "store", self.s("store"), "Search apps", Some(i::MAGNIFYING_GLASS), 260.0));
             });
             ui.add_space(10.0);
-            let mut cat = *self.i("store");
-            chips(ui, "store", &mut cat, &APP_CATS);
-            *self.i("store") = cat;
+            // Only the kinds that something is there of.
+            let real = self.real();
+            let cats: Vec<usize> = (0..APP_CATS.len()).filter(|c| *c == 0 || shelf(real).iter().any(|k| on_shelf(*k).is_some_and(|a| a.cat == *c))).collect();
+            let mut at_ = (*self.i("store")).min(cats.len() - 1);
+            chips(ui, "store", &mut at_, &cats.iter().map(|c| APP_CATS[*c]).collect::<Vec<_>>());
+            *self.i("store") = at_;
+            let cat = cats[at_];
             ui.add_space(14.0);
             let q = self.s("store").to_lowercase();
             let mut open = None;
@@ -228,8 +233,8 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 268.0), Sense::hover());
                 let big = Rect::from_min_size(r.min, vec2(w * 0.62 - 7.0, 268.0));
                 let s1 = Rect::from_min_size(pos2(big.right() + 14.0, r.top()), vec2(w * 0.38 - 7.0, 127.0));
-                for (k, rc, line2) in [(0, big, "Plan the whole thing where you already talk about it"), (4, s1, "Votes decide what plays next"), (3, s1.translate(vec2(0.0, 141.0)), "Not available yet")] {
-                    let a = &STORE[k];
+                for (k, rc, line2) in [(0, big, "Plan the whole thing where you already talk about it"), (4, s1, "Votes decide what plays next"), if real { (1, s1.translate(vec2(0.0, 141.0)), "Plans with places to take") } else { (3, s1.translate(vec2(0.0, 141.0)), "Your game server in a channel") }] {
+                    let Some(a) = on_shelf(k) else { continue };
                     let resp = named(ui.interact(rc, ui.scope_id().with(("feat", k)), Sense::click()), Role::Button, a.name).on_hover_cursor(CursorIcon::PointingHand);
                     art::paint_scene(ui.painter(), rc, a.scene, 18);
                     ui.painter().rect_filled(rc, 18.0, Color32::from_black_alpha(if resp.hovered() { 90 } else { 115 }));
@@ -246,10 +251,10 @@ impl App {
                 ui.add_space(20.0);
             }
             let hit = |a: &StoreApp| (cat == 0 || a.cat == cat) && (a.name.to_lowercase().contains(&q) || a.tag.to_lowercase().contains(&q));
-            let mut top: Vec<usize> = (0..STORE.len()).filter(|k| hit(&STORE[*k])).collect();
+            let mut top: Vec<usize> = shelf(self.real()).into_iter().filter(|k| on_shelf(*k).is_some_and(hit)).collect();
             if top.is_empty() { empty(ui, i::STOREFRONT, "No apps by that name", "Try what it does instead, like \"poll\" or \"music\".") }
-            let shelves: Vec<(&str, Vec<usize>)> = if cat == 0 && q.is_empty() {
-                top.sort_by_key(|k| std::cmp::Reverse(STORE[*k].homes));
+            let shelves: Vec<(&str, Vec<usize>)> = if !self.real() && cat == 0 && q.is_empty() {
+                top.sort_by_key(|k| std::cmp::Reverse(on_shelf(*k).map(|a| a.homes)));
                 vec![("Most used", top[..6].to_vec()), ("Rising this week", vec![9, 8, 1]), ("New arrivals", vec![11, 10, 7])]
             } else { vec![("", top)] };
             for (name, list) in shelves {
@@ -259,7 +264,7 @@ impl App {
                 for l in list.chunks(cols) { ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     for &k in l {
-                        let a = &STORE[k];
+                        let Some(a) = on_shelf(k) else { continue };
                         let (r, resp) = ui.allocate_exact_size(vec2(w, 82.0), Sense::click());
                         let resp = named(resp, Role::Button, a.name).on_hover_cursor(CursorIcon::PointingHand);
                         ui.painter().rect_filled(r, 14.0, if resp.hovered() { p.active } else { p.raised });
@@ -268,8 +273,14 @@ impl App {
                         ui.painter().text(t0.center(), Align2::CENTER_CENTER, a.icon, ico_fill(28.0), ink_on(a.color));
                         text_l(ui.painter(), r.min + vec2(80.0, 22.0), a.name, font(15.5, W::B), p.text, w - 100.0);
                         text_l(ui.painter(), r.min + vec2(80.0, 42.0), a.tag, font(13.0, W::R), p.sub, w - 94.0);
-                        ui.painter().text(r.min + vec2(86.0, 61.0), Align2::CENTER_CENTER, i::STAR, ico_fill(12.0), p.accent_text());
-                        if self.real() { let on = app_works(k); ui.painter().rect_filled(Rect::from_center_size(r.min + vec2(86.0, 61.0), Vec2::splat(16.0)), 0.0, if resp.hovered() { p.active } else { p.raised }); text_l(ui.painter(), r.min + vec2(80.0, 61.0), if on { "Ready to use" } else { "Not available yet" }, font(12.5, W::M), if on { p.leaf } else { p.faint }, w - 94.0); } else { text_l(ui.painter(), r.min + vec2(96.0, 61.0), &format!("{:.1} in {} communities", a.stars, short(a.homes)), font(12.5, W::M), p.faint, w - 110.0); }
+                        if self.real() {
+                            // Where I have it already, which is all that is known about who uses it.
+                            let names: Vec<&str> = (0..self.d.comms.len()).filter(|c| self.has_app(*c, k)).map(|c| self.d.comms[c].name.as_str()).collect();
+                            text_l(ui.painter(), r.min + vec2(80.0, 61.0), &if names.is_empty() { "Not in your servers yet".into() } else { format!("In {}", names.join(", ")) }, font(12.5, W::M), if names.is_empty() { p.faint } else { p.leaf }, w - 94.0);
+                        } else {
+                            ui.painter().text(r.min + vec2(86.0, 61.0), Align2::CENTER_CENTER, i::STAR, ico_fill(12.0), p.accent_text());
+                            text_l(ui.painter(), r.min + vec2(96.0, 61.0), &format!("{:.1} in {} communities", a.stars, short(a.homes)), font(12.5, W::M), p.faint, w - 110.0);
+                        }
                         if resp.clicked() { open = Some(k) }
                     }
                 }); ui.add_space(4.0); }
@@ -281,7 +292,8 @@ impl App {
 
     fn store_app(&mut self, ui: &mut Ui, k: usize) {
         let p = pal();
-        let a = &STORE[k];
+        // Something from the shelf that isn't there any more, or in real use never was.
+        let Some(a) = on_shelf(k).filter(|_| shelf(self.real()).contains(&k)) else { return self.store(ui, None) };
         page(ui, 860.0, |ui| {
             if btn_s(ui, Kind::Ghost, Some(i::ARROW_LEFT), "App shelf").clicked() { self.go(View::Store(None)) }
             ui.add_space(6.0);
@@ -298,7 +310,7 @@ impl App {
                     label(ui, a.name, 28.0, W::D, p.text);
                     label(ui, format!("{} by {}", if a.bot { "Bot" } else { "App" }, a.by), 14.0, W::R, p.sub);
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if self.real() && !app_works(k) { label(ui, "Not available yet", 15.0, W::S, p.sub); } else if btn(ui, Kind::Primary, Some(i::PLUS), "Add to a community").clicked() { self.modal = Modal_::Install(k) });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn(ui, Kind::Primary, Some(i::PLUS), "Add to a community").clicked() { self.modal = Modal_::Install(k) });
             });
             ui.add_space(18.0);
             label(ui, a.tag, 20.0, W::B, p.text);
@@ -312,9 +324,11 @@ impl App {
             ui.add_space(12.0);
             label(ui, "What it can do", 17.0, W::B, p.text);
             for n in a.needs { ui.horizontal(|ui| { ui.label(icf(i::CHECK_CIRCLE, 18.0, p.leaf)); label(ui, *n, 15.0, W::R, p.text) }); }
-            ui.add_space(12.0);
-            label(ui, "What people say", 17.0, W::B, p.text);
-            label(ui, "Nobody has written about this one yet. Reviews from your friends will show up here.", 14.5, W::R, p.sub);
+            if !self.real() {
+                ui.add_space(12.0);
+                label(ui, "What people say", 17.0, W::B, p.text);
+                label(ui, "Nobody has written about this one yet. Reviews from your friends will show up here.", 14.5, W::R, p.sub);
+            }
         });
     }
 

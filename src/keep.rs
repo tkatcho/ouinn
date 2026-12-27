@@ -61,13 +61,24 @@ pub struct Kept {
 }
 
 impl App {
+    /// What a conversation is called here. The number of a server stands in it, so it holds when other servers go.
+    pub fn key(&self, v: View) -> String { match v { View::Chan(c, ch) if c < self.d.comms.len() => format!("Chan({}, {ch})", self.d.comms[c].key), v => format!("{v:?}") } }
+    /// In what is saved the place in the list stands there instead, as it always did.
+    fn rekey(&self, k: &str, load: bool) -> String {
+        for (c, cm) in self.d.comms.iter().enumerate() {
+            let (place, own) = (format!("Chan({c}, "), format!("Chan({}, ", cm.key));
+            let (from, to) = if load { (place, own) } else { (own, place) };
+            if let Some(rest) = k.strip_prefix(&from) { return to + rest }
+        }
+        k.to_owned()
+    }
     /// Everything as text, for saving. The parts are only borrowed, so this costs little.
     pub fn as_kept(&self) -> Option<Vec<u8>> {
         #[derive(Serialize)]
-        struct Out<'a> { d: &'a Data, prefs: &'a Prefs, keys: &'a Vec<Option<[u8; 32]>>, tabs: &'a Vec<View>, cur: usize, drafts: HashMap<&'a String, &'a String>, volumes: &'a HashMap<usize, f32>, installed: Vec<(usize, usize)>, last_chan: &'a HashMap<usize, usize>, quiet: Vec<usize> }
+        struct Out<'a> { d: &'a Data, prefs: &'a Prefs, keys: &'a Vec<Option<[u8; 32]>>, tabs: &'a Vec<View>, cur: usize, drafts: HashMap<String, &'a String>, volumes: &'a HashMap<usize, f32>, installed: Vec<(usize, usize)>, last_chan: &'a HashMap<usize, usize>, quiet: Vec<usize> }
         let mut installed: Vec<_> = self.installed.iter().copied().collect();
         installed.sort();
-        serde_json::to_vec(&Out { d: &self.d, prefs: &self.prefs, keys: &self.live.as_ref()?.keys, tabs: &self.tabs, cur: self.cur, drafts: self.drafts.iter().filter(|d| !d.1.trim().is_empty()).collect(), volumes: &self.volumes, installed, last_chan: &self.last_chan, quiet: self.quiet.iter().copied().collect() }).ok()
+        serde_json::to_vec(&Out { d: &self.d, prefs: &self.prefs, keys: &self.live.as_ref()?.keys, tabs: &self.tabs, cur: self.cur, drafts: self.drafts.iter().filter(|d| !d.1.trim().is_empty()).map(|(k, d)| (self.rekey(k, false), d)).collect(), volumes: &self.volumes, installed, last_chan: &self.last_chan, quiet: self.quiet.iter().copied().collect() }).ok()
     }
     pub fn take_kept(&mut self, raw: Vec<u8>) -> bool {
         // Icons and other fixed names are borrowed from the text itself, so it has to stay. It is read once per start.
@@ -78,7 +89,7 @@ impl App {
         self.prefs = k.prefs;
         self.tabs = k.tabs;
         self.cur = k.cur;
-        self.drafts = k.drafts;
+        self.drafts = k.drafts.into_iter().map(|(k, d)| (self.rekey(&k, true), d)).collect();
         self.volumes = k.volumes;
         self.installed = k.installed.into_iter().collect();
         self.last_chan = k.last_chan;

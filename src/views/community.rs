@@ -46,9 +46,9 @@ impl App {
                 if door.clicked() { pick = Some(true) }
                 ui.add_space(44.0);
                 label(ui, "Name", 13.5, W::S, p.sub);
-                field(ui, "cn", &mut cm.name, "Community name", None, w);
+                field(ui, ("cn", cm.key), &mut cm.name, "Community name", None, w);
                 label(ui, "What it is about", 13.5, W::S, p.sub);
-                area_field(ui, "ca", &mut cm.about, "Tell people what to expect", 2, w);
+                area_field(ui, ("ca", cm.key), &mut cm.about, "Tell people what to expect", 2, w);
                 sub_head(ui, "Banner");
                 let own = |ui: &mut Ui, size: Vec2, pic: &Option<std::sync::Arc<crate::media::Pic>>, name: &str| {
                     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -104,8 +104,9 @@ impl App {
                 let w = ui.available_width();
                 let (mut del, mut open) = (None, None);
                 let labels: std::collections::HashMap<usize, String> = { let cm = &self.d.comms[c]; cm.groups.iter().flat_map(|g| &g.chans).map(|x| (x.id, { let s = cm.who(&x.access); if s.chars().count() > 30 { format!("{} roles", x.access.len()) } else { s } })).collect() };
+                let key = self.d.comms[c].key;
                 for (gi, g) in self.d.comms[c].groups.iter_mut().enumerate() {
-                    field(ui, ("gn", gi), &mut g.name, "Group name", Some(i::FOLDER), 260.0);
+                    field(ui, ("gn", key, gi), &mut g.name, "Group name", Some(i::FOLDER), 260.0);
                     for ch in &mut g.chans {
                         Frame::new().fill(p.raised).corner_radius(11).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| ui.horizontal(|ui| {
                             ui.set_width(w - 24.0);
@@ -113,7 +114,7 @@ impl App {
                             ui.label(ic(ch.icon, 19.0, p.sub));
                             ui.add(TextEdit::singleline(&mut ch.name).id(Id::unique(("cname", ch.id))).frame(Frame::NONE).font(font(15.0, W::S)).text_color(p.text).desired_width(160.0));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_btn_ex(ui, i::TRASH, 30.0, "Delete channel", false, None).clicked() { del = Some((ch.id, ch.name.clone())) }
+                                if icon_btn_ex(ui, i::TRASH, 30.0, "Delete channel", false, None).clicked() { del = Some(ch.id) }
                                 if btn_s(ui, Kind::Soft, Some(if ch.access.is_empty() { i::USERS } else { i::LOCK_SIMPLE }), &labels[&ch.id]).on_hover_text("Who can use this").clicked() { open = Some(ch.id) }
                             });
                         }));
@@ -121,7 +122,7 @@ impl App {
                     ui.add_space(12.0);
                 }
                 if let Some(id) = open { self.modal = Modal_::Access(c, id) }
-                if let Some((id, n)) = del { self.modal = Modal_::Confirm(format!("Delete {n}?"), "Everything in it goes too. This cannot be undone.".into(), Act::DeleteChan(c, id)) }
+                if let Some(id) = del { self.ask_drop(c, id) }
             }
             3 => self.members_page(ui, c),
             4 => {
@@ -149,10 +150,10 @@ impl App {
             5 => {
                 ui.horizontal(|ui| { label(ui, "Apps", 28.0, W::D, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.add_space(26.0); if btn(ui, Kind::Primary, Some(i::PLUS), "Add an app").clicked() { self.open_tab(View::Store(None)) } }) });
                 ui.add_space(10.0);
-                let mine: Vec<usize> = (0..STORE.len()).filter(|k| self.has_app(c, *k)).collect();
+                let mine: Vec<usize> = crate::apps::shelf(self.real()).into_iter().filter(|k| self.has_app(c, *k)).collect();
                 if mine.is_empty() { empty(ui, i::PUZZLE_PIECE, "No apps yet", "Add boards, sign-ups, music and more from the app shelf.") }
                 for k in mine {
-                    let a = &STORE[k];
+                    let Some(a) = crate::apps::on_shelf(k) else { continue };
                     card(ui, 14, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -160,7 +161,7 @@ impl App {
                             ui.painter().rect_filled(r, 13.0, a.color);
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, a.icon, ico_fill(25.0), ink_on(a.color));
                             ui.vertical(|ui| { ui.add_space(3.0); ui.spacing_mut().item_spacing.y = 1.0; label(ui, a.name, 16.0, W::B, p.text); label(ui, a.needs.join(", "), 13.5, W::R, p.sub) });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if !self.real() && btn_s(ui, Kind::Danger, None, "Remove").clicked() { self.installed.remove(&(c, k)); self.say(ui.ctx(), format!("Removed {}", a.name)) } if btn_s(ui, Kind::Soft, None, "Details").clicked() { self.go(View::Store(Some(k))) } });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if btn_s(ui, Kind::Danger, None, "Remove").clicked() { if let Some(a) = crate::apps::APPS.get(k) { self.ask_remove(c, a.kind) } else { self.installed.remove(&(c, k)); self.say(ui.ctx(), format!("Removed {}", a.name)) } } if btn_s(ui, Kind::Soft, None, "Details").clicked() { self.go(View::Store(Some(k))) } });
                         });
                     });
                 }
@@ -260,11 +261,12 @@ impl App {
                 });
                 ui.add_space(6.0);
                 if !free { label(ui, "This role is level with or above yours, so you can look but not change it.", 13.5, W::M, p.accent_text()); ui.disable() }
+                let (real, key, hand) = (self.real(), self.d.comms[c].key, self.can(c, "Manage apps"));
                 let role = &mut self.d.comms[c].roles[sel];
                 if everyone { label(ui, "Everyone", 21.0, W::D, p.text); label(ui, "What people can do before they get a role.", 14.5, W::R, p.sub); }
                 else {
                     ui.horizontal(|ui| {
-                        field(ui, ("rn", sel), &mut role.name, "Role name", None, 220.0);
+                        field(ui, ("rn", key, id), &mut role.name, "Role name", None, 220.0);
                         for h in ROLE_COLORS { let (r, resp) = ui.allocate_exact_size(vec2(24.0, 30.0), Sense::click()); let resp = named(resp, Role::RadioButton, "Role color"); ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(19.0, 22.0)), art::arch(19.0), hex(h)); if role.color == hex(h) { ui.painter().rect_stroke(Rect::from_center_size(r.center(), vec2(24.0, 27.0)), art::arch(24.0), Stroke::new(2.0, p.text), StrokeKind::Inside); } if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() { role.color = hex(h) } }
                     });
                     ui.add_space(8.0);
@@ -275,7 +277,11 @@ impl App {
                 for (g, list) in PERMS {
                     sub_head(ui, g);
                     for (a, b) in list {
+                        // Whoever manages channels manages apps, because an app is there through its channel. The old number stays
+                        // in the list, and follows along below as far as I may hand it out.
+                        if real && *a == "Manage apps" { n += 1; continue }
                         let v = &mut role.perms[n];
+                        let had = *v;
                         opt(ui, a, b, |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
                             for (k, icon, tip, col) in [(2u8, i::CHECK, "Yes", p.leaf), (1, i::MINUS, "Not set, ask the role below", p.faint), (0, i::X, "No", p.rose)] {
@@ -287,6 +293,8 @@ impl App {
                                 if resp.on_hover_text(tip).clicked() { *v = k }
                             }
                         });
+                        let now = *v;
+                        if real && *a == "Manage channels" && now != had && (hand || now != 2) { let k = perm("Manage apps"); if let Some(x) = role.perms.get_mut(k) { *x = now } }
                         n += 1;
                     }
                 }

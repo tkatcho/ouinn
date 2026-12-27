@@ -38,7 +38,7 @@ impl App {
     }
     /// Pages of the community settings I may open, by position in the list.
     pub fn may_open(&self, c: usize, page: usize) -> bool {
-        match page { 1 => self.can(c, "Manage roles"), 2 => self.can(c, "Manage channels"), 3 => ["Manage roles", "Remove members", "Ban members"].iter().any(|x| self.can(c, x)), 5 => self.can(c, "Manage apps"), 7 => self.can(c, "See the activity log"), _ => self.can(c, "Manage community") }
+        match page { 1 => self.can(c, "Manage roles"), 3 => ["Manage roles", "Remove members", "Ban members"].iter().any(|x| self.can(c, x)), 2 | 5 => self.can(c, "Manage channels"), 7 => self.can(c, "See the activity log"), _ => self.can(c, "Manage community") }
     }
 
     /// Shown above the channels while trying out a role.

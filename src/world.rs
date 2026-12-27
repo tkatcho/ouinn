@@ -43,21 +43,11 @@ pub fn un<T: DeserializeOwned>(v: &[u8]) -> Option<T> { postcard::from_bytes(v).
 fn short(s: &str, n: usize) -> String { s.chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect() }
 /// Only marks from the icon font. Anything else would stay in memory for good, and there could be no end to it.
 fn mark(s: &str, or: &'static str) -> &'static str { let mut c = s.chars(); match (c.next(), c.next()) { (Some(x), None) if ('\u{e000}'..='\u{f8ff}').contains(&x) => fixed(s), _ => or } }
-const KINDS: [ChanKind; 8] = [ChanKind::Text, ChanKind::News, ChanKind::Voice, ChanKind::App(AppKind::Boards), ChanKind::App(AppKind::Muster), ChanKind::App(AppKind::Pages), ChanKind::App(AppKind::Console), ChanKind::App(AppKind::Jukebox)];
 fn color(c: [u8; 4]) -> Color32 { Color32::from_rgb(c[0], c[1], c[2]) }
 
 impl App {
     fn world(&mut self) -> &mut World { &mut self.live.as_mut().unwrap().world }
     pub fn comm_by(&self, s: &Conv) -> Option<usize> { self.d.comms.iter().position(|c| c.space.as_ref() == Some(s)) }
-
-    /// The boards, sign-ups, pages and songs that are open belong to one server at a time.
-    pub fn load_stuff(&mut self, c: Option<usize>) {
-        if !self.real() || self.stuff_of == c { return }
-        let swap = |a: &mut App, k: usize| if let Some(cm) = a.d.comms.get_mut(k) { let s = &mut cm.stuff; std::mem::swap(&mut s.cards, &mut a.d.cards); std::mem::swap(&mut s.events, &mut a.d.events); std::mem::swap(&mut s.docs, &mut a.d.docs); std::mem::swap(&mut s.tracks, &mut a.d.tracks); std::mem::swap(&mut s.now, &mut a.d.now) };
-        if let Some(k) = self.stuff_of { swap(self, k) }
-        if let Some(k) = c { swap(self, k) }
-        self.stuff_of = c;
-    }
 
     /// A server as names and values, the way it is told to others.
     fn flat(&mut self, c: usize) -> Flat {
@@ -82,7 +72,7 @@ impl App {
             f.insert(format!("group/{}", g.id), b(&(&g.name, k as u32)));
             for (j, x) in g.chans.iter().enumerate() {
                 let list = |v: &Vec<usize>| v.iter().map(|r| *r as u64).collect();
-                f.insert(format!("chan/{}", x.id), b(&Room { name: x.name.clone(), icon: x.icon.into(), kind: KINDS.iter().position(|k| *k == x.kind).unwrap_or(0) as u8, topic: x.topic.clone(), access: list(&x.access), writers: list(&x.writers), away: x.away, group: g.id as u64, pos: j as u32 }));
+                f.insert(format!("chan/{}", x.id), b(&Room { name: x.name.clone(), icon: x.icon.into(), kind: x.kind.wire(), topic: x.topic.clone(), access: list(&x.access), writers: list(&x.writers), away: x.away, group: g.id as u64, pos: j as u32 }));
             }
         }
         for (k, r) in cm.roles.iter().enumerate() {
@@ -139,7 +129,7 @@ impl App {
         rooms.sort_by_key(|r| (r.1.pos, r.0));
         let mut fresh = vec![];
         for (id, r) in rooms {
-            let kind = KINDS.get(r.kind as usize).copied().unwrap_or(ChanKind::Text);
+            let kind = ChanKind::of_wire(r.kind);
             let mut x = old.remove(&id).unwrap_or_else(|| { fresh.push(id); Channel { id, name: String::new(), icon: i::HASH, kind, topic: String::new(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] } });
             let list = |v: Vec<u64>| v.into_iter().map(|r| r as usize).collect();
             (x.name, x.icon, x.kind, x.topic, x.access, x.writers, x.away) = (short(&r.name, 60), mark(&r.icon, i::HASH), kind, short(&r.topic, 300), list(r.access), list(r.writers), r.away);
@@ -241,12 +231,21 @@ impl App {
     }
     /// Take a server out of the window.
     pub fn drop_comm(&mut self, c: usize) {
-        self.load_stuff(None);
         if self.call.as_ref().is_some_and(|k| Self::comm_of(k.at) == Some(c)) { self.leave_call() }
-        self.d.comms.remove(c);
+        // Everything that goes by the place in the list has to move up. What goes by `Srv` stays right by itself.
+        let gone = self.d.comms.remove(c).key;
+        self.open.retain(|k, _| k.1 != gone);
+        self.tags.retain(|k, _| k.1 != gone);
+        let mine = format!("Chan({gone}, ");
+        self.drafts.retain(|k, _| !k.starts_with(&mine));
+        self.reply.retain(|k, _| !k.starts_with(&mine));
+        self.quoted.retain(|k, _| !k.starts_with(&mine));
+        self.pending.retain(|k, _| !k.starts_with(&mine));
+        self.as_role = self.as_role.filter(|r| r.0 != c).map(|r| (if r.0 > c { r.0 - 1 } else { r.0 }, r.1));
         let fix = |v: &View| match *v { View::Chan(x, _) | View::Mod(x) if x == c => None, View::Chan(x, ch) if x > c => Some(View::Chan(x - 1, ch)), View::Mod(x) if x > c => Some(View::Mod(x - 1)), v => Some(v) };
         self.tabs = self.tabs.iter().filter_map(fix).collect();
         self.popped.retain_mut(|x| if let Some(v) = fix(&x.1) { x.1 = v; true } else { false });
+        for h in self.pop_hist.values_mut() { for l in [&mut h.0, &mut h.1] { *l = l.iter().filter_map(fix).collect() } }
         if self.tabs.is_empty() { self.tabs.push(View::Friends) }
         self.cur = self.cur.min(self.tabs.len() - 1);
         if let Some(k) = &mut self.call && let Some(v) = fix(&k.at) { k.at = v }
@@ -303,7 +302,6 @@ impl App {
 
     /// Make a server that lives on everyone's computer out of one that is only in this window.
     fn plant(&mut self, ctx: &Context, c: usize) {
-        self.load_stuff(None);
         let name = self.d.comms[c].name.clone();
         let l = self.live.as_mut().unwrap();
         let conv = match l.core.found(&name) { Ok(x) => x.0, Err(e) => return self.say(ctx, e) };
@@ -328,7 +326,6 @@ impl App {
 
     /// Bring the servers in the window and in the core together, when starting and whenever that changes.
     pub fn learn_spaces(&mut self, ctx: &Context) {
-        self.load_stuff(None);
         let stays = self.live.as_ref().unwrap().core.stays();
         self.world().asked = stays.iter().filter(|s| s.state == Step::Asked).map(|s| s.conv).collect();
         for s in stays.iter().filter(|s| s.state == Step::Gone) { if let Some(c) = self.comm_by(&s.conv) { let n = self.d.comms[c].name.clone(); self.drop_comm(c); self.say(ctx, format!("You are no longer in {n}")) } }
@@ -345,7 +342,6 @@ impl App {
 
     /// Something happened in a server.
     pub fn heard_space(&mut self, ctx: &Context, conv: Conv, new: Vec<Entry>) {
-        self.load_stuff(None);
         if self.comm_by(&conv).is_none() || new.is_empty() { return self.learn_spaces(ctx) }
         // My own changes that nobody knows of yet are compared with how it was before.
         let now = ctx.input(|i| i.time);
@@ -383,13 +379,10 @@ impl App {
             for (u, k) in l.keys.iter().enumerate() { if let Some(k) = k && !self.d.friends.contains(&u) && let Some(x) = self.d.users.get_mut(u) { x.status = if near.contains(k) { Status::Online } else { Status::Offline } } }
             l.world.near = near;
         }
-        let had = self.stuff_of;
-        self.load_stuff(None);
         for c in 0..self.d.comms.len() { if self.d.comms[c].space.is_none() { self.plant(ctx, c) } }
         if now > self.world().plans { self.world().plans = now + 1.5; self.mind_plans(ctx) }
         let all: Vec<Conv> = self.d.comms.iter().filter_map(|c| c.space).collect();
         for s in all { self.tell_changes(ctx, &s, now, false); if self.live.as_ref().unwrap().world.last.is_empty() { self.sign_in(&s) } }
-        self.load_stuff(had.filter(|h| *h < self.d.comms.len()));
         if !self.world().last.is_empty() { ctx.request_repaint_after(std::time::Duration::from_millis(250)) }
     }
 
@@ -405,14 +398,12 @@ impl App {
         let l = self.live.as_ref().unwrap();
         if ban { let _ = l.core.write_in(&s, &What::Put(vec![(format!("ban/{}", hex(&k)), Some(b(&"Banned by a keeper")))])); }
         if let Err(e) = l.core.write_in(&s, &What::Expel { who: k }) { self.say(ctx, e) }
-        self.load_stuff(None);
         self.unflat(ctx, &s);
         self.sort_rooms(&s);
     }
     pub fn hand_to(&mut self, ctx: &Context, c: usize, u: usize) {
         let (Some(s), Some(k)) = (self.space_of(c), self.key_of(u)) else { return };
         let _ = self.live.as_ref().unwrap().core.write_in(&s, &What::Put(vec![("owner".into(), Some(k.to_vec()))]));
-        self.load_stuff(None);
         self.unflat(ctx, &s);
     }
     pub fn leave_space(&mut self, c: usize) {

@@ -119,6 +119,8 @@ impl App {
             self.installed.clear();
             self.last_chan.clear();
             self.drafts.clear();
+            self.open.clear();
+            self.tags.clear();
             *self.i("friends") = 2;
         } else { *self.i("friends") = 1 }
         // Tabs may lead to things that were removed.
@@ -133,9 +135,7 @@ impl App {
         self.d.next = self.d.next.max((core::now() as usize ^ (std::process::id() as usize) << 20).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 26);
         self.show_me();
         self.learn_friends();
-        self.stuff_of = None;
-        if let Some(c) = self.d.comms.iter_mut().find(|c| c.space.is_none()) { (c.stuff.cards, c.stuff.events, c.stuff.docs) = (std::mem::take(&mut self.d.cards), std::mem::take(&mut self.d.events), std::mem::take(&mut self.d.docs)) }
-        self.d.tracks.clear();
+        if let Some(c) = self.d.comms.iter_mut().find(|c| c.space.is_none()) { c.stuff.cards.append(&mut self.d.loose_cards); c.stuff.events.append(&mut self.d.loose_events); c.stuff.docs.append(&mut self.d.loose_docs) }
         self.learn_spaces(ctx);
         let v = self.view();
         self.to_end(v);
@@ -274,7 +274,7 @@ impl App {
                 Att::Voice(v) => file("voice message", Ok(v.packed().to_vec()), FileKind::Voice(v.secs, v.bars.iter().map(|b| (b.clamp(0.0, 1.0) * 255.0) as u8).collect())),
                 Att::Loop(k) => parts.push(Part::Loop(*k as u32)),
                 Att::Sticker(k) => parts.push(Part::Sticker(*k as u32)),
-                Att::Event(id) => match self.event_part(*id) { Some(p) => parts.push(p), None => no = Some("That event isn't there any more".into()) },
+                Att::Event(e) => match self.event_part(*e) { Some(p) => parts.push(p), None => no = Some("That event isn't there any more".into()) },
                 _ => no = Some("That can't be sent to friends yet".into()),
             }
         }
@@ -378,7 +378,7 @@ impl App {
                     // Icons and banners of servers.
                     let l = self.live.as_ref().unwrap();
                     if !l.core.store.carriers(&h).iter().any(|(c, r)| l.core.store.entry(c, *r).is_some_and(|e| matches!(e.what(), Some(What::Put(_))))) { continue }
-                    let had = self.stuff_of; self.load_stuff(None); for s in self.d.comms.iter().filter_map(|c| c.space).collect::<Vec<_>>() { self.unflat(ctx, &s) } self.load_stuff(had)
+                    for s in self.d.comms.iter().filter_map(|c| c.space).collect::<Vec<_>>() { self.unflat(ctx, &s) }
                 }
                 News::Call(k, c) => self.signal(ctx, k, c, now),
                 News::Reach(on) => self.live.as_mut().unwrap().reach = Some(on),
@@ -397,18 +397,12 @@ impl App {
         self.mind_spaces(ctx, now);
         self.mind_faces(ctx);
         self.mind_juke(ctx, now);
-        let c = Self::comm_of(self.view());
-        self.load_stuff(c);
         self.mind_call(ctx, now);
         if now >= self.live.as_ref().unwrap().save_at { self.save_now(); self.live.as_mut().unwrap().save_at = now + 2.0 }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
     pub fn save_now(&mut self) {
-        let had = self.stuff_of;
-        self.load_stuff(None);
-        let raw = self.as_kept();
-        self.load_stuff(had);
-        let Some(raw) = raw else { return };
+        let Some(raw) = self.as_kept() else { return };
         let h = *blake3::hash(&raw).as_bytes();
         let l = self.live.as_mut().unwrap();
         if h != l.saved && l.core.store.put_raw("window", &raw).is_ok() { l.saved = h }

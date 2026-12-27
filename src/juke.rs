@@ -64,26 +64,22 @@ pub fn at(n: &Now) -> i64 { n.held.unwrap_or_else(|| porchlight_core::now() - n.
 pub fn next(tracks: &[Track], but: u64, bad: &HashMap<String, String>) -> Option<usize> { (0..tracks.len()).filter(|k| tracks[*k].id as u64 != but && !bad.contains_key(&tracks[*k].vid)).min_by_key(|k| (-tracks[*k].votes, tracks[*k].at, tracks[*k].id)) }
 
 impl App {
-    pub fn add_song(&mut self, ctx: &Context, conv: Conv) {
-        let s = self.s("juke").trim().to_owned();
-        let Some(id) = find_id(&s) else { return self.say(ctx, "Paste a link from YouTube or YouTube Music") };
-        self.s("juke").clear();
+    pub fn add_song(&mut self, ctx: &Context, conv: Conv, link: &str) -> bool {
+        let Some(id) = find_id(link) else { self.say(ctx, "Paste a link from YouTube or YouTube Music"); return false };
         (self.juke.busy, self.juke.to) = (true, Some(conv));
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || { let _ = tx.send(Back::Song(look_up(&id))); ctx.request_repaint() });
+        true
     }
     pub fn song_found(&mut self, ctx: &Context, r: Result<(String, String, String), String>) {
         self.juke.busy = false;
         let Some(c) = self.juke.to.take().and_then(|s| self.comm_by(&s)) else { return };
         let (vid, title, by) = match r { Ok(x) => x, Err(e) => return self.say(ctx, e) };
-        let had = self.stuff_of;
-        self.load_stuff(Some(c));
-        if self.d.tracks.iter().any(|t| t.vid == vid) { self.say(ctx, "That one is in the queue already") } else {
+        if self.d.comms[c].stuff.tracks.iter().any(|t| t.vid == vid) { self.say(ctx, "That one is in the queue already") } else {
             self.d.next += 1;
             let art = vid.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 10;
-            self.d.tracks.push(Track { title: if title.is_empty() { "A song".into() } else { title }, by, len: if test() { 14 } else { 0 }, votes: 1, from: ME, art: art as u8, mine: true, id: self.d.next, vid, at: porchlight_core::now(), fans: vec![ME] });
+            self.d.comms[c].stuff.tracks.push(Track { title: if title.is_empty() { "A song".into() } else { title }, by, len: if test() { 14 } else { 0 }, votes: 1, from: ME, art: art as u8, mine: true, id: self.d.next, vid, at: porchlight_core::now(), fans: vec![ME] });
         }
-        self.load_stuff(had);
     }
     /// Listen to this server's jukebox, or to none. There is only one place to put it, so whoever comes to one leaves the other.
     pub fn tune(&mut self, ctx: &Context, conv: Option<Conv>) {
@@ -96,14 +92,14 @@ impl App {
     fn juke_page(&self) -> Option<Conv> { let View::Chan(c, ch) = self.view() else { return None }; if self.sees(c, ch) && self.juke_room(c) == Some(ch) { self.space_of(c) } else { None } }
     /// The others at a jukebox. They say so themselves, so only members count.
     fn others(&self, s: &Conv) -> Vec<Key> { self.live.as_ref().and_then(|l| l.core.space(s, |x| self.juke.tuned.iter().filter(|t| t.1 == s && x.members.contains_key(t.0)).map(|t| *t.0).collect())).unwrap_or_default() }
-    pub fn play_song(&mut self, k: Option<usize>) { self.d.now = k.map(|k| Now { song: self.d.tracks[k].id as u64, since: porchlight_core::now(), held: None }).unwrap_or_default() }
+    pub fn play_song(&mut self, c: usize, k: Option<usize>) { self.d.comms[c].stuff.now = k.map(|k| Now { song: self.d.comms[c].stuff.tracks[k].id as u64, since: porchlight_core::now(), held: None }).unwrap_or_default() }
     /// The song that is on goes, and the most wanted one begins.
-    pub fn next_song(&mut self) {
-        let old = self.d.now.song;
-        let n = next(&self.d.tracks, old, &self.juke.bad).map(|k| self.d.tracks[k].id);
-        self.d.tracks.retain(|t| t.id as u64 != old);
-        let k = n.and_then(|n| self.d.tracks.iter().position(|t| t.id == n));
-        self.play_song(k)
+    pub fn next_song(&mut self, c: usize) {
+        let old = self.d.comms[c].stuff.now.song;
+        let n = next(&self.d.comms[c].stuff.tracks, old, &self.juke.bad).map(|k| self.d.comms[c].stuff.tracks[k].id);
+        self.d.comms[c].stuff.tracks.retain(|t| t.id as u64 != old);
+        let k = n.and_then(|n| self.d.comms[c].stuff.tracks.iter().position(|t| t.id == n));
+        self.play_song(c, k)
     }
 
     /// Keep the queue going and the player in step. Runs once a frame.
@@ -122,44 +118,41 @@ impl App {
             let l = self.live.as_ref().unwrap();
             for k in l.keys.iter().flatten() { if l.core.online(k) { l.core.call(k, porchlight_core::Call::Tuned(on)) } }
             // The last listener leaves the needle where it is.
-            if was != on && let Some((s, c)) = was.and_then(|s| Some((s, self.comm_by(&s)?))) && self.others(&s).is_empty() { let had = self.stuff_of; self.load_stuff(Some(c)); if self.d.now.song != 0 && self.d.now.held.is_none() { self.d.now.held = Some(at(&self.d.now)) } self.load_stuff(had) }
+            if was != on && let Some((s, c)) = was.and_then(|s| Some((s, self.comm_by(&s)?))) && self.others(&s).is_empty() { let n = &mut self.d.comms[c].stuff.now; if n.song != 0 && n.held.is_none() { n.held = Some(at(n)) } }
         }
         let Some((s, c)) = on.and_then(|s| Some((s, self.comm_by(&s)?))) else { self.juke.web.rest(now); return };
-        let had = self.stuff_of;
-        self.load_stuff(Some(c));
         let me = self.live.as_ref().unwrap().core.me();
         let others = self.others(&s);
         let (first, alone) = (others.iter().all(|k| *k > me), others.is_empty());
         // The needle was lifted when the last one left.
-        if std::mem::take(&mut self.juke.wake) && alone && let Some(h) = self.d.now.held { self.d.now = Now { since: porchlight_core::now() - h, held: None, ..self.d.now } }
+        if std::mem::take(&mut self.juke.wake) && alone && let Some(h) = self.d.comms[c].stuff.now.held { self.d.comms[c].stuff.now = Now { since: porchlight_core::now() - h, held: None, ..self.d.comms[c].stuff.now } }
         let heard = self.juke.web.heard();
-        let k = self.d.tracks.iter().position(|t| t.id as u64 == self.d.now.song);
+        let k = self.d.comms[c].stuff.tracks.iter().position(|t| t.id as u64 == self.d.comms[c].stuff.now.song);
         match k {
-            None => if first && let Some(k) = next(&self.d.tracks, 0, &self.juke.bad) { self.play_song(Some(k)) } else if self.d.tracks.is_empty() && self.d.now != Now::default() && first { self.d.now = Now::default() },
+            None => if first && let Some(k) = next(&self.d.comms[c].stuff.tracks, 0, &self.juke.bad) { self.play_song(c, Some(k)) } else if self.d.comms[c].stuff.tracks.is_empty() && self.d.comms[c].stuff.now != Now::default() && first { self.d.comms[c].stuff.now = Now::default() },
             Some(k) => {
                 // The player knows how long it is.
-                if let Some((vid, _, len)) = &heard && *vid == self.d.tracks[k].vid && *len > 1.0 && self.d.tracks[k].len == 0 { self.d.tracks[k].len = *len as u32 + 1 }
-                let (pos, len) = (at(&self.d.now) / 1000, self.d.tracks[k].len as i64);
-                let broken = self.juke.web.broken(&self.d.tracks[k].vid);
-                if let Some(w) = broken { self.juke.bad.insert(self.d.tracks[k].vid.clone(), w); }
-                let over = len > 0 && pos >= len && self.d.now.held.is_none();
+                if let Some((vid, _, len)) = &heard && *vid == self.d.comms[c].stuff.tracks[k].vid && *len > 1.0 && self.d.comms[c].stuff.tracks[k].len == 0 { self.d.comms[c].stuff.tracks[k].len = *len as u32 + 1 }
+                let (pos, len) = (at(&self.d.comms[c].stuff.now) / 1000, self.d.comms[c].stuff.tracks[k].len as i64);
+                let broken = self.juke.web.broken(&self.d.comms[c].stuff.tracks[k].vid);
+                if let Some(w) = broken { self.juke.bad.insert(self.d.comms[c].stuff.tracks[k].vid.clone(), w); }
+                let over = len > 0 && pos >= len && self.d.comms[c].stuff.now.held.is_none();
                 // Nobody was here for a while, so it starts over instead of racing through the queue.
-                if over && alone && pos > len + 30 { self.d.now.since = porchlight_core::now() }
-                else if first && self.juke.bad.contains_key(&self.d.tracks[k].vid) { let n = next(&self.d.tracks, 0, &self.juke.bad); self.play_song(n); self.juke.late = 0.0 }
-                else if over && first { self.next_song(); self.juke.late = 0.0 }
+                if over && alone && pos > len + 30 { self.d.comms[c].stuff.now.since = porchlight_core::now() }
+                else if first && self.juke.bad.contains_key(&self.d.comms[c].stuff.tracks[k].vid) { let n = next(&self.d.comms[c].stuff.tracks, 0, &self.juke.bad); self.play_song(c, n); self.juke.late = 0.0 }
+                else if over && first { self.next_song(c); self.juke.late = 0.0 }
                 // Whoever should have done it may be gone.
-                else if over { if self.juke.late == 0.0 { self.juke.late = now } else if now - self.juke.late > 5.0 { self.next_song(); self.juke.late = 0.0 } }
+                else if over { if self.juke.late == 0.0 { self.juke.late = now } else if now - self.juke.late > 5.0 { self.next_song(c); self.juke.late = 0.0 } }
                 else { self.juke.late = 0.0 }
             }
         }
-        let cur = self.d.tracks.iter().find(|t| t.id as u64 == self.d.now.song).map(|t| t.vid.clone());
-        let (n, vol) = (self.d.now, if self.prefs.media_off { 0.0 } else { self.prefs.media * self.prefs.output.sqrt() });
-        self.load_stuff(had);
+        let cur = self.d.comms[c].stuff.tracks.iter().find(|t| t.id as u64 == self.d.comms[c].stuff.now.song).map(|t| t.vid.clone());
+        let (n, vol) = (self.d.comms[c].stuff.now, if self.prefs.media_off { 0.0 } else { self.prefs.media * self.prefs.output.sqrt() });
         self.juke.web.follow(cur.as_deref(), at(&n) as f64 / 1000.0, n.held.is_some(), vol, now);
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
     pub fn listeners(&self, s: &Conv) -> Vec<usize> { let Some(l) = &self.live else { return vec![] }; let mut v: Vec<usize> = self.others(s).iter().filter_map(|t| l.keys.iter().position(|k| k.as_ref() == Some(t))).collect(); v.sort(); if self.juke.on.as_ref() == Some(s) { v.insert(0, ME) } v }
-    fn queue(&self, c: usize) -> (&[Track], &Now) { if self.stuff_of == Some(c) { (&self.d.tracks, &self.d.now) } else { (&self.d.comms[c].stuff.tracks, &self.d.comms[c].stuff.now) } }
+    fn queue(&self, c: usize) -> (&[Track], &Now) { let s = &self.d.comms[c].stuff; (&s.tracks, &s.now) }
     /// What I hear while its page isn't open: where that is, the song, and the server.
     pub fn juke_away(&self) -> Option<(View, String, String)> {
         let s = self.juke.on.filter(|s| self.juke.gone || self.juke_page() != Some(*s))?;
@@ -206,8 +199,6 @@ impl App {
         if who == 0 || n.held.is_some() { return None }
         t.iter().find(|t| t.id as u64 == n.song).map(|t| (t.title.as_str(), who))
     }
-    /// Whether an app from the shelf is in a server. In a real one that means its channel is there.
-    pub fn has_app(&self, c: usize, k: usize) -> bool { match STORE[k].kind { Some(a) if self.real() => self.d.comms[c].groups.iter().flat_map(|g| &g.chans).any(|x| x.kind == ChanKind::App(a)), _ => self.installed.contains(&(c, k)) } }
     /// A server has one jukebox. This is its channel.
     pub fn juke_room(&self, c: usize) -> Option<usize> { self.d.comms[c].groups.iter().flat_map(|g| &g.chans).filter(|x| x.kind == ChanKind::App(AppKind::Jukebox)).map(|x| x.id).min() }
     /// Whether it is this server's jukebox that I listen to.

@@ -42,8 +42,24 @@ pub struct User {
 pub enum AppKind { Boards, Muster, Pages, Console, Jukebox }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[derive(Serialize, Deserialize)]
-pub enum ChanKind { Text, News, Voice, App(AppKind) }
+pub enum ChanKind { Text, News, Voice, App(AppKind), /// Something from a newer version, by its number, so that it stays what it is.
+    Unknown(u8) }
+
+/// Which server something belongs to. Its place in the list changes when another one goes, and its number in the core is
+/// only there once it is shared, so each gets one of these when it comes into the window. It isn't saved.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Srv(usize);
+impl Srv {
+    /// No server in particular.
+    pub const ANY: Self = Self(0);
+    pub fn new() -> Self { static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1); Self(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) }
+}
+impl std::fmt::Display for Srv { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "#{}", self.0) } }
+/// An event of a server. Saved as its number alone, as it always was.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EventAt(pub Srv, pub usize);
+impl Serialize for EventAt { fn serialize<S: serde::Serializer>(&self, o: S) -> Result<S::Ok, S::Error> { self.1.serialize(o) } }
+impl<'de> Deserialize<'de> for EventAt { fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Ok(Self(Srv::ANY, usize::deserialize(d)?)) } }
 
 #[derive(Clone)]
 #[derive(Serialize, Deserialize)]
@@ -61,8 +77,8 @@ pub enum Att {
     Video(u8, String),
     #[serde(with = "crate::keep::voice")]
     Voice(std::sync::Arc<crate::audio::Voice>),
-    /// An event from the sign-ups app, by id. Always shows its current state.
-    Event(usize),
+    /// An event from the sign-ups app. Always shows its current state.
+    Event(EventAt),
     /// The same from a server shared with friends.
     #[serde(skip)]
     Plan(Box<crate::plans::Plan>),
@@ -157,6 +173,8 @@ pub struct Community {
     pub space: Option<[u8; 32]>,
     #[serde(default)]
     pub stuff: Stuff,
+    #[serde(skip, default = "Srv::new")]
+    pub key: Srv,
 }
 
 /// What the apps of a server hold.
@@ -199,7 +217,9 @@ pub struct BoardCard { #[serde(default)] pub id: usize, pub title: String, pub t
 pub struct Event { pub id: usize, pub title: String, pub day: usize, pub time: String, pub slots: Vec<Slot>, pub signed: Vec<(usize, usize)>, pub note: String, pub banner: u8, pub reserve: bool, pub multi: bool,
     /// People from outside of the server, and in a copy how many places are taken by others.
     #[serde(default)] pub guests: Vec<crate::plans::Guest>, #[serde(default)] pub more: Vec<u32> }
-#[derive(Clone)]
+/// A role of an event. One that was taken away while somebody was signed up for it keeps its place with no room in it,
+/// because people say which role they take by its place in the list, and only they can change that.
+#[derive(Clone, PartialEq)]
 #[derive(Serialize, Deserialize)]
 pub struct Slot { pub name: String, pub icon: &'static str, pub max: u32 }
 pub fn slot(name: &str, icon: &'static str, max: u32) -> Slot { Slot { name: name.into(), icon, max } }
@@ -212,12 +232,9 @@ pub struct Track { pub title: String, pub by: String, pub len: u32, pub votes: i
 #[derive(Serialize, Deserialize)]
 pub struct Notice { pub icon: &'static str, pub who: usize, pub title: String, pub body: String, pub at: String, pub read: bool, pub go: Option<(usize, usize)> }
 
-/// Apps that do something. The others are ideas for later.
-pub fn app_works(k: usize) -> bool { matches!(STORE[k].kind, Some(AppKind::Boards | AppKind::Muster | AppKind::Pages | AppKind::Jukebox)) }
-
 pub struct StoreApp {
     pub name: &'static str, pub by: &'static str, pub icon: &'static str, pub color: Color32, pub tag: &'static str, pub cat: usize,
-    pub desc: &'static str, pub stars: f32, pub homes: u32, pub bot: bool, pub scene: u8, pub kind: Option<AppKind>, pub needs: &'static [&'static str],
+    pub desc: &'static str, pub stars: f32, pub homes: u32, pub bot: bool, pub scene: u8, pub needs: &'static [&'static str],
 }
 
 pub const TAGS: [(&str, u32); 5] = [("Design", 0xBAA0F2), ("Build", 0x83B8EB), ("Writing", 0x92CE92), ("Bug", 0xF2808E), ("Idea", 0xFFC145)];
@@ -225,7 +242,7 @@ pub const BOARD_COLS: [&str; 4] = ["Someday", "This week", "In progress", "Finis
 pub const APP_CATS: [&str; 6] = ["All", "Planning", "Games", "Music", "Moderation", "Fun"];
 
 pub const PERMS: [(&str, &[(&str, &str)]); 5] = [
-    ("Community", &[("Manage community", "Edit the name and banner"), ("Manage roles", "Create roles and hand them out"), ("Manage channels", "Add, edit, move and remove channels"), ("See the activity log", "Read who changed what")]),
+    ("Community", &[("Manage community", "Edit the name and banner"), ("Manage roles", "Create roles and hand them out"), ("Manage channels", "Add, edit, move and remove channels and apps"), ("See the activity log", "Read who changed what")]),
     ("Members", &[("Invite people", "Create invite links"), ("Remove members", "Members can rejoin with a new invite"), ("Ban members", "Removes them and blocks rejoining")]),
     ("Text channels", &[("Send messages", "Post in channels they can see"), ("Post link previews", "Links expand into cards"), ("Attach files", "Images, video and documents"), ("Pin and remove messages", "Applies to everyone's messages")]),
     ("Voice channels", &[("Speak", "Talk in voice channels"), ("Share screen", "Share a window, game or display"), ("Draw on shared screens", "Sketch and ping on someone's share"), ("React during shares", "Send floating reactions"), ("Mute others", "Mute or deafen for everybody"), ("Move people", "Take people from one voice channel to another")]),
@@ -239,6 +256,8 @@ pub fn perm(name: &str) -> usize { PERMS.iter().flat_map(|g| g.1).position(|p| p
 
 impl Event {
     pub fn when(&self) -> String { { let d = crate::views::apps::week()[self.day % 7]; format!("{} at {}", d.format("%A, %B %-d"), self.time) } }
+    /// The places in `slots` of the roles that are there to be seen.
+    pub fn roles(&self) -> Vec<usize> { (0..self.slots.len()).filter(|k| self.slots[*k].max > 0).collect() }
     pub fn count(&self, slot: usize) -> u32 { self.signed.iter().filter(|x| x.1 == slot).count() as u32 + self.more.get(slot).copied().unwrap_or(0) }
     /// Places filled and places there are.
     pub fn filled(&self) -> (u32, u32) { ((0..self.slots.len()).map(|k| self.count(k).min(self.slots[k].max)).sum(), self.slots.iter().map(|s| s.max).sum()) }
@@ -263,12 +282,11 @@ pub struct Data {
     pub outgoing: Vec<usize>,
     pub blocked: Vec<usize>,
     pub notices: Vec<Notice>,
-    pub cards: Vec<BoardCard>,
-    pub events: Vec<Event>,
-    pub docs: Vec<Doc>,
-    pub tracks: Vec<Track>,
-    pub now: crate::world::Now,
     pub next: usize,
+    /// From before these belonged to servers. They go to the first one that isn't shared yet, and wait here until there is one.
+    #[serde(rename = "cards", skip_serializing_if = "Vec::is_empty")] pub loose_cards: Vec<BoardCard>,
+    #[serde(rename = "events", skip_serializing_if = "Vec::is_empty")] pub loose_events: Vec<Event>,
+    #[serde(rename = "docs", skip_serializing_if = "Vec::is_empty")] pub loose_docs: Vec<Doc>,
 }
 
 fn u(name: &str, handle: &str, pr: &str, seed: u32, status: Status, activity: &str, bio: &str, animated: bool, l: (u8, u8, u8, u8), c1: u32, c2: u32) -> User {
@@ -310,21 +328,25 @@ impl Community {
     fn numbered(mut self) -> Self { for (k, r) in self.roles.iter_mut().enumerate() { if r.id != 0 { r.id = k + 1 } } self }
 }
 
-/// What a starter channel can be.
-pub const SORTS: [(&str, ChanKind, &str); 8] = [(i::HASH, ChanKind::Text, ""), (i::SPEAKER_HIGH, ChanKind::Voice, ""), (i::COFFEE, ChanKind::Voice, "Away from the keyboard"), (i::MUSIC_NOTE, ChanKind::App(AppKind::Jukebox), "One queue, votes decide what plays next"), (i::KANBAN, ChanKind::App(AppKind::Boards), "Who is doing what"), (i::CALENDAR_CHECK, ChanKind::App(AppKind::Muster), "Plans with sign-ups"), (i::BOOK_OPEN, ChanKind::App(AppKind::Pages), "Notes to keep"), (i::MEGAPHONE, ChanKind::News, "")];
-const TEA: u8 = 2;
+/// What a starter channel can be. A tea room is a voice channel for being away.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sort { Text, News, Voice, Tea, App(AppKind) }
+impl Sort {
+    /// Its icon, kind and topic.
+    pub fn looks(self) -> (&'static str, ChanKind, &'static str) { match self { Self::Text => (i::HASH, ChanKind::Text, ""), Self::News => (i::MEGAPHONE, ChanKind::News, ""), Self::Voice => (i::SPEAKER_HIGH, ChanKind::Voice, ""), Self::Tea => (i::COFFEE, ChanKind::Voice, "Away from the keyboard"), Self::App(a) => (a.info().shelf.icon, ChanKind::App(a), a.info().topic) } }
+}
 
 /// A new community with a sensible set of starter channels.
-pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names: &[(&str, &[(&str, u8)])], next: &mut usize) -> Community {
+pub fn starter(name: &str, icon: &'static str, color: Color32, banner: u8, names: &[(&str, &[(&str, Sort)])], next: &mut usize) -> Community {
     let mut b = B { next: *next };
     let groups = names.iter().map(|(g, cs)| Group { id: 0, name: (*g).into(), open: true, chans: cs.iter().map(|(c, k)| {
-        let (icon, kind, topic) = SORTS[*k as usize];
+        let (icon, kind, topic) = k.looks();
         let mut ch = b.ch(c, icon, kind, topic);
-        ch.away = *k == TEA;
+        ch.away = *k == Sort::Tea;
         ch
     }).collect() }).collect();
     *next = b.next;
-    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default() }.numbered()
+    Community { name: name.into(), icon, color, banner, about: String::new(), total: 1, online: 1, groups, roles: vec![role("Keeper", 0xFFC145, 2, &[0]), role("Everyone", 0xC2B6C4, 0, &[])], members: vec![0], muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(), key: Srv::new() }.numbered()
 }
 
 impl Data {
@@ -411,7 +433,7 @@ impl Data {
             name: "The Workbench".into(), icon: i::HAMMER, color: hex(0xD9576A), banner: 0, about: "A neighborhood workshop that also exists online. Come make something slightly wonky.".into(), total: 1284, online: 212,
             groups: vec![Group { id: 0, name: "Welcome".into(), open: true, chans: vec![news, lounge, show, help] }, Group { id: 0, name: "Projects".into(), open: true, chans: vec![boards, pages, wood, print] }, Group { id: 0, name: "Voice".into(), open: true, chans: vec![v1, v2] }, Group { id: 0, name: "Keepers".into(), open: true, chans: vec![keepers] }],
             roles: vec![role("Keeper", 0xFFC145, 2, &[0, 1]), role("Bench lead", 0x83B8EB, 1, &[3, 4]), role("Maker", 0x92CE92, 0, &[5, 6, 13, 2, 8, 7]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[9, 15, 11, 14])],
-            members: (0..16).collect(), muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
+            members: (0..16).collect(), muted: false, owner: 0, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(), key: Srv::new(),
         }.numbered();
 
         // ---- Saltmarsh
@@ -436,7 +458,7 @@ impl Data {
             name: "Saltmarsh Runners".into(), icon: i::SWORD, color: hex(0x2F7F86), banner: 7, about: "Weekly co-op runs in Saltmarsh Keep. Learners welcome, always.".into(), total: 342, online: 58,
             groups: vec![Group { id: 0, name: "Camp".into(), open: true, chans: vec![plans, clips] }, Group { id: 0, name: "Run planning".into(), open: true, chans: vec![muster, console] }, Group { id: 0, name: "Voice".into(), open: true, chans: vec![den, quiet] }],
             roles: vec![role("Captain", 0xF2808E, 2, &[1]), role("Runner", 0x83B8EB, 0, &[10, 8, 0, 6]), role("Helper bots", 0xBAA0F2, 1, &[12]), role("Everyone", 0xC2B6C4, 0, &[4, 15])],
-            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false, owner: 1, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
+            members: vec![0, 1, 4, 6, 8, 10, 12, 15], muted: false, owner: 1, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(), key: Srv::new(),
         }.numbered();
 
         // ---- Slow Tides
@@ -451,7 +473,7 @@ impl Data {
             name: "Slow Tides".into(), icon: i::MUSIC_NOTE, color: hex(0x5F4BA3), banner: 9, about: "Ambient, drone and other patient music.".into(), total: 806, online: 97,
             groups: vec![Group { id: 0, name: "Listen".into(), open: true, chans: vec![lst, juke, gear] }, Group { id: 0, name: "Voice".into(), open: true, chans: vec![stage] }],
             roles: vec![role("Host", 0xBAA0F2, 2, &[2]), role("Player", 0x83B8EB, 0, &[7, 5]), role("Everyone", 0xC2B6C4, 0, &[0, 3, 15])],
-            members: vec![0, 2, 3, 5, 7, 15], muted: false, owner: 2, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
+            members: vec![0, 2, 3, 5, 7, 15], muted: false, owner: 2, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(), key: Srv::new(),
         }.numbered();
 
         let mut gard = b.ch("plot-talk", i::PLANT, ChanKind::Text, "What is coming up, what is not");
@@ -460,7 +482,7 @@ impl Data {
         wx.msgs = vec![b.m(12, T, "6:00 AM", "Low of 28°F tonight. Cover the brassicas.").kind(MsgKind::Bot("Ferry"))];
         let garden = Community {
             name: "Alder Lane Garden".into(), icon: i::PLANT, color: hex(0x5C8A4A), banner: 4, about: "Shared plots behind the old school.".into(), total: 64, online: 9,
-            groups: vec![Group { id: 0, name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true, owner: 5, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(),
+            groups: vec![Group { id: 0, name: "Garden".into(), open: true, chans: vec![gard, wx] }], roles: vec![role("Steward", 0x92CE92, 2, &[5]), role("Everyone", 0xC2B6C4, 0, &[0, 13, 4])], members: vec![0, 5, 13, 4], muted: true, owner: 5, banner_pic: None, icon_pic: None, log: vec![], banned: vec![], space: None, stuff: Stuff::default(), key: Srv::new(),
         }.numbered();
 
         let dms = vec![
@@ -483,7 +505,7 @@ impl Data {
             n(i::USER_PLUS, 6, "Bastian accepted your friend request", "Say hello", "Yesterday", true, None),
             n(i::KANBAN, 3, "Priya assigned you a card", "Print the winter posters", "Yesterday", true, Some((0, nid(&bench, "winter-open-bench")))),
         ];
-        let k = |title: &str, tag, who: &[usize], due: &str, done, col| BoardCard { id: 0, title: title.into(), tag, who: who.to_vec(), due: due.into(), done, col };
+        let mut k = |title: &str, tag, who: &[usize], due: &str, done, col| BoardCard { id: { b.next += 1; b.next }, title: title.into(), tag, who: who.to_vec(), due: due.into(), done, col };
         let cards = vec![
             k("Print the winter posters", 0, &[3, 0], "Wed", (2, 5), 2), k("Borrow folding chairs from the school", 4, &[1], "Fri", (0, 0), 1), k("Write the beginner's safety sheet", 2, &[4], "Thu", (3, 4), 2),
             k("Fix the flickering light over bench 4", 3, &[6], "Today", (0, 2), 1), k("Snack table: who is bringing what", 4, &[5, 13], "Fri", (4, 9), 1), k("Open mic corner?", 4, &[2], "", (0, 0), 0),
@@ -496,35 +518,32 @@ impl Data {
             Event { id: 3, title: "The Drowned Belfry".into(), day: 6, time: "8:00 PM".into(), slots: slots(3, 4, 6, 2), signed: vec![(1, 0), (8, 1), (10, 2), (6, 3)], note: "Full group needed. Reserve list opens Saturday.".into(), banner: 2, reserve: true, multi: false, guests: vec![], more: vec![] },
         ];
         let docs = vec![
-            Doc { id: 0, title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },
-            Doc { id: 0, title: "Kiln guide".into(), icon: i::FIRE, by: 13, body: "Load from the back. Leave a finger's width between pieces, two if you are unsure of the glaze.\n\nThe slow program takes eleven hours. Do not open the door above 200°F, no matter how curious you are.".into(), checks: vec![("Check the cone".into(), false), ("Vent open".into(), false), ("Write your name on the log".into(), false)] },
-            Doc { id: 0, title: "Tool library".into(), icon: i::WRENCH, by: 4, body: "Tools go out for a week at a time. Renew by posting in #ask-the-bench.\n\nIf it comes back sharp, you get to skip the queue next time.".into(), checks: vec![] },
+            Doc { id: { b.next += 1; b.next }, title: "House rules".into(), icon: i::HOUSE, by: 0, body: "Be the neighbor you would like to have.\n\nAsk before you use someone's bench, tools or photographs. Clean as you go, and leave the space a little better than you found it.\n\nIf something goes wrong, tell a keeper early. Nobody has ever been in trouble for telling us early.".into(), checks: vec![("Read the safety sheet".into(), true), ("Introduce yourself in #front-porch".into(), true), ("Label your shelf".into(), false)] },
+            Doc { id: { b.next += 1; b.next }, title: "Kiln guide".into(), icon: i::FIRE, by: 13, body: "Load from the back. Leave a finger's width between pieces, two if you are unsure of the glaze.\n\nThe slow program takes eleven hours. Do not open the door above 200°F, no matter how curious you are.".into(), checks: vec![("Check the cone".into(), false), ("Vent open".into(), false), ("Write your name on the log".into(), false)] },
+            Doc { id: { b.next += 1; b.next }, title: "Tool library".into(), icon: i::WRENCH, by: 4, body: "Tools go out for a week at a time. Renew by posting in #ask-the-bench.\n\nIf it comes back sharp, you get to skip the queue next time.".into(), checks: vec![] },
         ];
-        let tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false, id: 0, vid: String::new(), at: 0, fans: vec![] };
+        let mut tr = |title: &str, by: &str, len, votes, from, art| Track { title: title.into(), by: by.into(), len, votes, from, art, mine: false, id: { b.next += 1; b.next }, vid: String::new(), at: 0, fans: vec![] };
         let tracks = vec![tr("Harbor, 4 AM", "Mika Sato", 412, 0, 2, 9), tr("Kettle Hymn", "Low Ceiling", 268, 12, 5, 6), tr("Snowblind Radio", "Lumi H.", 355, 9, 7, 4), tr("Paper Boats", "The Undertow Club", 301, 7, 3, 1), tr("Orchard in Reverse", "Fen & Daughters", 224, 4, 0, 8)];
         let log = vec![(1, i::USER_MINUS, "removed **quickdeals_88** for spam".into(), "12:14 PM"), (3, i::HASH, "changed the topic of #letterpress".into(), "11:03 AM"), (0, i::CROWN, "gave **Bench lead** to Jonah Pike".into(), "Yesterday"), (1, i::PUSH_PIN, "pinned a message in #bulletin".into(), "Yesterday"), (12, i::KANBAN, "archived 6 finished cards in #winter-open-bench".into(), "Yesterday"), (0, i::SMILEY, "added the emoji **:tent:**".into(), "Monday"), (4, i::FOLDER, "created the group **Projects**".into(), "Monday")];
-        let mut bench = bench;
+        let (mut bench, mut salt, mut tides) = (bench, salt, tides);
+        (bench.stuff.cards, bench.stuff.docs, salt.stuff.events, tides.stuff.tracks) = (cards, docs, events, tracks);
         bench.log = log;
         bench.banned = vec![(14, "Repeated spam links".into())];
-        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, cards, events, docs, tracks, now: Default::default(), next: b.next }
+        Data { users, comms: vec![bench, salt, tides, garden], dms, friends: vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 9], incoming: vec![14], outgoing: vec![11], blocked: vec![], notices, next: b.next, ..Default::default() }
     }
 }
 
-const fn hx(h: u32) -> Color32 { Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
+pub const fn hx(h: u32) -> Color32 { Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
 
-pub const STORE: [StoreApp; 12] = [
-    StoreApp { name: "Boards", by: "Porchlight", icon: i::KANBAN, color: hx(0x83B8EB), tag: "Cards, columns and who is doing what", cat: 1, desc: "Plan a project where you already talk about it. Drag cards between columns, assign people, set due days and tick off steps. Everyone in the channel sees changes as they happen.", stars: 4.8, homes: 18420, bot: false, scene: 5, kind: Some(AppKind::Boards), needs: &["Read member names", "Send channel messages"] },
-    StoreApp { name: "Muster", by: "Porchlight", icon: i::CALENDAR_CHECK, color: hx(0xF2808E), tag: "Sign-ups for runs, rides and rehearsals", cat: 1, desc: "Post an event with roles to fill and let people claim a place. Muster keeps a reserve list, shows what is still missing and reminds everyone an hour before.", stars: 4.7, homes: 12760, bot: false, scene: 3, kind: Some(AppKind::Muster), needs: &["Read member names", "Send reminders"] },
-    StoreApp { name: "Pages", by: "Porchlight", icon: i::BOOK_OPEN, color: hx(0xFFC145), tag: "Handbooks and shared notes", cat: 1, desc: "Short documents that live in a channel. Write together, keep checklists and link pages to one another.", stars: 4.6, homes: 15310, bot: false, scene: 0, kind: Some(AppKind::Pages), needs: &["Read member names"] },
-    StoreApp { name: "Keepside", by: "Porchlight", icon: i::TERMINAL_WINDOW, color: hx(0x92CE92), tag: "Your game server, inside a channel", cat: 2, desc: "See who is on, where they are and how the server is doing. Run commands and read the log without leaving the conversation.", stars: 4.5, homes: 7840, bot: false, scene: 7, kind: Some(AppKind::Console), needs: &["Connect to an outside server", "Read member names"] },
-    StoreApp { name: "Jukebox", by: "Slow Tides Audio", icon: i::MUSIC_NOTE, color: hx(0xBAA0F2), tag: "One queue, everybody votes", cat: 3, desc: "Add tracks, vote them up and listen together. The most wanted song plays next.", stars: 4.9, homes: 21050, bot: false, scene: 9, kind: Some(AppKind::Jukebox), needs: &["Play audio in voice channels"] },
-    StoreApp { name: "Ferry", by: "Dockside Tools", icon: i::ROBOT, color: hx(0x83B8EB), tag: "Carries updates between channels", cat: 1, desc: "A quiet helper that posts reminders, poll results and schedule changes where they need to go. Set it up with a few slash commands.", stars: 4.4, homes: 9120, bot: true, scene: 1, kind: None, needs: &["Read messages", "Send channel messages"] },
-    StoreApp { name: "Gatehouse", by: "Porchlight", icon: i::SHIELD_CHECK, color: hx(0xFFC145), tag: "Greets newcomers, slows down raids", cat: 4, desc: "Ask new members a question, hold suspicious joins for review and slow the door when too many people arrive at once.", stars: 4.7, homes: 11200, bot: true, scene: 2, kind: None, needs: &["Hold new members", "Remove messages"] },
-    StoreApp { name: "Tidy", by: "Broom Cupboard", icon: i::PROHIBIT, color: hx(0xF2808E), tag: "Clears spam before you see it", cat: 4, desc: "Removes repeated links and obvious spam, then leaves a short note in the activity log.", stars: 4.2, homes: 6480, bot: true, scene: 6, kind: None, needs: &["Read messages", "Remove messages"] },
-    StoreApp { name: "Dice Tray", by: "Oddment Games", icon: i::DICE_FIVE, color: hx(0xF2808E), tag: "Roll together, argue later", cat: 2, desc: "A shared tray with dice for every table. Rolls are visible to everyone and stay in the history.", stars: 4.6, homes: 8330, bot: false, scene: 5, kind: None, needs: &["Read member names"] },
-    StoreApp { name: "Sketch Pass", by: "Oddment Games", icon: i::SCRIBBLE, color: hx(0xFFC145), tag: "Draw a bit, pass it on", cat: 5, desc: "Each person adds to a drawing after seeing only the last sliver of it. The reveal is the best part.", stars: 4.8, homes: 5920, bot: false, scene: 8, kind: None, needs: &["Read member names"] },
-    StoreApp { name: "Weathervane", by: "Dockside Tools", icon: i::CLOUD, color: hx(0x83B8EB), tag: "Frost, rain and good evenings", cat: 5, desc: "Morning forecast in the channel of your choice, with a nudge when frost is on the way.", stars: 4.3, homes: 3010, bot: true, scene: 4, kind: None, needs: &["Send channel messages"] },
-    StoreApp { name: "Stage Timer", by: "Slow Tides Audio", icon: i::HOURGLASS, color: hx(0x92CE92), tag: "Keep sets and talks on time", cat: 3, desc: "A big shared clock for voice channels with gentle warnings at five minutes and one minute.", stars: 4.1, homes: 1880, bot: false, scene: 2, kind: None, needs: &["Join voice channels"] },
+/// What else could be on the shelf one day. Only the made-up world shows these.
+pub const IDEAS: [StoreApp; 7] = [
+    StoreApp { name: "Ferry", by: "Dockside Tools", icon: i::ROBOT, color: hx(0x83B8EB), tag: "Carries updates between channels", cat: 1, desc: "A quiet helper that posts reminders, poll results and schedule changes where they need to go. Set it up with a few slash commands.", stars: 4.4, homes: 9120, bot: true, scene: 1, needs: &["Read messages", "Send channel messages"] },
+    StoreApp { name: "Gatehouse", by: "Porchlight", icon: i::SHIELD_CHECK, color: hx(0xFFC145), tag: "Greets newcomers, slows down raids", cat: 4, desc: "Ask new members a question, hold suspicious joins for review and slow the door when too many people arrive at once.", stars: 4.7, homes: 11200, bot: true, scene: 2, needs: &["Hold new members", "Remove messages"] },
+    StoreApp { name: "Tidy", by: "Broom Cupboard", icon: i::PROHIBIT, color: hx(0xF2808E), tag: "Clears spam before you see it", cat: 4, desc: "Removes repeated links and obvious spam, then leaves a short note in the activity log.", stars: 4.2, homes: 6480, bot: true, scene: 6, needs: &["Read messages", "Remove messages"] },
+    StoreApp { name: "Dice Tray", by: "Oddment Games", icon: i::DICE_FIVE, color: hx(0xF2808E), tag: "Roll together, argue later", cat: 2, desc: "A shared tray with dice for every table. Rolls are visible to everyone and stay in the history.", stars: 4.6, homes: 8330, bot: false, scene: 5, needs: &["Read member names"] },
+    StoreApp { name: "Sketch Pass", by: "Oddment Games", icon: i::SCRIBBLE, color: hx(0xFFC145), tag: "Draw a bit, pass it on", cat: 5, desc: "Each person adds to a drawing after seeing only the last sliver of it. The reveal is the best part.", stars: 4.8, homes: 5920, bot: false, scene: 8, needs: &["Read member names"] },
+    StoreApp { name: "Weathervane", by: "Dockside Tools", icon: i::CLOUD, color: hx(0x83B8EB), tag: "Frost, rain and good evenings", cat: 5, desc: "Morning forecast in the channel of your choice, with a nudge when frost is on the way.", stars: 4.3, homes: 3010, bot: true, scene: 4, needs: &["Send channel messages"] },
+    StoreApp { name: "Stage Timer", by: "Slow Tides Audio", icon: i::HOURGLASS, color: hx(0x92CE92), tag: "Keep sets and talks on time", cat: 3, desc: "A big shared clock for voice channels with gentle warnings at five minutes and one minute.", stars: 4.1, homes: 1880, bot: false, scene: 2, needs: &["Join voice channels"] },
 ];
 
 

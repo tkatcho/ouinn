@@ -273,7 +273,7 @@ impl App {
         l.shelf.open.insert(hash, a.clone());
         l.shelf.since.insert(hash, std::time::Instant::now());
         // Room 0 of a server stands for the server itself: its banner and icon.
-        if to.1 == 0 && self.comm_by(&to.0).is_some() { let had = self.stuff_of; self.load_stuff(None); self.unflat(ctx, &to.0); self.load_stuff(had) } else { self.lay_out(&to) }
+        if to.1 == 0 && self.comm_by(&to.0).is_some() { self.unflat(ctx, &to.0) } else { self.lay_out(&to) }
         let l = self.live.as_mut().unwrap();
         if let Att::Voice(v) = &a && let Some(k) = l.shelf.then.iter().position(|t| t.0 == hash) && let (_, Then::Hear(_, id, from)) = l.shelf.then.remove(k) { self.no_sound = false; let g = self.media_gain(); self.audio.play(id, v, from, g) }
     }
@@ -327,7 +327,7 @@ impl App {
         let t = To(key, 0);
         self.live.as_mut().unwrap().wins.remove(&t);
         self.fresh.remove(&View::Dm(k));
-        self.reply.remove(&format!("{:?}", View::Dm(k)));
+        let k = self.key(View::Dm(k)); self.reply.remove(&k);
         if matches!(self.side, Side::Thread(_)) { self.side = Side::None }
         self.lay_out(&t);
         self.tidy_soon();

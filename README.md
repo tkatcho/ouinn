@@ -69,6 +69,10 @@ encrypted on your own disk. On Windows the secret key is locked to your Windows 
   messages. Don't use one for real secrets.
 - Voice rooms connect everyone with everyone. Four people is comfortable. More works, but asks a lot of upload.
 
+- What an app holds belongs to one server. Deleting the last channel of an app deletes its cards, events, pages or songs
+  there for everyone, and the question before it says how many. Whoever may manage channels may add and remove apps.
+- `/event` in a private chat makes an event in one of your servers and sends a card of it to that chat.
+
 ## Jukebox
 
 Paste a link from YouTube or YouTube Music and vote. The song with most votes is next. Opening the
@@ -102,7 +106,7 @@ is lost, everybody has to download the next version by hand. By hand it goes lik
 
 ## Not there yet
 
-Several apps on the shelf (they say so), invite links, webhooks, phone apps, and big calls that don't lean on
+Invite links, webhooks, phone apps, and big calls that don't lean on
 everyone's upload.
 
 Where the graphics card cannot help, the processor makes the pictures in calls small. With [NASM](https://nasm.us) installed while building, that takes
@@ -118,6 +122,7 @@ about half the work.
 | `src/live.rs` | Joins the window to the core |
 | `src/pages.rs` | Which part of a conversation is loaded, opening and fetching attachments, and the room they take |
 | `src/checks.rs` | Tests that run the real window code without a window, for things that were once broken or slow |
+| `src/apps.rs` | The list of apps, and what is the same for all of them |
 | `src/world.rs` | Servers shared with others: what changed here, and what others changed |
 | `src/juke.rs` | The jukebox: links, votes, staying in step, YouTube's player |
 | `src/update.rs` | Looking for and installing new versions |
@@ -153,6 +158,24 @@ about half the work.
 | `src/views/dialogs.rs` | Dialogs, inbox, quick switcher, sign-in |
 
 `PORCHLIGHT_SHOTS=folder cargo run` saves a picture of every screen.
+
+## Adding an app
+
+Everything that lists, names, counts, adds or removes apps goes by the table in `src/apps.rs`. A new app needs:
+
+1. A name in `AppKind` and what it holds in `Stuff`, both in `src/data.rs`. `Stuff` is there once for each server.
+2. Its entry in `APPS` in `src/apps.rs`. Take the next free `wire` number, from 8 on. Never change or reuse one: it is
+   how other computers know what kind of channel it is.
+3. A function that draws it, in `src/views/apps.rs`. It is given the server and works on `self.d.comms[c].stuff`. Name text
+   boxes and dragged things by the server's `key` and the item's own number, never by a place in a list. A dialog keeps the
+   `key` too, because something else may be open behind it.
+4. How it travels, in `src/world.rs`: `flat` turns it into names and values, `unflat` turns them back. What comes in is from
+   other people, so keep every length and number within bounds. Names whose changes are clicks rather than typing also go
+   into the list in `tell_changes`.
+5. Who may change it: its names in `can_put` in `core/src/space.rs`. Copies that don't know a name turn it down.
+
+Versions after 0.3.0 show a channel of an app they don't know with a note that it needs a newer version, and leave it as
+it is. Version 0.3.0 shows it as a text channel, and turns it into one for everybody when someone there changes it.
 
 ## Credits
 

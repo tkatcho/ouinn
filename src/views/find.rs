@@ -63,7 +63,7 @@ impl App {
         let p = pal();
         let v = self.view();
         let comm = Self::comm_of(v);
-        let here = matches!(v, View::Dm(_)) || matches!(v, View::Chan(c, ch) if self.d.comms[c].chan(ch).is_some_and(|x| !matches!(x.kind, ChanKind::App(_))));
+        let here = matches!(v, View::Dm(_)) || matches!(v, View::Chan(c, ch) if self.d.comms[c].chan(ch).is_some_and(|x| x.kind.talks()));
         // Where to look: 0 this conversation, 1 this community, 2 everywhere.
         let mut scopes: Vec<(usize, String)> = vec![];
         if here { scopes.push((0, if comm.is_some() { "This channel".into() } else { "This chat".into() })) }

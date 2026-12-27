@@ -1,6 +1,7 @@
 //! Screenshot tour for checking the interface without clicking through it.
 //! Run with `PORCHLIGHT_SHOTS=some/folder cargo run` and it saves one PNG per screen.
 use crate::app::*;
+use crate::data::EventAt;
 use crate::media::Raw;
 use crate::views::crop::{Crop, Cut, For};
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Popup, RawInput, Rect, ViewportCommand, pos2, vec2};
@@ -11,6 +12,12 @@ pub struct Shots { dir: PathBuf, k: usize, wait: u32, only: Option<String> }
 thread_local! { /// Where everything with a name was drawn last, while the tour runs.
     static PLACES: std::cell::RefCell<Option<std::collections::HashMap<String, Rect>>> = const { std::cell::RefCell::new(None) }; }
 pub fn drawn(name: &str, r: Rect) { PLACES.with(|p| if let Some(m) = p.borrow_mut().as_mut() { m.insert(name.to_owned(), r); }) }
+
+/// For tests: keep track of places without a tour, and where something was drawn.
+#[cfg(test)]
+pub fn watch() { PLACES.with(|p| *p.borrow_mut() = Some(Default::default())) }
+#[cfg(test)]
+pub fn place(name: &str) -> Option<Rect> { PLACES.with(|p| p.borrow().as_ref()?.get(name).copied()) }
 
 /// Screens where the pointer rests on something, by its name, and whether it is clicked first.
 const POINT: &[(&str, &str, bool)] = &[
@@ -49,8 +56,8 @@ const TOUR: &[(&str, Setup)] = &[
     ("rail_wide", |a, _| { a.modal = Modal_::None; a.rail_w = 220.0; a.float.open = true }),
     ("float_chat", |a, _| a.float.dm = Some(1)),
     ("float_bubble", |a, _| a.float.bubble = true),
-    ("shareevent", |a, _| { a.float.open = false; a.modal = Modal_::ShareEvent(1) }),
-    ("newevent", |a, _| { a.float.open = false; a.modal = Modal_::NewEvent }),
+    ("shareevent", |a, _| { a.float.open = false; a.modal = Modal_::ShareEvent(EventAt(a.d.comms[1].key, 1)) }),
+    ("newevent", |a, _| { a.float.open = false; a.modal = Modal_::NewEvent(a.d.comms[1].key, 0, None) }),
     ("profile", |a, c| { a.modal = Modal_::None; let v = a.tabs[0]; a.go(v); let porch = a.d.comms[0].groups[0].chans[1].id; a.go(View::Chan(0, porch)); a.side = Side::Members; a.show_profile(c, 5, pos2(420.0, 200.0)) }),
     ("watch", |a, _| { a.profile = None; a.go(View::Mod(0)) }),
     ("watch_drill", |a, c| a.practice = Some(c.input(|i| i.time) - 14.0)),

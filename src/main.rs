@@ -1,6 +1,7 @@
 //! Porchlight: a desktop community chat interface in pure Rust.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
+mod apps;
 mod art;
 mod audio;
 mod capture;

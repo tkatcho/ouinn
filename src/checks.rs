@@ -340,11 +340,10 @@ fn an_event_in_a_message_can_be_joined() {
     a.a.d.comms.push(c);
     both(&mut a, &mut b, "the server", |a, _| a.d.comms[0].space.is_some());
     let from = a.a.d.comms[0].space.unwrap();
-    a.a.load_stuff(Some(0));
-    a.a.d.events.push(crate::data::Event { id: 4242, title: "Game night".into(), day: 6, time: "7:00 PM".into(), slots: vec![crate::data::slot("Going", crate::icons::HAND_WAVING, 4), crate::data::slot("Snacks", crate::icons::COFFEE, 1)], signed: vec![(ME, 0)], note: "Bring a chair".into(), banner: 2, reserve: false, multi: false, guests: vec![], more: vec![] });
+    a.a.d.comms[0].stuff.events.push(crate::data::Event { id: 4242, title: "Game night".into(), day: 6, time: "7:00 PM".into(), slots: vec![crate::data::slot("Going", crate::icons::HAND_WAVING, 4), crate::data::slot("Snacks", crate::icons::COFFEE, 1)], signed: vec![(ME, 0)], note: "Bring a chair".into(), banner: 2, reserve: false, multi: false, guests: vec![], more: vec![] });
     both(&mut a, &mut b, "the event to be kept", |a, _| a.live.as_ref().unwrap().core.space(&from, |s| s.things.contains_key("event/4242")).unwrap());
     let da = a.a.dm_for(a.a.d.friends[0]);
-    a.a.post(View::Dm(da), String::new(), vec![Att::Event(4242)], None);
+    a.a.post(View::Dm(da), String::new(), vec![Att::Event(crate::data::EventAt(a.a.d.comms[0].key, 4242))], None);
     fn plan(a: &App) -> Option<&crate::plans::Plan> { a.d.dms.first()?.msgs.last()?.att.iter().find_map(|x| if let Att::Plan(p) = x { Some(&**p) } else { None }) }
     let ev = |a: &App| plan(a).and_then(|p| p.ev.clone());
     both(&mut a, &mut b, "the card", |_, b| plan(b).is_some());
@@ -362,8 +361,7 @@ fn an_event_in_a_message_can_be_joined() {
     both(&mut a, &mut b, "the sign-up", |a, _| a.event_in(&from, 4242).is_some_and(|e| e.signed.contains(&(ben, 1)) && e.filled() == (2, 5)));
     both(&mut a, &mut b, "it to be kept in the server", |a, _| a.live.as_ref().unwrap().core.space(&from, |s| s.things.keys().any(|k| k.starts_with("guest/4242/"))).unwrap());
     // What changes in the server shows on the card, and nobody is counted twice.
-    a.a.load_stuff(Some(0));
-    a.a.d.events[0].title = "Film night".into();
+    a.a.d.comms[0].stuff.events[0].title = "Film night".into();
     both(&mut a, &mut b, "the new name", |_, b| ev(b).is_some_and(|e| e.title == "Film night"));
     assert_eq!(ev(&b.a).unwrap().filled(), (2, 5));
     // Once it is quiet, nothing more is said about it.
@@ -373,8 +371,7 @@ fn an_event_in_a_message_can_be_joined() {
     assert_eq!(count(&a), n);
     b.a.plan_sign(&ctx, View::Dm(0), msg, 1, false);
     both(&mut a, &mut b, "Ben to be out again", |a, _| a.event_in(&from, 4242).is_some_and(|e| e.filled() == (1, 5)));
-    a.a.load_stuff(Some(0));
-    a.a.d.events.clear();
+    a.a.d.comms[0].stuff.events.clear();
     both(&mut a, &mut b, "it to be gone", |_, b| plan(b).is_some_and(|p| p.ev.is_none()));
     println!("proof: an event sent to a friend outside of the server can be joined, follows changes, and lets go again");
     drop((a, b));
@@ -506,12 +503,11 @@ fn with_jukeboxes(a: &mut Rig, b: &mut Rig, names: &[&str]) -> Vec<porchlight_co
     let ben = b.a.live.as_ref().unwrap().core.me();
     let mut out = vec![];
     for (n, name) in names.iter().enumerate() {
-        let c = starter(name, crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[("Talk", &[("hall", 0), ("jukebox", 3)])], &mut a.a.d.next);
+        let c = starter(name, crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[("Talk", &[("hall", Sort::Text), ("jukebox", Sort::App(AppKind::Jukebox))])], &mut a.a.d.next);
         a.a.d.comms.push(c);
         both(a, b, "the server", |a, _| a.d.comms.len() == n + 1 && a.d.comms[n].space.is_some());
         let s = a.a.d.comms[n].space.unwrap();
-        a.a.load_stuff(Some(n));
-        for k in 0..2 { a.a.d.next += 1; let id = a.a.d.next; a.a.d.tracks.push(crate::data::Track { title: format!("{name} {k}"), by: "Someone".into(), len: 1000, votes: 1, from: ME, art: 1, mine: true, id, vid: format!("vid{n}{k}aaaaaa"), at: now() + k, fans: vec![ME] }) }
+        for k in 0..2 { a.a.d.next += 1; let id = a.a.d.next; a.a.d.comms[n].stuff.tracks.push(crate::data::Track { title: format!("{name} {k}"), by: "Someone".into(), len: 1000, votes: 1, from: ME, art: 1, mine: true, id, vid: format!("vid{n}{k}aaaaaa"), at: now() + k, fans: vec![ME] }) }
         a.a.live.as_ref().unwrap().core.invite(&s, &ben).unwrap();
         both(a, b, "the invitation", |_, b| b.modal == Modal_::Invited(s));
         let ctx = b.ctx.clone();
@@ -522,8 +518,8 @@ fn with_jukeboxes(a: &mut Rig, b: &mut Rig, names: &[&str]) -> Vec<porchlight_co
     }
     out
 }
-/// What is in a server's queue, wherever it is kept at the moment.
-fn songs(a: &App, c: usize) -> Vec<String> { if a.stuff_of == Some(c) { &a.d.tracks } else { &a.d.comms[c].stuff.tracks }.iter().map(|t| t.title.clone()).collect() }
+/// What is in a server's queue.
+fn songs(a: &App, c: usize) -> Vec<String> { a.d.comms[c].stuff.tracks.iter().map(|t| t.title.clone()).collect() }
 fn hall(a: &App, s: &porchlight_core::Conv, juke: bool) -> View { let c = a.comm_by(s).unwrap(); View::Chan(c, a.d.comms[c].groups[0].chans[juke as usize].id) }
 
 fn at(x: &App) -> Vec<porchlight_core::Conv> { x.d.comms.iter().filter_map(|c| c.space).filter(|s| x.listeners(s).contains(&ME)).collect() }
@@ -554,8 +550,8 @@ fn the_jukebox_goes_on_while_i_look_elsewhere() {
     assert!(at(&a.a) == [s[0]] && other(&b.a) == [s[0]]);
     a.a.page = Page::App;
     // The next song begins although nobody looks at the queue.
-    fn song(x: &App, s: &porchlight_core::Conv) -> u64 { let c = x.comm_by(s).unwrap(); if x.stuff_of == Some(c) { x.d.now.song } else { x.d.comms[c].stuff.now.song } }
-    fn wind(x: &mut App) { let had = x.stuff_of; x.load_stuff(Some(0)); x.d.now.since -= 1_000_000; x.load_stuff(had) }
+    fn song(x: &App, s: &porchlight_core::Conv) -> u64 { let c = x.comm_by(s).unwrap(); x.d.comms[c].stuff.now.song }
+    fn wind(x: &mut App) { x.d.comms[0].stuff.now.since -= 1_000_000 }
     let was = song(&a.a, &s[0]);
     wind(&mut a.a);
     both(&mut a, &mut b, "the next song", |a, b| song(a, &s[0]) != was && song(a, &s[0]) != 0 && song(b, &s[0]) == song(a, &s[0]));
@@ -652,7 +648,7 @@ fn the_jukebox_has_a_picture_everywhere() {
 fn nobody_is_at_two_jukeboxes() {
     let (mut a, mut b, base) = two("juke-one");
     let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
-    let held = |x: &App, c: usize| if x.stuff_of == Some(c) { x.d.now.held } else { x.d.comms[c].stuff.now.held }.is_some();
+    let held = |x: &App, c: usize| x.d.comms[c].stuff.now.held.is_some();
     let go = |r: &mut Rig, s: &porchlight_core::Conv, j: bool| { let v = hall(&r.a, s, j); r.a.go(v) };
     go(&mut a, &s[0], true);
     both(&mut a, &mut b, "Ann at the first", |a, b| at(a) == [s[0]] && other(b) == [s[0]] && b.juke_plays(0).is_some());
@@ -726,4 +722,415 @@ fn a_server_that_goes_mixes_up_no_queues() {
     println!("proof: servers that go leave every queue where it belongs");
     drop((a, b));
     let _ = std::fs::remove_dir_all(base);
+}
+
+// ---- Apps: nothing of them is shared between servers.
+use crate::apps::many as in_words;
+use crate::data::{AppKind, BoardCard, Doc, Event as Plans, EventAt, Slot, Sort, slot};
+use crate::plans::Draft;
+
+impl Rig {
+    /// A server with every kind of app that works but the jukebox, and one or more things in each.
+    fn apps(&mut self, name: &str) -> usize {
+        let c = starter(name, crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[("Talk", &[("hall", Sort::Text), ("tasks", Sort::App(AppKind::Boards)), ("plans", Sort::App(AppKind::Muster)), ("notes", Sort::App(AppKind::Pages))])], &mut self.a.d.next);
+        self.a.d.comms.push(c);
+        let c = self.a.d.comms.len() - 1;
+        for k in 0..2 { let id = self.id(); self.a.d.comms[c].stuff.cards.push(BoardCard { id, title: format!("{name} card {k}"), tag: 0, who: vec![], due: String::new(), done: (0, 0), col: 0 }); }
+        for k in 0..2 { let id = self.id(); self.a.d.comms[c].stuff.events.push(party(id, &format!("{name} event {k}"))); }
+        for k in 0..2 { let id = self.id(); self.a.d.comms[c].stuff.docs.push(Doc { id, title: format!("{name} page {k}"), icon: crate::icons::NOTE, body: format!("{name} words"), by: ME, checks: vec![] }); }
+        self.wait("the server to be shared", |a| a.d.comms[c].space.is_some());
+        c
+    }
+    fn id(&mut self) -> usize { self.a.d.next += 1; self.a.d.next }
+    fn room(&self, c: usize, k: usize) -> View { View::Chan(c, self.a.d.comms[c].groups[0].chans[k].id) }
+    /// Click on something by its name.
+    fn click(&mut self, name: &str) {
+        crate::shots::watch();
+        for _ in 0..12 { self.frame(vec![]) }
+        let pos = crate::shots::place(name).unwrap_or_else(|| panic!("no {name} to click on")).center();
+        for down in [true, false] { self.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE }]) }
+        self.frame(vec![]);
+    }
+    fn press(&mut self, key: egui::Key, modifiers: Modifiers) { for pressed in [true, false] { self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]) } }
+    fn put(&self, c: usize, list: Vec<(String, Option<Vec<u8>>)>) { self.a.live.as_ref().unwrap().core.write_in(&self.a.d.comms[c].space.unwrap(), &What::Put(list)).unwrap(); }
+    fn holds(&self, c: usize, start: &str) -> usize { self.a.rules(c, |s| s.things.keys().filter(|k| k.starts_with(start)).count()).unwrap() }
+    /// The same again after a restart.
+    fn again(mut self) -> Self {
+        self.a.save_now();
+        let (d, key) = (std::mem::replace(&mut self.dir, PathBuf::from("/nowhere/at/all")), self.key.clone());
+        self.a.live = None;
+        drop(self);
+        Self::open(d, key)
+    }
+}
+fn party(id: usize, title: &str) -> Plans { Plans { id, title: title.into(), day: 6, time: "7:00 PM".into(), slots: vec![slot("Going", crate::icons::HAND_WAVING, 4), slot("Food", crate::icons::COFFEE, 2), slot("Tidy up", crate::icons::BROOM, 2)], signed: vec![], note: String::new(), banner: 2, reserve: false, multi: false, guests: vec![], more: vec![] } }
+fn titles(a: &App, c: usize) -> Vec<&str> { a.d.comms[c].stuff.events.iter().map(|e| e.title.as_str()).collect() }
+const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
+
+/// Saving an event used to go to whichever server was drawn last, which was another one when that was in a window of its
+/// own, or after Ctrl Tab.
+#[test]
+fn a_dialog_stays_with_its_server() {
+    let mut r = Rig::new("dialog", many(1));
+    let (a, b) = (r.apps("Attic"), r.apps("Barn"));
+    let (pa, pb) = (r.room(a, 2), r.room(b, 2));
+    r.a.open_tab(pa);
+    r.a.pop_out(pb);
+    r.a.go(pa);
+    let at = EventAt(r.a.d.comms[a].key, r.a.d.comms[a].stuff.events[0].id);
+    r.a.modal = Modal_::EditEvent(at);
+    r.settle();
+    r.a.ev.as_mut().unwrap().1.ev.title = "Changed".into();
+    r.press(egui::Key::T, CTRL);
+    r.press(egui::Key::Tab, CTRL);
+    r.a.go(pb);
+    r.click("Save");
+    assert!(r.a.modal == Modal_::None);
+    assert_eq!((titles(&r.a, a), titles(&r.a, b)), (vec!["Changed", "Attic event 1"], vec!["Barn event 0", "Barn event 1"]));
+    // A card goes to the board it was asked for, too.
+    r.a.modal = Modal_::NewCard(at.0, 3);
+    r.settle();
+    *r.a.s("nc") = "Sweep".into();
+    r.click("Add card");
+    assert!(r.a.d.comms[a].stuff.cards.iter().any(|x| x.title == "Sweep" && x.col == 3) && r.a.d.comms[b].stuff.cards.len() == 2);
+    // What was typed for one event used to turn up in the next one.
+    r.a.modal = Modal_::EditEvent(at);
+    r.settle();
+    r.press(egui::Key::K, CTRL);
+    r.settle();
+    assert!(r.a.modal == Modal_::Switcher);
+    r.a.modal = Modal_::NewEvent(r.a.d.comms[b].key, 0, None);
+    r.settle();
+    assert_eq!(r.a.ev.as_ref().unwrap().1.ev.title, "");
+}
+
+/// Undo is remembered by the name of a text box. Two pages with the same name put the words of one server into another.
+#[test]
+fn undo_stays_on_its_page() {
+    let mut r = Rig::new("undo", many(1));
+    let (a, b) = (r.apps("Attic"), r.apps("Barn"));
+    for (c, words) in [(a, " and more"), (b, "")] {
+        let v = r.room(c, 3);
+        r.a.go(v);
+        r.settle();
+        let id = Id::unique(("doc", r.a.d.comms[c].key, r.a.d.comms[c].stuff.docs[0].id));
+        r.ctx.memory_mut(|m| m.request_focus(id));
+        r.settle();
+        assert!(r.ctx.memory(|m| m.has_focus(id)), "the page has no such box");
+        if words.is_empty() { r.press(egui::Key::Z, CTRL) } else { r.frame(vec![Event::Text(words.into())]) }
+        r.t += 2.0;
+        r.settle();
+    }
+    let body = |r: &Rig, c: usize| r.a.d.comms[c].stuff.docs[0].body.clone();
+    assert!(body(&r, a).contains("and more"), "{}", body(&r, a));
+    assert_eq!(body(&r, b), "Barn words");
+}
+
+/// A channel and a card were both dragged as a bare number, so a channel let go over a board was looked up as a card.
+#[test]
+fn a_channel_dropped_on_a_board_does_nothing() {
+    let mut r = Rig::new("drag", many(1));
+    let (a, b) = (r.apps("Attic"), r.apps("Barn"));
+    let v = r.room(a, 1);
+    r.a.go(v);
+    crate::shots::watch();
+    r.settle();
+    let (from, to) = (crate::shots::place("hall").unwrap().center(), crate::shots::place("Add a card here").unwrap().center() + vec2(0.0, 200.0));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    r.frame(vec![Event::PointerMoved(from), button(from, true)]);
+    for k in 1..=20 { r.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 20.0))]) }
+    assert!(DragAndDrop::has_payload_of_type::<ChanDrag>(&r.ctx));
+    r.frame(vec![button(to, false)]);
+    r.settle();
+    assert!(r.a.d.comms[a].stuff.cards.iter().all(|x| x.col == 0));
+    // A card does move, but not one from another server.
+    for (c, col) in [(b, 0), (a, 3)] {
+        r.frame(vec![Event::PointerMoved(to), button(to, true)]);
+        DragAndDrop::set_payload(&r.ctx, CardDrag(r.a.d.comms[c].key, r.a.d.comms[c].stuff.cards[0].id));
+        r.frame(vec![Event::PointerMoved(to)]);
+        r.frame(vec![button(to, false)]);
+        r.settle();
+        assert_eq!(r.a.d.comms[c].stuff.cards[0].col, col);
+    }
+}
+
+/// Which page or event is open used to be one number for all servers, and a place in the list at that.
+#[test]
+fn what_is_open_is_remembered_for_each_server() {
+    let mut r = Rig::new("open", many(1));
+    let (a, b) = (r.apps("Attic"), r.apps("Barn"));
+    let (pa, pb) = (r.room(a, 2), r.room(b, 2));
+    let ids = |r: &Rig, c: usize| r.a.d.comms[c].stuff.events.iter().map(|e| e.id).collect::<Vec<_>>();
+    let (ia, ib) = (ids(&r, a), ids(&r, b));
+    r.a.go(pa);
+    r.click("Attic event 1");
+    let on = |r: &Rig| (r.a.on_item(a, AppKind::Muster), r.a.on_item(b, AppKind::Muster));
+    assert_eq!(on(&r), (ia[1], ib[0]));
+    let here = r.a.spot();
+    r.a.go(pb);
+    r.settle();
+    // The way back is called by what is there, not by what is open now.
+    assert!(r.a.exists(here) && r.a.spot_name(here) == "Attic event 1");
+    // A window of its own takes it along and then goes its own way.
+    r.a.go(pa);
+    let w = r.a.next_pop;
+    r.a.pop_out(pa);
+    r.a.win = w;
+    assert_eq!(on(&r).0, ia[1]);
+    r.a.open_item(a, AppKind::Muster, ia[0]);
+    r.a.win = 0;
+    assert_eq!(on(&r).0, ia[1]);
+    // It stays when someone removes the one before it.
+    r.a.d.comms[a].stuff.events.remove(0);
+    assert_eq!(on(&r).0, ia[1]);
+    r.a.d.comms[a].stuff.events.clear();
+    assert!(on(&r).0 == 0 && !r.a.exists(here));
+    r.settle();
+}
+
+/// While the dialog is open others go on signing up, change the event and delete others.
+#[test]
+fn saving_an_event_keeps_what_others_did() {
+    let mut was = party(1, "Dinner");
+    was.signed = vec![(ME, 2), (5, 0)];
+    let names = |e: &Plans| e.slots.iter().filter(|s| s.max > 0).map(|s| s.name.clone()).collect::<Vec<_>>();
+    // Only the title was changed, and meanwhile someone signed up and changed the time.
+    let mut d = Draft::of(was.clone());
+    d.ev.title = "Late dinner".into();
+    let mut cur = was.clone();
+    cur.signed.push((6, 1));
+    cur.time = "9:00 PM".into();
+    cur.slots[1].max = 5;
+    d.done().onto(&mut cur);
+    assert_eq!((cur.title.as_str(), cur.time.as_str(), cur.signed.len(), cur.slots[1].max), ("Late dinner", "9:00 PM", 3, 5));
+    // A role goes that nobody but me is behind of: I move along.
+    let mut d = Draft::of(was.clone());
+    d.remove(1);
+    let mut cur = was.clone();
+    d.clone().done().onto(&mut cur);
+    assert_eq!((names(&cur), cur.slots.len(), cur.signed.clone()), (vec!["Going".to_owned(), "Tidy up".into()], 2, vec![(ME, 1), (5, 0)]));
+    // Someone else took a place behind it. Only they can change what they said, so the list keeps its order around a gap.
+    let mut cur = was.clone();
+    cur.signed.push((6, 2));
+    d.add(Slot { name: String::new(), icon: crate::icons::FLAG, max: 2 });
+    d.clone().done().onto(&mut cur);
+    assert_eq!(names(&cur), ["Going", "Tidy up", "Anyone"]);
+    assert!(cur.signed.iter().filter(|x| x.0 == 6 || x.0 == ME).all(|x| cur.slots[x.1].name == "Tidy up") && cur.filled() == (3, 8), "{:?}", cur.signed);
+    // The one with a gap opens without it, and saves without a change.
+    let mut again = cur.clone();
+    let d = Draft::of(cur.clone());
+    assert_eq!(d.ev.slots.len(), 3);
+    d.onto(&mut again);
+    assert!(again.slots == cur.slots && again.signed == cur.signed);
+
+    // The same for real, with two people in the server.
+    let (mut a, mut b, base) = two("meanwhile");
+    let c = a.apps("Attic");
+    let s = invite(&mut a, &mut b, c);
+    let (id, first) = (a.a.d.comms[c].stuff.events[1].id, a.a.d.comms[c].stuff.events[0].id);
+    a.a.modal = Modal_::EditEvent(EventAt(a.a.d.comms[c].key, id));
+    a.settle();
+    a.a.ev.as_mut().unwrap().1.ev.title = "Changed".into();
+    let cb = b.a.comm_by(&s).unwrap();
+    let ctx = b.ctx.clone();
+    b.a.sign(&ctx, EventAt(b.a.d.comms[cb].key, id), 1, true);
+    b.a.d.comms[cb].stuff.events.retain(|e| e.id != first);
+    both(&mut a, &mut b, "what the other did", |a, _| a.d.comms[c].stuff.events.len() == 1 && a.event_in(&s, id).is_some_and(|e| e.signed.len() == 1));
+    a.click("Save");
+    both(&mut a, &mut b, "the new title", |_, b| titles(b, cb) == ["Changed"]);
+    assert!(b.a.event_in(&s, id).unwrap().signed == [(ME, 1)] && a.a.event_in(&s, id).unwrap().signed.len() == 1);
+    // A dialog for something that is gone closes by itself.
+    a.a.modal = Modal_::EditEvent(EventAt(a.a.d.comms[c].key, id));
+    a.settle();
+    b.a.d.comms[cb].stuff.events.clear();
+    both(&mut a, &mut b, "the dialog to close", |a, _| a.modal == Modal_::None);
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
+}
+/// Ben comes into a server of Ann's.
+fn invite(a: &mut Rig, b: &mut Rig, c: usize) -> porchlight_core::Conv {
+    let (s, ben) = (a.a.d.comms[c].space.unwrap(), b.a.live.as_ref().unwrap().core.me());
+    a.a.live.as_ref().unwrap().core.invite(&s, &ben).unwrap();
+    both(a, b, "the invitation", |_, b| b.modal == Modal_::Invited(s));
+    let ctx = b.ctx.clone();
+    b.a.modal = Modal_::None;
+    b.a.answer_invite(&ctx, s, true);
+    both(a, b, "everything in the server", |a, b| b.comm_by(&s).is_some_and(|k| { let (x, y) = (&a.d.comms[c].stuff, &b.d.comms[k].stuff); x.events.len() == y.events.len() && x.cards.len() == y.cards.len() && !y.events.is_empty() }));
+    s
+}
+
+/// Leaving a server moves the others up in the list. Windows of their own went on to a place that was no longer there, and
+/// unsent words turned up in another server.
+#[test]
+fn leaving_a_server_mixes_nothing_up() {
+    let mut r = Rig::new("leave", many(1));
+    let (a, b, c) = (r.apps("Attic"), r.apps("Barn"), r.apps("Cellar"));
+    let (va, vb, vc) = (r.room(a, 0), r.room(b, 0), r.room(c, 0));
+    for (v, s) in [(va, "for the attic"), (vc, "for the cellar")] { let k = r.a.key(v); r.a.drafts.insert(k, s.into()); }
+    r.a.pop_out(vc);
+    let w = r.a.popped[0].0;
+    r.a.pop_hist.insert(w, (vec![va, vb, vc], vec![vc]));
+    r.a.open_item(c, AppKind::Pages, r.a.d.comms[c].stuff.docs[1].id);
+    r.settle();
+    r.a.leave_space(a);
+    let on = |v: View| if let View::Chan(c, ch) = v { View::Chan(c - 1, ch) } else { v };
+    assert_eq!(r.a.pop_hist[&w], (vec![on(vb), on(vc)], vec![on(vc)]));
+    assert_eq!(r.a.on_item(c - 1, AppKind::Pages), r.a.d.comms[c - 1].stuff.docs[1].id);
+    r.settle();
+    assert_eq!((r.a.drafts.get(&r.a.key(on(vc))).map(String::as_str), r.a.drafts.values().any(|d| d == "for the attic")), (Some("for the cellar"), false));
+    // Saved the way it always was, by the place in the list.
+    let raw = String::from_utf8(r.a.as_kept().unwrap()).unwrap();
+    assert!(raw.contains(&format!("\"{:?}\":\"for the cellar\"", on(vc))), "{raw}");
+    let r = r.again();
+    assert_eq!(r.a.drafts.get(&r.a.key(on(vc))).map(String::as_str), Some("for the cellar"));
+}
+
+/// A kind of channel from a newer version used to become a text channel, for everybody, as soon as anything about it was
+/// changed here.
+#[test]
+fn a_channel_from_a_newer_version_stays_what_it_is() {
+    use porchlight_core::space::Room;
+    let mut r = Rig::new("newer", many(1));
+    let c = r.apps("Attic");
+    let group = r.a.d.comms[c].groups[0].id as u64;
+    let room = |r: &Rig| r.a.rules(c, |s| s.room(900)).unwrap().unwrap();
+    r.put(c, vec![("chan/900".into(), Some(crate::world::b(&Room { name: "future".into(), icon: crate::icons::PUZZLE_PIECE.into(), kind: 42, topic: String::new(), access: vec![], writers: vec![], away: false, group, pos: 9 })))]);
+    let (ctx, s) = (r.ctx.clone(), r.a.d.comms[c].space.unwrap());
+    r.a.unflat(&ctx, &s);
+    for _ in 0..2 {
+        assert_eq!(r.a.d.comms[c].chan(900).unwrap().kind, ChanKind::Unknown(42));
+        let v = View::Chan(c, 900);
+        r.a.go(v);
+        r.settle();
+        let name = format!("{} again", room(&r).name);
+        r.a.d.comms[c].chan_mut(900).unwrap().name = name.clone();
+        r.a.d.comms[c].groups[0].chans.reverse();
+        let ctx = r.ctx.clone();
+        let t = Instant::now();
+        while room(&r).name != name { assert!(t.elapsed().as_secs() < 20, "the new name was never told"); r.t += 0.5; r.frame(vec![]); let now = r.t; r.a.mind_spaces(&ctx, now) }
+        assert_eq!(room(&r).kind, 42);
+        // What is saved has to open in 0.3.0, which knows no such kind.
+        assert!(!String::from_utf8(r.a.as_kept().unwrap()).unwrap().contains("Unknown"));
+        r = r.again();
+    }
+}
+
+/// "Everything in it goes too" used to be a promise that nobody kept.
+#[test]
+fn an_app_takes_its_things_along() {
+    let (mut a, mut b, base) = two("remove");
+    let c = a.apps("Attic");
+    let extra = a.a.add_app(c, AppKind::Boards);
+    let s = invite(&mut a, &mut b, c);
+    let cb = b.a.comm_by(&s).unwrap();
+    let ctx = b.ctx.clone();
+    let id = b.a.d.comms[cb].stuff.events[0].id;
+    b.a.sign(&ctx, EventAt(b.a.d.comms[cb].key, id), 0, true);
+    both(&mut a, &mut b, "the sign-up", |a, _| a.event_in(&s, id).is_some_and(|e| e.signed.len() == 1));
+    // A card of the event in a private chat, to see what becomes of it.
+    let dm = a.a.dm_for(a.a.d.friends[0]);
+    a.a.post(View::Dm(dm), String::new(), vec![Att::Event(EventAt(a.a.d.comms[c].key, id))], None);
+    let has = |b: &App| b.d.dms.first().and_then(|d| d.msgs.last()).is_some_and(|m| m.att.iter().any(|x| matches!(x, Att::Plan(p) if b.event_in(&p.from, p.id).is_some())));
+    both(&mut a, &mut b, "the card", |_, b| has(b));
+    let body = |a: &App| if let Modal_::Confirm(_, body, _) = &a.modal { body.clone() } else { String::new() };
+    // There is a second board, so the cards stay.
+    a.a.ask_drop(c, extra);
+    assert!(body(&a.a).starts_with("2 cards in it stay"), "{}", body(&a.a));
+    a.click("Delete");
+    both(&mut a, &mut b, "the channel to go", |_, b| b.d.comms[cb].chan(extra).is_none());
+    assert_eq!((a.a.d.comms[c].stuff.cards.len(), a.holds(c, "card/")), (2, 2));
+    let View::Chan(_, tasks) = a.room(c, 1) else { panic!() };
+    a.a.ask_drop(c, tasks);
+    assert!(body(&a.a).starts_with("2 cards in it go too"), "{}", body(&a.a));
+    a.click("Delete");
+    both(&mut a, &mut b, "the cards to go", |_, b| b.d.comms[cb].stuff.cards.is_empty());
+    // The same from the page with the apps, with everything that hangs on an event.
+    a.a.ask_remove(c, AppKind::Muster);
+    assert!(body(&a.a).contains("\"plans\" and 2 events go"), "{}", body(&a.a));
+    a.click("Remove");
+    both(&mut a, &mut b, "the plans to go", |_, b| b.d.comms[cb].stuff.events.is_empty() && !has(b));
+    assert_eq!((a.holds(c, "card/"), a.holds(c, "event/"), a.holds(c, "sign/"), a.holds(c, "doc/")), (0, 0, 0, 2));
+    // Adding it again starts with an empty one.
+    a.a.add_app(c, AppKind::Boards);
+    a.settle();
+    assert!(a.a.d.comms[c].stuff.cards.is_empty());
+    // A jukebox: the songs, the votes and what is on.
+    let juke = a.a.add_app(c, AppKind::Jukebox);
+    let song = a.id();
+    a.a.d.comms[c].stuff.tracks.push(crate::data::Track { title: "Tune".into(), by: "Someone".into(), len: 1000, votes: 1, from: ME, art: 1, mine: true, id: song, vid: "vid00000000".into(), at: now(), fans: vec![ME] });
+    a.a.play_song(c, Some(0));
+    both(&mut a, &mut b, "the song", |_, b| b.d.comms[cb].stuff.tracks.len() == 1 && b.d.comms[cb].stuff.now.song == song as u64);
+    a.a.ask_drop(c, juke);
+    assert!(body(&a.a).starts_with("1 song in it goes too"), "{}", body(&a.a));
+    a.click("Delete");
+    both(&mut a, &mut b, "the song to go", |_, b| b.d.comms[cb].stuff.tracks.is_empty() && b.d.comms[cb].stuff.now.song == 0);
+    assert_eq!((a.holds(c, "track/"), a.holds(c, "vote/"), a.holds(c, "juke/")), (0, 0, 0));
+    // Pages go one by one, too.
+    let (key, doc) = (a.a.d.comms[c].key, a.a.d.comms[c].stuff.docs[0].id);
+    let ctx = a.ctx.clone();
+    a.a.act(&ctx, Act::DeleteDoc(key, doc));
+    both(&mut a, &mut b, "the page to go", |_, b| b.d.comms[cb].stuff.docs.len() == 1);
+    assert_eq!((in_words(AppKind::Boards, 1), in_words(AppKind::Boards, 0)), ("1 card".into(), "0 cards".into()));
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// `/event` in a private chat used to make an event that nobody could see.
+#[test]
+fn an_event_from_a_private_chat_arrives_there() {
+    let (mut a, mut b, base) = two("slash");
+    let dm = View::Dm(a.a.dm_for(a.a.d.friends[0]));
+    a.a.go(dm);
+    // Without any server it says what is missing.
+    a.a.plan_from(dm);
+    a.settle();
+    assert!(a.a.modal == Modal_::EventWhere(dm));
+    a.a.modal = Modal_::None;
+    // A server without plans gets them on the way.
+    let c = starter("The Den", crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[("Talk", &[("hall", Sort::Text)])], &mut a.a.d.next);
+    a.a.d.comms.push(c);
+    both(&mut a, &mut b, "the server", |a, _| a.d.comms[0].space.is_some());
+    a.a.plan_from(dm);
+    a.click("The Den");
+    let key = a.a.d.comms[0].key;
+    assert!(a.a.modal == Modal_::NewEvent(key, 0, Some(dm)) && a.a.app_room(0, AppKind::Muster).is_some());
+    a.settle();
+    a.a.ev.as_mut().unwrap().1.ev.title = "Soup".into();
+    a.click("Create and send");
+    assert_eq!(titles(&a.a, 0), ["Soup"]);
+    both(&mut a, &mut b, "the card", |_, b| b.d.dms.first().and_then(|d| d.msgs.last()).is_some_and(|m| m.att.iter().any(|x| matches!(x, Att::Plan(p) if p.ev.as_ref().is_some_and(|e| e.title == "Soup")))));
+    // With one server that has plans there is nothing to ask.
+    a.a.plan_from(dm);
+    assert!(a.a.modal == Modal_::NewEvent(key, 0, Some(dm)));
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// What version 0.3.0 saved, word for word. It still kept cards, events and pages from before they belonged to servers.
+#[test]
+fn what_an_older_version_saved_is_all_there() {
+    let (d, key) = (dir("older"), SecretKey::generate());
+    std::fs::create_dir_all(d.join("book")).unwrap();
+    { let c = Core::open(&d, None, opts(&d), |_| {}).unwrap(); c.store.put_raw("window", include_bytes!("old_state.json")).unwrap(); }
+    let mut r = Rig::open(d, key);
+    for _ in 0..2 {
+        let cm = &r.a.d.comms[0];
+        let s = &cm.stuff;
+        let mut have: Vec<String> = s.cards.iter().map(|x| x.title.clone()).chain(s.events.iter().map(|x| x.title.clone())).chain(s.docs.iter().map(|x| x.title.clone())).chain(cm.groups[0].chans.iter().map(|x| format!("{} {:?}", x.name, x.kind))).collect();
+        have.sort();
+        assert_eq!(have, ["Loose card", "Loose event", "Loose page", "Own card", "Own event", "Own page", "hall Text", "jukebox App(Jukebox)", "notes App(Pages)", "plans App(Muster)", "tasks App(Boards)"]);
+        assert!(s.cards.iter().all(|x| x.who == [ME] && x.done == (1, 3) && x.due == "Fri") && s.events.iter().all(|x| x.signed == [(ME, 0)]) && s.docs.iter().all(|x| x.checks == [("One".to_owned(), true)] && x.body == "Words"));
+        assert_eq!(r.a.drafts.get(&r.a.key(View::Chan(0, 71))).map(String::as_str), Some("half a sentence"));
+        assert_eq!(r.a.last_chan.get(&0), Some(&73));
+        assert_eq!((r.holds(0, "card/"), r.holds(0, "event/"), r.holds(0, "doc/"), r.holds(0, "track/")), (2, 2, 2, 1));
+        r = r.again();
+    }
+}
+
+/// The places in a role's list are part of the format, and the core goes by them.
+#[test]
+fn permissions_keep_their_numbers() {
+    use crate::data::perm;
+    use porchlight_core::space::may;
+    for (name, n) in [("Manage community", may::COMMUNITY), ("Manage roles", may::ROLES), ("Manage channels", may::ROOMS), ("Invite people", may::INVITE), ("Remove members", may::REMOVE), ("Ban members", may::BAN), ("Send messages", may::SEND), ("Pin and remove messages", may::TIDY), ("Use apps", may::USE_APPS), ("Manage apps", may::MANAGE_APPS)] { assert_eq!(perm(name), n, "{name}") }
 }

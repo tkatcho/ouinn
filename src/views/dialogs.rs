@@ -8,13 +8,16 @@ use crate::media::Med;
 use crate::theme::*;
 use eframe::egui::{self, *};
 
-// 0 text, 1 voice, 2 tea room, 3 jukebox, 4 boards, 5 sign-ups, 6 pages, 7 news. See `SORTS`.
-const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, u8)])]); 5] = [
-    ("Hangout", "Chat, a jukebox, two voice rooms and a tea room", i::CAMPFIRE, 0xD97757, 0, &[("The porch", &[("general", 0), ("pictures", 0), ("links", 0)]), ("Together", &[("jukebox", 3), ("plans", 5)]), ("Voice", &[("Sofa", 1), ("Kitchen", 1), ("Tea room", 2)])]),
-    ("Game group", "Clips, runs to sign up for, and music while you play", i::GAME_CONTROLLER, 0x2F7F86, 7, &[("Camp", &[("general", 0), ("clips", 0), ("strategy", 0)]), ("Plans", &[("runs", 5), ("jukebox", 3)]), ("Voice", &[("Main room", 1), ("Side room", 1), ("Tea room", 2)])]),
-    ("Club or class", "News, questions, shared notes and a board", i::GRADUATION_CAP, 0x5F4BA3, 5, &[("Start here", &[("bulletin", 7), ("introductions", 0)]), ("Together", &[("questions", 0), ("notes", 6), ("tasks", 4), ("jukebox", 3)]), ("Voice", &[("Study hall", 1), ("Tea room", 2)])]),
-    ("Music room", "The jukebox first, and people around it", i::MUSIC_NOTE, 0x7A5BB5, 9, &[("Listen", &[("jukebox", 3), ("finds", 0)]), ("Talk", &[("general", 0)]), ("Voice", &[("Listening room", 1), ("Tea room", 2)])]),
-    ("From scratch", "One channel. The rest is up to you", i::HOUSE, 0x8A4A6B, 2, &[("Start", &[("general", 0)])]),
+const JUKE: Sort = Sort::App(AppKind::Jukebox);
+const BOARD: Sort = Sort::App(AppKind::Boards);
+const PLANS: Sort = Sort::App(AppKind::Muster);
+const PAGES: Sort = Sort::App(AppKind::Pages);
+const STARTERS: [(&str, &str, &str, u32, u8, &[(&str, &[(&str, Sort)])]); 5] = [
+    ("Hangout", "Chat, a jukebox, two voice rooms and a tea room", i::CAMPFIRE, 0xD97757, 0, &[("The porch", &[("general", Sort::Text), ("pictures", Sort::Text), ("links", Sort::Text)]), ("Together", &[("jukebox", JUKE), ("plans", PLANS)]), ("Voice", &[("Sofa", Sort::Voice), ("Kitchen", Sort::Voice), ("Tea room", Sort::Tea)])]),
+    ("Game group", "Clips, runs to sign up for, and music while you play", i::GAME_CONTROLLER, 0x2F7F86, 7, &[("Camp", &[("general", Sort::Text), ("clips", Sort::Text), ("strategy", Sort::Text)]), ("Plans", &[("runs", PLANS), ("jukebox", JUKE)]), ("Voice", &[("Main room", Sort::Voice), ("Side room", Sort::Voice), ("Tea room", Sort::Tea)])]),
+    ("Club or class", "News, questions, shared notes and a board", i::GRADUATION_CAP, 0x5F4BA3, 5, &[("Start here", &[("bulletin", Sort::News), ("introductions", Sort::Text)]), ("Together", &[("questions", Sort::Text), ("notes", PAGES), ("tasks", BOARD), ("jukebox", JUKE)]), ("Voice", &[("Study hall", Sort::Voice), ("Tea room", Sort::Tea)])]),
+    ("Music room", "The jukebox first, and people around it", i::MUSIC_NOTE, 0x7A5BB5, 9, &[("Listen", &[("jukebox", JUKE), ("finds", Sort::Text)]), ("Talk", &[("general", Sort::Text)]), ("Voice", &[("Listening room", Sort::Voice), ("Tea room", Sort::Tea)])]),
+    ("From scratch", "One channel. The rest is up to you", i::HOUSE, 0x8A4A6B, 2, &[("Start", &[("general", Sort::Text)])]),
 ];
 
 /// The box near the top of the window that Ctrl K and Ctrl F open. Returns true when it should close.
@@ -225,12 +228,14 @@ impl App {
                 cm.note(i::CROWN, format!("handed ownership to **{n}**"));
                 self.say(ctx, format!("{n} is the owner now"));
             }
-            Act::DeleteChan(c, id) => {
-                if let Some(n) = self.d.comms[c].chan(id).map(|x| x.name.clone()) { self.d.comms[c].note(i::TRASH, format!("deleted **{n}**")) }
-                for g in &mut self.d.comms[c].groups { g.chans.retain(|x| x.id != id) }
-                self.close_room(c, id);
-                self.say(ctx, "Channel deleted");
+            Act::DeleteChan(c, id) => { self.drop_rooms(c, &[id]); self.say(ctx, "Channel deleted") }
+            Act::RemoveApp(c, a) => {
+                let ids: Vec<usize> = self.d.comms[c].rooms_of(a).map(|x| x.id).collect();
+                self.drop_rooms(c, &ids);
+                self.say(ctx, format!("Removed {}", a.info().shelf.name));
             }
+            Act::DeleteCard(s, id) => if let Some(c) = self.comm_at(s) { self.d.comms[c].stuff.cards.retain(|x| x.id != id); self.say(ctx, "Card deleted") },
+            Act::DeleteDoc(s, id) => if let Some(c) = self.comm_at(s) { self.d.comms[c].stuff.docs.retain(|x| x.id != id); self.say(ctx, "Page deleted") },
             Act::SignOut => { self.leave_call(); self.page = Page::Welcome }
         }
     }
@@ -239,6 +244,8 @@ impl App {
         let p = pal();
         let m = self.modal.clone();
         if m != Modal_::Crop { self.crop = None }
+        // What was typed for one event has no place in the dialog of another.
+        if self.ev.as_ref().is_some_and(|e| e.0 != m) { self.ev = None }
         let close = match &m {
             Modal_::None => return,
             Modal_::Crop => self.crop_modal(ctx),
@@ -262,7 +269,7 @@ impl App {
                 })
             }
             Modal_::Confirm(title, body, a) => {
-                let (danger, word) = match a { Act::SignOut => (false, "Sign out"), Act::Ban(..) => (true, "Ban"), Act::Kick(..) => (true, "Remove"), Act::Own(..) => (true, "Hand it over"), _ => (true, "Delete") };
+                let (danger, word) = match a { Act::SignOut => (false, "Sign out"), Act::Ban(..) => (true, "Ban"), Act::Kick(..) | Act::RemoveApp(..) => (true, "Remove"), Act::Own(..) => (true, "Hand it over"), _ => (true, "Delete") };
                 modal(ctx, "confirm", 400.0, title, body, |ui| {
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -335,7 +342,11 @@ impl App {
                 let groups: Vec<String> = self.d.comms[*c].groups.iter().map(|g| g.name.clone()).collect();
                 modal(ctx, "newch", 480.0, "Add a channel", "", |ui| {
                     let mut k = *self.i("newch");
-                    let kinds: [(&str, &str, &str, ChanKind); 8] = [(i::HASH, "Text", "Messages, pictures and files", ChanKind::Text), (i::SPEAKER_HIGH, "Voice", "Talk, video and screen sharing", ChanKind::Voice), (i::COFFEE, "Tea room", "A voice room for being away", ChanKind::Voice), (i::KANBAN, "Boards", "Cards and columns", ChanKind::App(AppKind::Boards)), (i::CALENDAR_CHECK, "Muster", "Events with sign-ups", ChanKind::App(AppKind::Muster)), (i::BOOK_OPEN, "Pages", "Shared notes", ChanKind::App(AppKind::Pages)), (i::MUSIC_NOTE, "Jukebox", "A shared music queue", ChanKind::App(AppKind::Jukebox)), (i::TERMINAL_WINDOW, "Keepside", if self.real() { "Not available yet" } else { "Your game server" }, ChanKind::App(AppKind::Console))];
+                    // An app that can't be added now is still shown if it is there already, so nobody looks for it.
+                    let base = [(i::HASH, "Text", "Messages, pictures and files", ChanKind::Text), (i::SPEAKER_HIGH, "Voice", "Talk, video and screen sharing", ChanKind::Voice), (i::COFFEE, "Tea room", "A voice room for being away", ChanKind::Voice)];
+                    let kinds: Vec<(&str, &str, &str, ChanKind)> = base.into_iter().chain(crate::apps::APPS.iter().filter(|a| a.works || !self.real()).map(|a| (a.shelf.icon, a.shelf.name, a.short, ChanKind::App(a.kind)))).collect();
+                    let there = |a: &App, k: usize| if let ChanKind::App(x) = kinds[k].3 && a.real() && x.info().single && a.d.comms[*c].rooms_of(x).next().is_some() { Some(x) } else { None };
+                    if k >= kinds.len() || there(self, k).is_some() { k = 0 }
                     for l in kinds.chunks(2).enumerate() { ui.horizontal(|ui| for (j, (icon, n, d, _)) in l.1.iter().enumerate() {
                         let id = l.0 * 2 + j;
                         let (r, resp) = ui.allocate_exact_size(vec2(236.0, 56.0), Sense::click());
@@ -345,9 +356,8 @@ impl App {
                         ui.painter().text(r.left_center() + vec2(25.0, 0.0), Align2::CENTER_CENTER, *icon, ico_fill(22.0), p.accent_text());
                         text_l(ui.painter(), r.left_center() + vec2(48.0, -9.0), n, font(14.5, W::S), p.text, 180.0);
                         text_l(ui.painter(), r.left_center() + vec2(48.0, 10.0), d, font(12.5, W::R), p.sub, 180.0);
-                        if resp.clicked() { if self.real() && id == 7 { self.say(ui.ctx(), "Keepside isn't available yet") } else if self.real() && kinds[id].3 == ChanKind::App(AppKind::Jukebox) && self.juke_room(*c).is_some() { self.say(ui.ctx(), "This server has a jukebox already") } else { k = id } }
+                        if resp.clicked() { if let Some(x) = there(self, id) { self.say(ui.ctx(), format!("This server has a {} already", x.info().shelf.name.to_lowercase())) } else { k = id } }
                     }); }
-                    if self.real() && (k == 7 || kinds[k].3 == ChanKind::App(AppKind::Jukebox) && self.juke_room(*c).is_some()) { k = 0 }
                     *self.i("newch") = k;
                     ui.add_space(6.0);
                     label(ui, "Name", 13.5, W::S, p.sub);
@@ -440,15 +450,16 @@ impl App {
                 if done { ctx.data_mut(|d| d.remove::<(f32, Vec2)>(vid)) }
                 done
             }
-            Modal_::ShareEvent(id) => self.share_event(ctx, *id),
+            Modal_::ShareEvent(at) => self.share_event(ctx, *at),
+            Modal_::EventWhere(v) => self.event_where(ctx, *v),
             Modal_::Access(c, ch) => self.access_modal(ctx, *c, *ch),
             Modal_::MyRoles(c) => self.my_roles(ctx, *c),
             Modal_::HandOver(c) => self.hand_over(ctx, *c),
             Modal_::Install(k) => {
-                let a = &STORE[*k];
-                if self.real() && !app_works(*k) { self.modal = Modal_::None; return self.say(ctx, format!("{} isn't available yet", a.name)) }
+                let Some(a) = crate::apps::on_shelf(*k) else { self.modal = Modal_::None; return };
+                if self.real() && !crate::apps::shelf(true).contains(k) { self.modal = Modal_::None; return self.say(ctx, format!("{} isn't available yet", a.name)) }
                 modal(ctx, "install", 440.0, &format!("Add {}", a.name), "Pick a community you help run.", |ui| {
-                    let mine: Vec<usize> = (0..self.d.comms.len()).filter(|c| self.can(*c, "Manage apps")).collect();
+                    let mine: Vec<usize> = (0..self.d.comms.len()).filter(|c| self.can(*c, "Manage channels")).collect();
                     let mut sel = *self.i("inst");
                     if !mine.contains(&sel) { let Some(c) = mine.first() else { label(ui, "None of your roles can add apps yet.", 14.5, W::R, p.sub); return false }; sel = *c }
                     for c in mine {
@@ -468,22 +479,15 @@ impl App {
                     ui.add_space(6.0);
                     let has = self.has_app(sel, *k);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| if btn_ex(ui, Kind::Primary, None, "Add", 90.0, 38.0, !has).clicked() {
-                        self.installed.insert((sel, *k));
                         self.say(ui.ctx(), format!("{} is ready", a.name));
-                        if let Some(kind) = a.kind {
-                            self.d.next += 1;
-                            let id = self.d.next;
-                            if self.d.comms[sel].groups.is_empty() { self.d.comms[sel].groups.push(Group { id: 0, name: "Apps".into(), open: true, chans: vec![] }) }
-                            self.d.comms[sel].groups[0].chans.push(Channel { id, name: a.name.to_lowercase(), icon: a.icon, kind: ChanKind::App(kind), topic: a.tag.into(), unread: 0, mentions: 0, access: vec![], writers: vec![], away: false, muted: false, msgs: vec![], voice: vec![] });
-                            self.go(View::Chan(sel, id));
-                        }
+                        if let Some(a) = crate::apps::APPS.get(*k) { let id = self.add_app(sel, a.kind); self.go(View::Chan(sel, id)) } else { self.installed.insert((sel, *k)); }
                         true
                     } else { false }).inner
                 })
             }
             Modal_::ShareScreen => self.share_modal(ctx),
-            Modal_::NewCard(col) => {
-                let col = *col;
+            Modal_::NewCard(srv, col) => {
+                let (srv, col) = (*srv, *col);
                 modal(ctx, "card", 420.0, "New card", "", |ui| {
                     first(ui, "nc", self.s("nc").is_empty());
                     field(ui, "nc", self.s("nc"), "What needs doing?", None, 420.0);
@@ -494,12 +498,11 @@ impl App {
                     *self.i("nctag") = tag;
                     ui.add_space(8.0);
                     let ok = !self.s("nc").trim().is_empty();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); { let c = Self::comm_of(self.view()); self.load_stuff(c); } self.d.cards.push(BoardCard { id: 0, title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } go }).inner
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| { let go = btn_ex(ui, Kind::Primary, None, "Add card", 0.0, 38.0, ok).clicked() || ok && ui.input(|i| i.key_pressed(Key::Enter)); if go { let s = std::mem::take(self.s("nc")); if let Some(c) = self.comm_at(srv) { self.d.next += 1; let id = self.d.next; self.d.comms[c].stuff.cards.push(BoardCard { id, title: s, tag, who: vec![ME], due: String::new(), done: (0, 0), col }); self.say(ui.ctx(), "Card added") } } go }).inner
                 })
             }
             Modal_::NewPoll(v) => self.poll_editor(ctx, *v),
-            Modal_::NewEvent => self.event_editor(ctx, None),
-            Modal_::EditEvent(k) => self.event_editor(ctx, Some(*k)),
+            Modal_::NewEvent(..) | Modal_::EditEvent(_) => self.event_editor(ctx),
             Modal_::NewDm => modal(ctx, "newdm", 420.0, "New message", "Pick one person, or several for a group.", |ui| {
                 field(ui, "ndm", self.s("ndm"), "Search friends", Some(i::MAGNIFYING_GLASS), 420.0);
                 let q = self.s("ndm").to_lowercase();
@@ -534,6 +537,46 @@ impl App {
             }
         };
         if close && self.modal == m { self.modal = Modal_::None; self.ev = None }
+    }
+
+    /// `/event` in a chat. The event itself lives in the plans of a server. In a private chat a card of it is sent there.
+    pub fn plan_from(&mut self, v: View) {
+        let own = Self::comm_of(v);
+        let fit: Vec<usize> = (0..self.d.comms.len()).filter(|c| own.is_none_or(|o| o == *c) && self.app_room(*c, AppKind::Muster).is_some()).collect();
+        self.modal = match fit[..] { [c] => Modal_::NewEvent(self.d.comms[c].key, self.win, own.is_none().then_some(v)), _ => Modal_::EventWhere(v) };
+    }
+    /// Which server an event is for, or how to get plans if there are none.
+    fn event_where(&mut self, ctx: &Context, v: View) -> bool {
+        let p = pal();
+        let own = Self::comm_of(v);
+        let send = own.is_none().then_some(v);
+        let all = || (0..self.d.comms.len()).filter(|c| own.is_none_or(|o| o == *c));
+        let ready: Vec<usize> = all().filter(|c| self.app_room(*c, AppKind::Muster).is_some()).collect();
+        let could: Vec<usize> = all().filter(|c| self.can(*c, "Manage channels") && self.can(*c, "Use apps")).collect();
+        let (title, sub) = if !ready.is_empty() { ("Which server is it for?", "The event goes into its plans, where everyone there can sign up. This chat gets a card of it.") }
+            else if own.is_some_and(|c| self.d.comms[c].rooms_of(AppKind::Muster).next().is_some()) { ("The plans here aren't open to you", "Your role can't see or use them. Ask someone who manages roles or channels here.") }
+            else if own.is_some() { ("This server has no plans yet", if could.is_empty() { "An event needs a channel for plans. Ask someone who manages channels here to add one." } else { "An event needs a channel for plans. You can add one now." }) }
+            else { ("An event needs a server with plans", if could.is_empty() { "You have none so far. Start a server of your own, or ask in one you are in for a channel for plans." } else { "You have none so far. Pick one of your servers to add plans to." }) };
+        let mut pick = None;
+        let close = modal(ctx, "eventwhere", 440.0, title, sub, |ui| {
+            ui.add_space(4.0);
+            ScrollArea::vertical().max_height(320.0).show(ui, |ui| for c in if ready.is_empty() { &could } else { &ready } {
+                let cm = &self.d.comms[*c];
+                let (r, resp) = row(ui, 50.0, false, &cm.name);
+                comm_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(26.0, 0.0), vec2(32.0, 36.0)), cm, 16.0, 0.0);
+                text_l(ui.painter(), r.left_center() + vec2(54.0, 0.0), &cm.name, font(15.0, W::S), p.text, 230.0);
+                if ready.is_empty() { ui.painter().text(r.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, "Add plans", font(13.0, W::S), p.accent_text()); }
+                if resp.clicked() { pick = Some(*c) }
+            });
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| btn(ui, Kind::Ghost, None, if ready.is_empty() && could.is_empty() { "Close" } else { "Cancel" }).clicked()).inner
+        });
+        if let Some(c) = pick {
+            if ready.is_empty() { self.add_app(c, AppKind::Muster); }
+            self.modal = Modal_::NewEvent(self.d.comms[c].key, 0, send);
+            return false
+        }
+        close
     }
 
     /// Someone clicked a link. It opens only after they have seen the address it really leads to, every time.
@@ -646,7 +689,7 @@ impl App {
             }
             _ => {
                 let k = *self.i("tmpl");
-                let s = STARTERS.get(k).copied().unwrap_or(("Imported", "", i::DOOR_OPEN, 0x34608A, 1, &[("Information", &[("rules", 0), ("news", 0)]), ("Chat", &[("general", 0), ("off-topic", 0)]), ("Voice", &[("Lounge", 1), ("Gaming", 1)])]));
+                let s = STARTERS.get(k).copied().unwrap_or(("Imported", "", i::DOOR_OPEN, 0x34608A, 1, &[("Information", &[("rules", Sort::Text), ("news", Sort::Text)]), ("Chat", &[("general", Sort::Text), ("off-topic", Sort::Text)]), ("Voice", &[("Lounge", Sort::Voice), ("Gaming", Sort::Voice)])]));
                 let (r, _) = ui.allocate_exact_size(vec2(500.0, 120.0), Sense::hover());
                 art::paint_scene(ui.painter(), r, s.4, 14);
                 let t0 = Rect::from_center_size(r.center(), vec2(66.0, 74.0));

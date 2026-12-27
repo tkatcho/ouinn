@@ -56,10 +56,10 @@ impl App {
         while let Some(at) = text.find(LINK) {
             let n: String = text[at + LINK.len()..].chars().take_while(|c| c.is_ascii_digit()).collect();
             text.replace_range(at..at + LINK.len() + n.len(), "");
-            if let Ok(id) = n.parse() && self.find_event(id).is_some() { att.push(Att::Event(id)) }
+            if let Ok(id) = n.parse() && let Some(e) = self.find_event(id, Self::comm_of(v)) { att.push(Att::Event(e)) }
         }
         let text = text.trim().to_owned();
-        let mut quotes = self.quoted.remove(&format!("{v:?}")).unwrap_or_default();
+        let mut quotes = self.quoted.remove(&self.key(v)).unwrap_or_default();
         quotes.retain(|q| text.contains(&q.0));
         self.fresh.remove(&v);
         if let Some(k) = self.to(v) { let ctx = self.ctx.clone(); self.post_live(&ctx, k, text, att, reply, quotes); return self.to_end(v) }
@@ -81,7 +81,7 @@ impl App {
                 return dock;
             }
             let h = self.call_bar_height(v);
-            Panel::bottom(("dmcall", format!("{v:?}"), popped)).exact_size(h).frame(Frame::new().fill(pal().rail)).show_separator_line(false).show(ui, |ui| self.call_bar(ui, v));
+            Panel::bottom(("dmcall", self.key(v), popped)).exact_size(h).frame(Frame::new().fill(pal().rail)).show_separator_line(false).show(ui, |ui| self.call_bar(ui, v));
         }
         match kind {
             ChanKind::Voice => {
@@ -92,6 +92,7 @@ impl App {
                 CentralPanel::no_frame().frame(Frame::new().fill(pal().rail)).show(ui, |ui| self.stage(ui, v));
             }
             ChanKind::App(_) if Self::comm_of(v).is_some_and(|c| !self.can(c, "Use apps")) => { ui.add_space(60.0); empty(ui, i::PUZZLE_PIECE, "Apps are off for your role", "Ask someone who manages roles here to turn on Use apps.") }
+            ChanKind::Unknown(_) => { ui.add_space(60.0); empty(ui, i::PUZZLE_PIECE, "This needs a newer version of Porchlight", "Settings, Account, Updates looks for one.") }
             ChanKind::App(a) => { let View::Chan(c, ch) = v else { return dock }; self.app_channel(ui, a, c, ch) }
             _ => {
                 if !popped && self.side != Side::None && ui.available_width() > 560.0 { self.side_panel(ui, v) }
@@ -105,7 +106,7 @@ impl App {
         let p = pal();
         let big = self.call.as_ref().is_some_and(|c| c.at == v && c.open);
         let mut dock = false;
-        Panel::top(("head", format!("{v:?}"), popped)).exact_size(54.0).frame(Frame::new().fill(p.main).inner_margin(Margin::symmetric(16, 0))).show_separator_line(false).show(ui, |ui| {
+        Panel::top(("head", self.key(v), popped)).exact_size(54.0).frame(Frame::new().fill(p.main).inner_margin(Margin::symmetric(16, 0))).show_separator_line(false).show(ui, |ui| {
             ui.painter().hline(ui.max_rect().expand2(vec2(16.0, 0.0)).x_range(), ui.max_rect().bottom() - 0.5, Stroke::new(1.0, p.line));
             ui.horizontal_centered(|ui| {
                 let (icon, name) = self.title(v);
@@ -134,7 +135,7 @@ impl App {
                     else if icon_btn(ui, i::ARROW_SQUARE_OUT, "Open in a new window (Ctrl Shift O)").clicked() { self.pop_out(v) }
                     let mut side = |ui: &mut Ui, icon, tip, s: Side| { if icon_btn_ex(ui, icon, 32.0, tip, self.side == s, None).clicked() { self.side = if self.side == s { Side::None } else { s } } };
                     if kind == ChanKind::Voice { if !popped { side(ui, i::USERS, "People", Side::Members); side(ui, i::CHAT_CIRCLE, "Channel chat", Side::Chat) } }
-                    else if !matches!(kind, ChanKind::App(_)) && !popped {
+                    else if kind.talks() && !popped {
                         // An open call shows its people already.
                         if !big { side(ui, i::USERS, "People", Side::Members) }
                         side(ui, i::PUSH_PIN, "Pinned messages", Side::Pins);
@@ -155,7 +156,7 @@ impl App {
     }
 
     pub fn chat_column(&mut self, ui: &mut Ui, v: View, narrow: bool) {
-        Panel::bottom(("comp", format!("{v:?}"), narrow)).frame(Frame::new().fill(pal().main).inner_margin(Margin { left: 14, right: 14, top: 4, bottom: 12 })).show_separator_line(false).show(ui, |ui| self.composer(ui, v, narrow));
+        Panel::bottom(("comp", self.key(v), narrow)).frame(Frame::new().fill(pal().main).inner_margin(Margin { left: 14, right: 14, top: 4, bottom: 12 })).show_separator_line(false).show(ui, |ui| self.composer(ui, v, narrow));
         CentralPanel::no_frame().show(ui, |ui| self.message_list(ui, v, narrow));
     }
 
@@ -170,7 +171,7 @@ impl App {
         let comm = Self::comm_of(v);
         let mut acts = vec![];
         // Row heights settle over the first few frames, so keep following the end for a moment.
-        let settle = Id::unique(("settle", format!("{v:?}"), narrow, ui.ctx().viewport_id()));
+        let settle = Id::unique(("settle", self.key(v), narrow, ui.ctx().viewport_id()));
         let left: u8 = if self.bottom.is_some_and(|b| b.0 == v) { 8 } else { ui.data(|d| d.get_temp(settle)).unwrap_or(0) };
         let down = left > 0;
         ui.data_mut(|d| d.insert_temp(settle, left.saturating_sub(1)));
@@ -187,7 +188,7 @@ impl App {
         let glide = settle.with("glide");
         let now = ui.input(|i| i.time);
         let going: Option<(f32, f32, f64)> = ui.data(|d| d.get_temp(glide));
-        let mut area = ScrollArea::vertical().id_salt(("msgs", format!("{v:?}"), narrow)).auto_shrink([false, false]).stick_to_bottom(!more_down);
+        let mut area = ScrollArea::vertical().id_salt(("msgs", self.key(v), narrow)).auto_shrink([false, false]).stick_to_bottom(!more_down);
         if let Some((from, to, t0)) = going {
             let k = if p.motion { ((now - t0) / 0.26).min(1.0) as f32 } else { 1.0 };
             area = area.vertical_scroll_offset(from + (to - from) * (1.0 - (1.0 - k).powi(3)));
@@ -317,7 +318,7 @@ impl App {
     }
 
     fn apply_act(&mut self, ctx: &Context, v: View, a: Do) {
-        let key = format!("{v:?}");
+        let key = self.key(v);
         if let Some(k) = self.to(v) {
             let m = |id: usize| self.msg_of(v, id);
             match &a {
@@ -778,7 +779,7 @@ impl App {
                     art::paint_sticker(ui.painter(), r, *k);
                     named(resp, Role::Image, art::STICKERS[*k].0).on_hover_text(art::STICKERS[*k].0);
                 }
-                Att::Event(id) => self.event_card(ui, *id, full),
+                Att::Event(e) => self.event_card(ui, *e, full),
                 Att::Plan(x) => {
                     let inside = self.comm_by(&x.from).is_some();
                     let e = if inside { self.event_in(&x.from, x.id) } else { x.ev.as_ref() }.cloned();
@@ -959,7 +960,7 @@ impl App {
 
     fn composer(&mut self, ui: &mut Ui, v: View, narrow: bool) {
         let p = pal();
-        let key = format!("{v:?}");
+        let key = self.key(v);
         let mut draft = self.drafts.remove(&key).unwrap_or_default();
         let id = Id::unique(("draft", key.clone(), self.salt));
         let shut = if matches!(v, View::Chan(c, _) if self.lockdown && c == 0) { Some("Posting is paused while the watch looks into something.".to_owned()) } else { self.no_post(v) };
@@ -972,10 +973,12 @@ impl App {
         let cut = draft.char_indices().nth(here).map_or(draft.len(), |x| x.0);
         let from = draft[..cut].rfind([' ', '\n']).map_or(0, |x| x + 1);
         let word = draft[from..cut].to_owned();
+        // Cards need a board to be on.
+        let board = Self::comm_of(v).filter(|c| self.app_room(*c, AppKind::Boards).is_some());
         // What to write, icon or person, title, note
         let mut sug: Vec<(String, Option<usize>, &'static str, String, String)> = vec![];
         if word.starts_with('/') && from == 0 && cut == draft.len() {
-            sug.extend(SLASH.iter().filter(|s| s.0.starts_with(&word)).map(|s| (s.0.to_owned(), None, s.2, s.0.to_owned(), s.1.to_owned())));
+            sug.extend(SLASH.iter().filter(|s| s.0.starts_with(&word) && match s.0 { "/card" => board.is_some(), "/remind" => !self.real(), _ => true }).map(|s| (s.0.to_owned(), None, s.2, s.0.to_owned(), s.1.to_owned())));
         } else if let Some(q) = word.strip_prefix('@') {
             let q = q.to_lowercase();
             let fits = |u: &User| u.handle.starts_with(&q) || u.name.to_lowercase().split(' ').any(|w| w.starts_with(&q));
@@ -1189,9 +1192,9 @@ impl App {
                 draft.clear();
                 let s2 = match s.split(' ').next().unwrap() { "/shrug" => format!("{} ¯\\_(ツ)_/¯", s.trim_start_matches("/shrug").trim()), "/roll" => { let n = 1 + (ui.input(|i| i.time) * 1000.0) as u64 % 20; format!(":dice: rolled **{n}** out of 20") } _ => s.clone() };
                 if s.starts_with("/poll") { self.new_poll(v, s.trim_start_matches("/poll").trim().to_owned()) }
-                else if s.starts_with("/event") { self.modal = Modal_::NewEvent }
-                else if s.starts_with("/card") { self.modal = Modal_::NewCard(0) }
-                else if s.starts_with("/remind") { self.say(ui.ctx(), "Ferry will remind you in an hour") }
+                else if s.starts_with("/event") { self.plan_from(v) }
+                else if s.starts_with("/card") { if let Some(c) = board { self.modal = Modal_::NewCard(self.d.comms[c].key, 0) } else { self.say(ui.ctx(), "There is no board here to put a card on") } }
+                else if s.starts_with("/remind") && !self.real() { self.say(ui.ctx(), "Ferry will remind you in an hour") }
                 else { self.post(v, s2, vec![], reply); self.reply.remove(&key); }
                 ui.memory_mut(|m| m.request_focus(id));
             }
