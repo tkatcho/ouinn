@@ -697,9 +697,8 @@ impl App {
             ui.vertical_centered(|ui| if btn(ui, Kind::Primary, None, "Open the jukebox").clicked() { self.go(View::Chan(c, first)) });
             return
         }
-        // The player lives in the main window. Being here is listening.
+        // The player lives in the main window, so only there it has a picture. It can be heard from anywhere.
         let home = ui.ctx().viewport_id() == ViewportId::ROOT;
-        if home { self.juke.seen = Some(conv) }
         let now = art::now(ui.ctx());
         let on = self.juke.on == Some(conv);
         let may = self.can(c, "Use apps");
@@ -708,13 +707,19 @@ impl App {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| Frame::new().inner_margin(Margin::same(24)).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(900.0));
             let cur = self.d.tracks.iter().position(|t| t.id as u64 == self.d.now.song);
-            let tall = 246.0;
+            let least = self.juke_side().max(210.0);
+            let tall = least + 36.0;
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
             ui.painter().rect_filled(r, 18.0, p.side);
             // YouTube asks for its picture to stay in sight and at least this large while it plays.
-            let a = Rect::from_min_size(r.min + vec2(18.0, 18.0), vec2((r.width() * 0.44).clamp(210.0, 373.0), tall - 36.0));
+            let a = Rect::from_min_size(r.min + vec2(18.0, 18.0), vec2((r.width() * 0.44).clamp(least, 373.0), tall - 36.0));
             match cur { Some(k) => art::paint_scene(ui.painter(), a, self.d.tracks[k].art, 14), None => { ui.painter().rect_filled(a, 14.0, p.main); } }
-            if on && cur.is_some() { if App::juke_works() { if home && self.modal == Modal_::None { self.juke.spot = Some(a) } } } else { ui.painter().text(a.center(), Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(54.0), if cur.is_some() { Color32::from_white_alpha(200) } else { p.faint }); }
+            if on && cur.is_some() { if home && self.juke_shows() {
+                // Scrolled away it is not in sight, so then it goes where it is on other pages.
+                let gone = !ui.clip_rect().expand(1.0).contains_rect(a);
+                if gone != self.juke.gone { self.juke.gone = gone; ui.ctx().request_repaint() }
+                if !gone { self.juke.spot = Some(a) }
+            } } else { ui.painter().text(a.center(), Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(54.0), if cur.is_some() { Color32::from_white_alpha(200) } else { p.faint }); }
             let x = a.right() + 24.0;
             let w = r.right() - x - 22.0;
             let (mut toggle, mut hold, mut skip) = (false, false, false);
@@ -735,22 +740,21 @@ impl App {
                 ui.painter().text(pos2(x, r.top() + 138.0), Align2::LEFT_CENTER, fmt(pos), font(12.5, W::M), p.sub);
                 if t.len > 0 { ui.painter().text(pos2(x + w, r.top() + 138.0), Align2::RIGHT_CENTER, fmt(t.len as i64), font(12.5, W::M), p.sub); }
                 at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 152.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    toggle = home && btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SPEAKER_SLASH } else { i::HEADPHONES }), if on { "Stop listening" } else { "Listen" }, 0.0, 36.0, true).clicked();
-                    if !home { label(ui, "Open it in the main window to listen", 13.0, W::R, p.sub); }
+                    toggle = btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SIGN_OUT } else { i::HEADPHONES }), if on { "Leave" } else { "Listen" }, 0.0, 36.0, true).clicked();
                     if may { hold = icon_btn_ex(ui, if held { i::PLAY } else { i::PAUSE }, 36.0, if held { "Play for everyone" } else { "Pause for everyone" }, false, None).clicked(); skip = icon_btn_ex(ui, i::ARROW_RIGHT, 36.0, "Skip for everyone", false, None).clicked(); }
                 });
             } else {
                 text_l(ui.painter(), pos2(x, r.top() + 60.0), "Nothing on yet", font(23.0, W::D), p.text, w);
                 let g = ui.painter().layout("Paste a link from YouTube or YouTube Music below and it starts by itself.".into(), font(14.5, W::R), p.sub, w);
                 ui.painter().galley(pos2(x, r.top() + 82.0), g, p.sub);
-                at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 152.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| toggle = home && btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SPEAKER_SLASH } else { i::HEADPHONES }), if on { "Stop listening" } else { "Listen" }, 0.0, 36.0, true).clicked());
+                at(ui, UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 152.0), vec2(w, 38.0))).layout(Layout::left_to_right(Align::Center)), |ui| toggle = btn_ex(ui, if on { Kind::Soft } else { Kind::Primary }, Some(if on { i::SIGN_OUT } else { i::HEADPHONES }), if on { "Leave" } else { "Listen" }, 0.0, 36.0, true).clicked());
             }
             // Who hears this right now.
             let y = r.bottom() - 30.0;
             for (k, u) in who.iter().take(6).enumerate() { let c = pos2(x + 12.0 + k as f32 * 19.0, y); ui.painter().circle_filled(c, 13.5, p.side); art::paint_avatar(ui.painter(), c, 11.5, self.user(*u).seed, 0, false); }
             let words = match who.len() { 0 => "Nobody is listening".to_owned(), 1 if on => "Only you so far".into(), 1 => format!("{} is listening", self.user(who[0]).name.split(' ').next().unwrap_or("")), n => format!("{n} listening") };
             text_l(ui.painter(), pos2(x + if who.is_empty() { 0.0 } else { 20.0 + who.len().min(6) as f32 * 19.0 }, y), &words, font(13.0, W::M), p.sub, w - 130.0);
-            if toggle { self.tune(if on { None } else { Some(conv) }) }
+            if toggle { let ctx = ui.ctx().clone(); self.tune(&ctx, if on { None } else { Some(conv) }) }
             if hold { let n = self.d.now; self.d.now = if n.held.is_some() { crate::world::Now { since: porchlight_core::now() - crate::juke::at(&n), held: None, ..n } } else { crate::world::Now { held: Some(crate::juke::at(&n)), ..n } } }
             if skip { self.next_song() }
             let bad = self.juke.trouble().map(str::to_owned);

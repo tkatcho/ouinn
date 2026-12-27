@@ -334,23 +334,7 @@ fn a_server_keeps_its_messages_without_saving_them_twice() {
 /// who can sign up right there.
 #[test]
 fn an_event_in_a_message_can_be_joined() {
-    let base = dir("event");
-    std::fs::create_dir_all(base.join("book")).unwrap();
-    let rig = |n: &str| {
-        let ctx = Context::default();
-        let mut a = App::bare(&ctx);
-        a.shots = None;
-        a.move_into(&ctx, n, None, base.join(n), opts(&base)).unwrap();
-        a.prefs.sounds = false;
-        Rig { a, ctx, t: 1.0, dir: base.join(n), friend: [0; 32], key: SecretKey::generate(), rest: Duration::ZERO, tex: Default::default() }
-    };
-    let (mut a, mut b) = (rig("Ann"), rig("Ben"));
-    let code = |r: &Rig| r.a.live.as_ref().unwrap().core.code();
-    let (ca, cb) = (code(&a), code(&b));
-    a.a.live.as_ref().unwrap().core.ask(&cb).unwrap();
-    b.a.live.as_ref().unwrap().core.ask(&ca).unwrap();
-    fn both(a: &mut Rig, b: &mut Rig, what: &str, f: impl Fn(&App, &App) -> bool) { let t = Instant::now(); while !f(&a.a, &b.a) { assert!(t.elapsed().as_secs() < 40, "waited too long for {what}"); a.frame(vec![]); b.frame(vec![]); a.t += 0.05; b.t += 0.05; std::thread::sleep(Duration::from_millis(5)) } }
-    both(&mut a, &mut b, "each other", |a, b| a.d.friends.len() == 1 && b.d.friends.len() == 1);
+    let (mut a, mut b, base) = two("event");
     // A server that only Ann is in, with one event.
     let c = starter("The Den", crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[], &mut a.a.d.next);
     a.a.d.comms.push(c);
@@ -493,4 +477,253 @@ fn a_picture_can_be_moved_in_its_frame() {
     // Something that isn't a picture gets no frame.
     r.a.chosen(&r.ctx.clone(), For::Face, crate::media::look_over(r.dir.join("porchlight.db"), true));
     assert!(r.a.modal == Modal_::None && r.a.toast.as_ref().is_some_and(|t| t.0.contains("isn't a picture")));
+}
+
+/// Two people who are friends, each with an app of their own, as if on two computers.
+fn two(n: &str) -> (Rig, Rig, PathBuf) {
+    let base = dir(n);
+    std::fs::create_dir_all(base.join("book")).unwrap();
+    let rig = |n: &str| {
+        let ctx = Context::default();
+        let mut a = App::bare(&ctx);
+        a.shots = None;
+        a.move_into(&ctx, n, None, base.join(n), opts(&base)).unwrap();
+        a.prefs.sounds = false;
+        Rig { a, ctx, t: 1.0, dir: base.join(n), friend: [0; 32], key: SecretKey::generate(), rest: Duration::ZERO, tex: Default::default() }
+    };
+    let (mut a, mut b) = (rig("Ann"), rig("Ben"));
+    let code = |r: &Rig| r.a.live.as_ref().unwrap().core.code();
+    let (ca, cb) = (code(&a), code(&b));
+    a.a.live.as_ref().unwrap().core.ask(&cb).unwrap();
+    b.a.live.as_ref().unwrap().core.ask(&ca).unwrap();
+    both(&mut a, &mut b, "each other", |a, b| a.d.friends.len() == 1 && b.d.friends.len() == 1);
+    (a, b, base)
+}
+fn beat(a: &mut Rig, b: &mut Rig) { a.frame(vec![]); b.frame(vec![]); a.t += 0.05; b.t += 0.05; std::thread::sleep(Duration::from_millis(5)) }
+fn both(a: &mut Rig, b: &mut Rig, what: &str, f: impl Fn(&App, &App) -> bool) { let t = Instant::now(); while !f(&a.a, &b.a) { assert!(t.elapsed().as_secs() < 40, "waited too long for {what}"); beat(a, b) } }
+/// Servers of Ann that Ben is in too, each with a hall and a jukebox that has two songs of its own.
+fn with_jukeboxes(a: &mut Rig, b: &mut Rig, names: &[&str]) -> Vec<porchlight_core::Conv> {
+    let ben = b.a.live.as_ref().unwrap().core.me();
+    let mut out = vec![];
+    for (n, name) in names.iter().enumerate() {
+        let c = starter(name, crate::icons::DOOR_OPEN, hex(0x34608A), 1, &[("Talk", &[("hall", 0), ("jukebox", 3)])], &mut a.a.d.next);
+        a.a.d.comms.push(c);
+        both(a, b, "the server", |a, _| a.d.comms.len() == n + 1 && a.d.comms[n].space.is_some());
+        let s = a.a.d.comms[n].space.unwrap();
+        a.a.load_stuff(Some(n));
+        for k in 0..2 { a.a.d.next += 1; let id = a.a.d.next; a.a.d.tracks.push(crate::data::Track { title: format!("{name} {k}"), by: "Someone".into(), len: 1000, votes: 1, from: ME, art: 1, mine: true, id, vid: format!("vid{n}{k}aaaaaa"), at: now() + k, fans: vec![ME] }) }
+        a.a.live.as_ref().unwrap().core.invite(&s, &ben).unwrap();
+        both(a, b, "the invitation", |_, b| b.modal == Modal_::Invited(s));
+        let ctx = b.ctx.clone();
+        b.a.modal = Modal_::None;
+        b.a.answer_invite(&ctx, s, true);
+        both(a, b, "the queue on both sides", |a, b| [a, b].iter().all(|x| x.comm_by(&s).is_some_and(|c| songs(x, c).len() == 2)));
+        out.push(s);
+    }
+    out
+}
+/// What is in a server's queue, wherever it is kept at the moment.
+fn songs(a: &App, c: usize) -> Vec<String> { if a.stuff_of == Some(c) { &a.d.tracks } else { &a.d.comms[c].stuff.tracks }.iter().map(|t| t.title.clone()).collect() }
+fn hall(a: &App, s: &porchlight_core::Conv, juke: bool) -> View { let c = a.comm_by(s).unwrap(); View::Chan(c, a.d.comms[c].groups[0].chans[juke as usize].id) }
+
+fn at(x: &App) -> Vec<porchlight_core::Conv> { x.d.comms.iter().filter_map(|c| c.space).filter(|s| x.listeners(s).contains(&ME)).collect() }
+/// Where someone sees the other one listening.
+fn other(x: &App) -> Vec<porchlight_core::Conv> { x.d.comms.iter().filter_map(|c| c.space).filter(|s| x.listeners(s).iter().any(|u| *u != ME)).collect() }
+
+/// The music used to stop as soon as its page was out of sight, and with the window minimized the queue stood still.
+#[test]
+fn the_jukebox_goes_on_while_i_look_elsewhere() {
+    let (mut a, mut b, base) = two("juke-on");
+    let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
+    let v = hall(&a.a, &s[0], true);
+    a.a.go(v);
+    both(&mut a, &mut b, "the music", |a, b| a.juke.on == Some(s[0]) && other(b) == [s[0]] && a.juke_plays(0).is_some());
+    assert!(a.a.juke_away().is_none(), "its page is open");
+    let dm = View::Dm(a.a.dm_for(a.a.d.friends[0]));
+    let places = [hall(&a.a, &s[0], false), View::Friends, hall(&a.a, &s[1], false), dm, View::Store(None)];
+    for v in places {
+        a.a.go(v);
+        for _ in 0..20 { beat(&mut a, &mut b) }
+        assert!(at(&a.a) == [s[0]] && other(&b.a) == [s[0]] && a.a.d.comms[0].stuff.now.held.is_none(), "stopped at {v:?}");
+        assert_eq!(a.a.juke_away().map(|x| (x.0, x.2)), Some((hall(&a.a, &s[0], true), "Attic".into())));
+        assert!(in_sight(&a.a), "{:?} at {v:?}", a.a.juke.seat);
+    }
+    a.a.page = Page::Settings;
+    for _ in 0..20 { beat(&mut a, &mut b) }
+    assert!(in_sight(&a.a));
+    assert!(at(&a.a) == [s[0]] && other(&b.a) == [s[0]]);
+    a.a.page = Page::App;
+    // The next song begins although nobody looks at the queue.
+    fn song(x: &App, s: &porchlight_core::Conv) -> u64 { let c = x.comm_by(s).unwrap(); if x.stuff_of == Some(c) { x.d.now.song } else { x.d.comms[c].stuff.now.song } }
+    fn wind(x: &mut App) { let had = x.stuff_of; x.load_stuff(Some(0)); x.d.now.since -= 1_000_000; x.load_stuff(had) }
+    let was = song(&a.a, &s[0]);
+    wind(&mut a.a);
+    both(&mut a, &mut b, "the next song", |a, b| song(a, &s[0]) != was && song(a, &s[0]) != 0 && song(b, &s[0]) == song(a, &s[0]));
+    // The same while the window is minimized, where nothing is drawn at all. This song was the last one.
+    wind(&mut a.a);
+    let (t, ctx) = (Instant::now(), a.ctx.clone());
+    while song(&b.a, &s[0]) != 0 {
+        assert!(t.elapsed().as_secs() < 20, "a minimized window doesn't get past the end of a song");
+        let _ = ctx.run_logic(&RawInput::default(), |c| a.a.unseen(c));
+        b.frame(vec![]);
+        b.t += 0.05;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(at(&a.a) == [s[0]] && other(&b.a) == [s[0]]);
+    a.t += t.elapsed().as_secs_f64() + 1.0;
+    a.settle();
+    // The small card at the bottom left ends it. With the queue empty it has no picture.
+    assert!(a.a.juke.seat.is_none() && a.a.juke_away().is_some());
+    let x = a.a.juke.edge - 32.0;
+    for y in (a.a.juke.seat.map_or(600, |r| r.bottom() as i32)..800).step_by(8) {
+        for down in [true, false] { let p = pos2(x, y as f32); a.frame(vec![Event::PointerMoved(p), Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE }]); }
+        if a.a.juke.on.is_none() { break }
+    }
+    assert!(a.a.juke.on.is_none(), "found no way to stop it");
+    both(&mut a, &mut b, "nobody to listen", |a, b| at(a).is_empty() && other(b).is_empty());
+    println!("proof: the jukebox plays on through other tabs, other servers, settings and a minimized window");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// YouTube's picture is where one can see it, and as large as they ask.
+fn in_sight(a: &App) -> bool { a.juke.seat.is_some_and(|r| r.width() >= 199.9 && r.height() >= 199.9 && Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 860.0)).contains_rect(r)) }
+
+/// The picture is a window on top of ours. It has a place on every page, steps aside for what must be seen, and leaves the
+/// list of channels usable.
+#[test]
+fn the_jukebox_has_a_picture_everywhere() {
+    let (mut a, mut b, base) = two("juke-seat");
+    let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
+    let v = hall(&a.a, &s[0], true);
+    a.a.go(v);
+    both(&mut a, &mut b, "the music", |a, _| a.juke_plays(0).is_some());
+    a.settle();
+    let page = a.a.juke.seat.unwrap();
+    assert!(in_sight(&a.a) && page.left() > a.a.juke.edge, "on its page");
+    let v = hall(&a.a, &s[1], false);
+    a.a.go(v);
+    a.settle();
+    let dock = a.a.juke.seat.unwrap();
+    assert!(in_sight(&a.a) && dock.right() < a.a.juke.edge && dock.bottom() < 760.0, "above my name: {dock:?}");
+    // Something that opens over it hides it, and only for as long. The music doesn't notice.
+    let ctx = a.ctx.clone();
+    let menu = |r: &mut Rig, at: Pos2| { r.frame(vec![]); let _ = r.ctx.clone().run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 860.0))), ..Default::default() }, |ui| { Area::new(Id::unique("a menu")).order(Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| ui.allocate_space(vec2(100.0, 100.0))); r.a.frame(ui) }); };
+    menu(&mut a, dock.center());
+    menu(&mut a, dock.center());
+    assert!(a.a.juke.seat.is_none() && a.a.juke.on == Some(s[0]));
+    a.settle();
+    assert_eq!(a.a.juke.seat, Some(dock));
+    menu(&mut a, pos2(900.0, 300.0));
+    menu(&mut a, pos2(900.0, 300.0));
+    assert_eq!(a.a.juke.seat, Some(dock), "a menu somewhere else");
+    a.settle();
+    // The chat bubble moves over.
+    let r = Rect::from_min_size(dock.center(), Vec2::splat(62.0));
+    assert!(!Rect::from_min_size(a.a.beside_juke(r, Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 860.0))), r.size()).intersects(dock));
+    // During a call as well, and where everything is drawn smaller.
+    a.a.join(&ctx, hall(&b.a, &s[0], false));
+    a.settle();
+    assert!(a.a.call.is_some() && a.a.juke.on == Some(s[0]) && in_sight(&a.a));
+    a.a.call.as_mut().unwrap().full = true;
+    a.settle();
+    assert!(in_sight(&a.a), "with the call over the whole window");
+    a.a.leave_call();
+    a.a.page = Page::Community(1);
+    a.settle();
+    assert!(in_sight(&a.a));
+    a.a.page = Page::App;
+    a.a.prefs.zoom = 0.8;
+    a.settle();
+    assert!(a.a.juke.seat.unwrap().width() * 0.8 >= 199.9 && a.a.juke.seat.unwrap().height() * 0.8 >= 199.9, "{:?}", a.a.juke.seat);
+    a.a.prefs.zoom = 1.0;
+    a.settle();
+    // The smallest window there is.
+    for _ in 0..30 { a.t += 1.0 / 60.0; let i = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(920.0, 600.0))), time: Some(a.t), focused: true, ..Default::default() }; let app = &mut a.a; let _ = ctx.run_ui(i, |ui| app.frame(ui)); }
+    let small = a.a.juke.seat.unwrap();
+    assert!(small.width() >= 199.9 && small.height() >= 199.9 && small.bottom() < 600.0 && small.top() > 46.0 + 130.0 && small.right() < 920.0, "{small:?}");
+    println!("proof: the picture is in sight on every page, at 200 by 200 or more, and steps aside for menus");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// Coming to a second jukebox leaves the first, for everyone who can see it.
+#[test]
+fn nobody_is_at_two_jukeboxes() {
+    let (mut a, mut b, base) = two("juke-one");
+    let s = with_jukeboxes(&mut a, &mut b, &["Attic", "Barn"]);
+    let held = |x: &App, c: usize| if x.stuff_of == Some(c) { x.d.now.held } else { x.d.comms[c].stuff.now.held }.is_some();
+    let go = |r: &mut Rig, s: &porchlight_core::Conv, j: bool| { let v = hall(&r.a, s, j); r.a.go(v) };
+    go(&mut a, &s[0], true);
+    both(&mut a, &mut b, "Ann at the first", |a, b| at(a) == [s[0]] && other(b) == [s[0]] && b.juke_plays(0).is_some());
+    go(&mut a, &s[0], false);
+    beat(&mut a, &mut b);
+    go(&mut a, &s[1], true);
+    // Neither of them may ever see her at both, not even for a moment.
+    let t = Instant::now();
+    while other(&b.a) != [s[1]] || !held(&b.a, 0) { assert!(t.elapsed().as_secs() < 40); beat(&mut a, &mut b); assert!(at(&a.a).len() < 2 && other(&b.a).len() < 2) }
+    assert!(at(&a.a) == [s[1]] && a.a.tuned_in(1) && !a.a.tuned_in(0));
+    // The last one to leave the first held its song. The note is only where somebody listens.
+    assert!(held(&a.a, 0) && b.a.juke_plays(0).is_none());
+    both(&mut a, &mut b, "the song at the second", |a, b| !held(a, 1) && b.juke_plays(1).is_some());
+    // Ben goes to the first. Music plays in both now, and each of them is at one.
+    go(&mut b, &s[0], true);
+    both(&mut a, &mut b, "each at their own", |a, b| at(a) == [s[1]] && other(a) == [s[0]] && at(b) == [s[0]] && other(b) == [s[1]] && a.juke_plays(0).is_some());
+    assert!(a.a.tuned_in(1) && !a.a.tuned_in(0) && !held(&a.a, 0));
+    // Another jukebox in a window of its own is only looked at.
+    let v = hall(&a.a, &s[0], true);
+    a.a.popped.push((99, v));
+    for _ in 0..20 { beat(&mut a, &mut b); assert_eq!(at(&a.a), [s[1]]) }
+    a.a.popped.clear();
+    // Leaving while its page is open lasts until it is opened again.
+    let ctx = a.ctx.clone();
+    a.a.tune(&ctx, None);
+    for _ in 0..20 { beat(&mut a, &mut b) }
+    assert!(at(&a.a).is_empty() && other(&b.a).is_empty());
+    go(&mut a, &s[1], false);
+    beat(&mut a, &mut b);
+    go(&mut a, &s[1], true);
+    both(&mut a, &mut b, "her to be back", |a, b| at(a) == [s[1]] && other(b) == [s[1]]);
+    // A word that got lost is said again, and a word from outside of a server counts for nothing.
+    let ann = a.a.live.as_ref().unwrap().core.me();
+    b.a.juke.tuned.insert(ann, s[0]);
+    both(&mut a, &mut b, "the truth", |_, b| other(b) == [s[1]]);
+    b.a.juke.tuned.insert([7; 32], s[1]);
+    assert_eq!(b.a.listeners(&s[1]).len(), 1);
+    println!("proof: whoever comes to one jukebox leaves the other, on both computers");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// The open server's queue is swapped in by the server's place in the list, and that changes when one before it goes.
+#[test]
+fn a_server_that_goes_mixes_up_no_queues() {
+    let (mut a, mut b, base) = two("juke-move");
+    let names = ["Attic", "Barn", "Cellar"];
+    let s = with_jukeboxes(&mut a, &mut b, &names);
+    let own = |x: &App| x.d.comms.iter().enumerate().all(|(c, m)| { let l = songs(x, c); l.len() == 2 && l.iter().all(|t| t.starts_with(&m.name)) });
+    let v = hall(&a.a, &s[1], true);
+    a.a.go(v);
+    both(&mut a, &mut b, "the music", |a, b| at(a) == [s[1]] && other(b) == [s[1]]);
+    let v = hall(&a.a, &s[2], false);
+    a.a.go(v);
+    for _ in 0..10 { beat(&mut a, &mut b) }
+    // One goes, and those behind it move up.
+    let gone = a.a.comm_by(&s[0]).unwrap();
+    a.a.leave_space(gone);
+    for _ in 0..30 { beat(&mut a, &mut b); assert!(at(&a.a) == [s[1]] && own(&a.a) && own(&b.a)) }
+    assert!(a.a.d.comms.len() == 2 && other(&b.a) == [s[1]] && a.a.juke_away().unwrap().2 == "Barn");
+    // Nobody can listen to a jukebox that isn't there any more.
+    let c = a.a.comm_by(&s[1]).unwrap();
+    a.a.d.comms[c].groups[0].chans.pop();
+    both(&mut a, &mut b, "the end of it", |a, b| a.juke.on.is_none() && at(a).is_empty() && other(b).is_empty());
+    let v = hall(&a.a, &s[2], true);
+    a.a.go(v);
+    both(&mut a, &mut b, "the other one", |a, _| at(a) == [s[2]]);
+    let c = a.a.comm_by(&s[2]).unwrap();
+    a.a.leave_space(c);
+    both(&mut a, &mut b, "leaving the server", |a, b| a.juke.on.is_none() && other(b).is_empty());
+    println!("proof: servers that go leave every queue where it belongs");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(base);
 }

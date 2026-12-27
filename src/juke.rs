@@ -4,7 +4,7 @@ use crate::app::*;
 use crate::data::*;
 use crate::media::Back;
 use crate::world::Now;
-use eframe::egui::{Context, Rect};
+use eframe::egui::{Area, Context, Id, Order, Pos2, Rect, pos2, vec2};
 use porchlight_core::{Conv, Key};
 use std::collections::HashMap;
 
@@ -50,9 +50,12 @@ fn test() -> bool { std::env::var_os("PORCHLIGHT_TEST_SONGS").is_some() }
 
 #[derive(Default)]
 pub struct Juke { /// The server I am listening to.
-    pub on: Option<Conv>, pub tuned: HashMap<Key, Conv>, told: Option<Conv>, pub busy: bool, to: Option<Conv>, /// Whose jukebox is on screen this frame, and whose was a moment ago. Being there is listening.
-    pub seen: Option<Conv>, room: Option<Conv>, wake: bool, web: player::Web, late: f64, /// Where the picture goes this frame.
-    pub spot: Option<Rect>, /// Songs that wouldn't play here, and why. They stay in the queue, but are passed over.
+    pub on: Option<Conv>, pub tuned: HashMap<Key, Conv>, told: Option<Conv>, pub busy: bool, to: Option<Conv>, /// Whose jukebox the open tab showed a moment ago. Coming to one is joining it, going away changes nothing.
+    room: Option<Conv>, wake: bool, web: player::Web, late: f64, /// When to say again where I am.
+    again: f64, /// Where the page or a card made room for the picture in this frame, and where it really is.
+    pub spot: Option<Rect>, pub seat: Option<Rect>, /// Its page is open, but the picture there is scrolled out of sight.
+    pub gone: bool, /// Where the list of channels ends.
+    pub edge: f32, /// Songs that wouldn't play here, and why. They stay in the queue, but are passed over.
     pub bad: HashMap<String, String> }
 
 /// Milliseconds into the song.
@@ -82,7 +85,17 @@ impl App {
         }
         self.load_stuff(had);
     }
-    pub fn tune(&mut self, conv: Option<Conv>) { self.juke.bad.clear(); self.juke.on = conv; self.juke.wake = conv.is_some(); }
+    /// Listen to this server's jukebox, or to none. There is only one place to put it, so whoever comes to one leaves the other.
+    pub fn tune(&mut self, ctx: &Context, conv: Option<Conv>) {
+        if self.juke.on == conv { return }
+        if conv.is_some() && let Some(c) = self.juke.on.and_then(|s| self.comm_by(&s)) { let n = self.d.comms[c].name.clone(); self.say(ctx, format!("You left the jukebox in {n}")) }
+        self.juke.bad.clear();
+        (self.juke.on, self.juke.wake, self.juke.late) = (conv, conv.is_some(), 0.0);
+    }
+    /// The server whose jukebox the open tab shows.
+    fn juke_page(&self) -> Option<Conv> { let View::Chan(c, ch) = self.view() else { return None }; if self.sees(c, ch) && self.juke_room(c) == Some(ch) { self.space_of(c) } else { None } }
+    /// The others at a jukebox. They say so themselves, so only members count.
+    fn others(&self, s: &Conv) -> Vec<Key> { self.live.as_ref().and_then(|l| l.core.space(s, |x| self.juke.tuned.iter().filter(|t| t.1 == s && x.members.contains_key(t.0)).map(|t| *t.0).collect())).unwrap_or_default() }
     pub fn play_song(&mut self, k: Option<usize>) { self.d.now = k.map(|k| Now { song: self.d.tracks[k].id as u64, since: porchlight_core::now(), held: None }).unwrap_or_default() }
     /// The song that is on goes, and the most wanted one begins.
     pub fn next_song(&mut self) {
@@ -96,23 +109,27 @@ impl App {
     /// Keep the queue going and the player in step. Runs once a frame.
     pub fn mind_juke(&mut self, ctx: &Context, now: f64) {
         if !self.real() { return }
-        let seen = self.juke.seen.take();
-        if seen != self.juke.room { self.juke.room = seen; self.tune(seen) }
-        if self.juke.on.is_some_and(|s| self.comm_by(&s).is_none()) { self.juke.on = None }
+        let page = self.juke_page();
+        if page != self.juke.room { self.juke.room = page; if page.is_some() { self.juke.web.retry(); self.tune(ctx, page) } }
+        // The server, its jukebox or my way into it is gone.
+        if self.juke.on.is_some_and(|s| self.comm_by(&s).and_then(|c| self.juke_room(c).filter(|r| self.sees(c, *r))).is_none()) { self.tune(ctx, None) }
         let on = self.juke.on;
-        if self.juke.told != on {
+        // Such a word can get lost, or come before they know that we share a server. Then somebody would be seen where they
+        // no longer are, so it is said again now and then.
+        if self.juke.told != on || now >= self.juke.again {
+            self.juke.again = now + 15.0;
             let was = std::mem::replace(&mut self.juke.told, on);
             let l = self.live.as_ref().unwrap();
             for k in l.keys.iter().flatten() { if l.core.online(k) { l.core.call(k, porchlight_core::Call::Tuned(on)) } }
             // The last listener leaves the needle where it is.
-            if let Some(c) = was.and_then(|s| self.comm_by(&s)) && !self.juke.tuned.values().any(|s| Some(*s) == was) { let had = self.stuff_of; self.load_stuff(Some(c)); if self.d.now.song != 0 && self.d.now.held.is_none() { self.d.now.held = Some(at(&self.d.now)) } self.load_stuff(had) }
+            if was != on && let Some((s, c)) = was.and_then(|s| Some((s, self.comm_by(&s)?))) && self.others(&s).is_empty() { let had = self.stuff_of; self.load_stuff(Some(c)); if self.d.now.song != 0 && self.d.now.held.is_none() { self.d.now.held = Some(at(&self.d.now)) } self.load_stuff(had) }
         }
         let Some((s, c)) = on.and_then(|s| Some((s, self.comm_by(&s)?))) else { self.juke.web.rest(now); return };
         let had = self.stuff_of;
         self.load_stuff(Some(c));
         let me = self.live.as_ref().unwrap().core.me();
-        let first = self.juke.tuned.iter().filter(|t| *t.1 == s).all(|t| *t.0 > me);
-        let alone = !self.juke.tuned.values().any(|t| *t == s);
+        let others = self.others(&s);
+        let (first, alone) = (others.iter().all(|k| *k > me), others.is_empty());
         // The needle was lifted when the last one left.
         if std::mem::take(&mut self.juke.wake) && alone && let Some(h) = self.d.now.held { self.d.now = Now { since: porchlight_core::now() - h, held: None, ..self.d.now } }
         let heard = self.juke.web.heard();
@@ -138,15 +155,54 @@ impl App {
         let cur = self.d.tracks.iter().find(|t| t.id as u64 == self.d.now.song).map(|t| t.vid.clone());
         let (n, vol) = (self.d.now, if self.prefs.media_off { 0.0 } else { self.prefs.media * self.prefs.output.sqrt() });
         self.load_stuff(had);
-        let spot = self.juke.spot.take();
-        self.juke.web.follow(cur.as_deref(), at(&n) as f64 / 1000.0, n.held.is_some(), vol, spot, ctx.pixels_per_point(), now);
+        self.juke.web.follow(cur.as_deref(), at(&n) as f64 / 1000.0, n.held.is_some(), vol, now);
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
-    pub fn listeners(&self, s: &Conv) -> Vec<usize> { let Some(l) = &self.live else { return vec![] }; let mut v: Vec<usize> = self.juke.tuned.iter().filter(|t| t.1 == s).filter_map(|t| l.keys.iter().position(|k| k.as_ref() == Some(t.0))).collect(); v.sort(); if self.juke.on.as_ref() == Some(s) { v.insert(0, ME) } v }
+    pub fn listeners(&self, s: &Conv) -> Vec<usize> { let Some(l) = &self.live else { return vec![] }; let mut v: Vec<usize> = self.others(s).iter().filter_map(|t| l.keys.iter().position(|k| k.as_ref() == Some(t))).collect(); v.sort(); if self.juke.on.as_ref() == Some(s) { v.insert(0, ME) } v }
+    fn queue(&self, c: usize) -> (&[Track], &Now) { if self.stuff_of == Some(c) { (&self.d.tracks, &self.d.now) } else { (&self.d.comms[c].stuff.tracks, &self.d.comms[c].stuff.now) } }
+    /// What I hear while its page isn't open: where that is, the song, and the server.
+    pub fn juke_away(&self) -> Option<(View, String, String)> {
+        let s = self.juke.on.filter(|s| self.juke.gone || self.juke_page() != Some(*s))?;
+        let c = self.comm_by(&s)?;
+        let (t, n) = self.queue(c);
+        Some((View::Chan(c, self.juke_room(c)?), t.iter().find(|t| t.id as u64 == n.song).map_or("Nothing on yet".into(), |t| t.title.clone()), self.d.comms[c].name.clone()))
+    }
+    /// YouTube wants its picture in sight and no smaller than 200 by 200 while it plays. Those are its own points, so a
+    /// window that is drawn smaller needs more of ours.
+    pub fn juke_side(&self) -> f32 { 200.0 / self.prefs.zoom.clamp(0.3, 1.0) }
+    /// Whether there is a picture to show at all.
+    pub fn juke_shows(&self) -> bool { (player::WORKS || cfg!(test)) && self.juke.on.and_then(|s| self.comm_by(&s)).is_some_and(|c| { let (t, n) = self.queue(c); t.iter().any(|t| t.id as u64 == n.song) }) }
+    /// The last thing in every frame: the picture goes to its place. On pages that have none it gets one at the bottom left.
+    pub fn seat_juke(&mut self, ctx: &Context) {
+        let room = Id::unique("juke_room");
+        let (mut spot, mut tall) = (self.juke.spot.take(), 0.0);
+        if !self.juke_shows() { spot = None } else if spot.is_none() {
+            let (win, side) = (ctx.content_rect(), self.juke_side());
+            // Beside the channels, and above the box one writes in. Elsewhere it is right in the corner.
+            let at = if self.page == Page::App && !self.call.as_ref().is_some_and(|c| c.full) { pos2(self.juke.edge + 12.0, win.bottom() - 96.0) } else { pos2(12.0, win.bottom() - 12.0) };
+            tall = side + 60.0;
+            Area::new(Id::unique("juke_float")).order(Order::Middle).movable(false).fixed_pos(at - vec2(0.0, tall)).show(ctx, |ui| { ui.set_width((side + 16.0).max(226.0)); self.juke_card(ui, true) });
+            spot = self.juke.spot.take();
+        }
+        ctx.data_mut(|d| d.insert_temp(room, tall));
+        self.juke.seat = spot;
+        // The player is a window of its own that covers whatever we draw. Where a dialog or a menu needs the place, it steps aside
+        // for that long, and the sound goes on. The bubble and the small call window move out of its way instead.
+        let (bubble, ringing) = (Id::unique("chat_bubble"), Id::unique("ringing"));
+        let over = spot.is_some_and(|s| ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| (l.order == Order::Foreground && l.id != bubble || l.id == ringing) && m.area_rect(l.id).is_some_and(|r| r.intersects(s)))));
+        // It is known one frame late that a menu is gone.
+        if over { self.juke.seat = None; ctx.request_repaint_after(std::time::Duration::from_millis(100)) }
+        self.juke.web.place(self.juke.seat, ctx.pixels_per_point());
+    }
+    /// The nearest place beside the picture for something small that floats.
+    pub fn beside_juke(&self, r: Rect, lim: Rect) -> Pos2 {
+        let Some(s) = self.juke.seat.map(|s| s.expand(12.0)).filter(|s| s.intersects(r)) else { return r.min };
+        [pos2(s.right(), r.top()), pos2(r.left(), s.top() - r.height()), pos2(s.left() - r.width(), r.top()), pos2(r.left(), s.bottom())].into_iter().find(|p| lim.expand(1.0).contains_rect(Rect::from_min_size(*p, r.size()))).unwrap_or(r.min)
+    }
     /// The title that is on at a server right now, and how many hear it.
     pub fn juke_plays(&self, c: usize) -> Option<(&str, usize)> {
         let who = self.listeners(&self.space_of(c)?).len();
-        let (t, n) = if self.stuff_of == Some(c) { (&self.d.tracks, &self.d.now) } else { (&self.d.comms[c].stuff.tracks, &self.d.comms[c].stuff.now) };
+        let (t, n) = self.queue(c);
         if who == 0 || n.held.is_some() { return None }
         t.iter().find(|t| t.id as u64 == n.song).map(|t| (t.title.as_str(), who))
     }
@@ -154,6 +210,8 @@ impl App {
     pub fn has_app(&self, c: usize, k: usize) -> bool { match STORE[k].kind { Some(a) if self.real() => self.d.comms[c].groups.iter().flat_map(|g| &g.chans).any(|x| x.kind == ChanKind::App(a)), _ => self.installed.contains(&(c, k)) } }
     /// A server has one jukebox. This is its channel.
     pub fn juke_room(&self, c: usize) -> Option<usize> { self.d.comms[c].groups.iter().flat_map(|g| &g.chans).filter(|x| x.kind == ChanKind::App(AppKind::Jukebox)).map(|x| x.id).min() }
+    /// Whether it is this server's jukebox that I listen to.
+    pub fn tuned_in(&self, c: usize) -> bool { self.juke.on.is_some() && self.juke.on == self.space_of(c) }
     pub fn juke_works() -> bool { player::WORKS }
 }
 
@@ -241,6 +299,16 @@ mod player {
         pub fn heard(&self) -> Option<(String, f64, f64)> { self.said.lock().unwrap_or_else(|e| e.into_inner()).time.clone() }
         pub fn broken(&mut self, id: &str) -> Option<String> { let mut s = self.said.lock().unwrap_or_else(|e| e.into_inner()); let (v, c) = s.bad.take()?; (v == id).then(|| meaning(c)) }
         pub fn trouble(&self) -> Option<&str> { self.failed.as_deref() }
+        pub fn retry(&mut self) { self.failed = None }
+        /// Where the picture is from now on. Without a place it is hidden, and what plays goes on.
+        pub fn place(&mut self, spot: Option<Rect>, ppp: f32) {
+            let Some((v, _)) = &self.view else { return };
+            let to = spot.map(|r| { let r = r * ppp; [r.left().round() as i32, r.top().round() as i32, r.width().ceil() as i32, r.height().ceil() as i32] });
+            if to == self.shown { return }
+            if let Some(r) = to { let _ = v.set_bounds(wry::Rect { position: PhysicalPosition::new(r[0], r[1]).into(), size: PhysicalSize::new(r[2].max(1), r[3].max(1)).into() }); }
+            if to.is_some() != self.shown.is_some() { let _ = v.set_visible(to.is_some()); }
+            self.shown = to;
+        }
         fn open(&mut self) -> Result<(), String> {
             let url = serve().map_err(|e| e.to_string())?;
             let mut cx = wry::WebContext::new(Some(crate::live::home().join("web")));
@@ -262,7 +330,7 @@ mod player {
             self.view = Some((v, cx));
             Ok(())
         }
-        pub fn follow(&mut self, id: Option<&str>, at: f64, held: bool, vol: f32, spot: Option<Rect>, ppp: f32, now: f64) {
+        pub fn follow(&mut self, id: Option<&str>, at: f64, held: bool, vol: f32, now: f64) {
             self.idle = 0.0;
             if self.view.is_none() {
                 if id.is_none() || self.failed.is_some() { return }
@@ -270,12 +338,6 @@ mod player {
             }
             if std::mem::take(&mut self.said.lock().unwrap_or_else(|e| e.into_inner()).off) { self.view = None; self.shown = None; self.failed = Some("YouTube didn't answer. Check your connection, then press Listen again".into()); return }
             let Some((v, _)) = &self.view else { return };
-            let to = spot.map(|r| { let r = r * ppp; [r.left() as i32, r.top() as i32, r.width() as i32, r.height() as i32] });
-            if to != self.shown {
-                if let Some(r) = to { let _ = v.set_bounds(wry::Rect { position: PhysicalPosition::new(r[0], r[1]).into(), size: PhysicalSize::new(r[2].max(1), r[3].max(1)).into() }); }
-                if to.is_some() != self.shown.is_some() { let _ = v.set_visible(to.is_some()); }
-                self.shown = to;
-            }
             let id = id.filter(|i| super::is_id(i)).unwrap_or("");
             let vol = (vol.clamp(0.0, 1.0) * 100.0) as u32;
             if self.last.0 == id && self.last.2 == held && self.last.3 == vol && now - self.last.4 < 2.0 { return }
@@ -294,8 +356,9 @@ mod player {
         pub fn heard(&self) -> Option<(String, f64, f64)> { None }
         pub fn broken(&mut self, id: &str) -> Option<String> { (super::test() && id == self.0 && id.starts_with("bad")).then(|| super::meaning(150)) }
         pub fn trouble(&self) -> Option<&str> { None }
-        #[allow(clippy::too_many_arguments)]
-        pub fn follow(&mut self, id: Option<&str>, _: f64, _: bool, _: f32, _: Option<eframe::egui::Rect>, _: f32, _: f64) { self.0 = id.unwrap_or("").into() }
+        pub fn retry(&mut self) {}
+        pub fn place(&mut self, _: Option<eframe::egui::Rect>, _: f32) {}
+        pub fn follow(&mut self, id: Option<&str>, _: f64, _: bool, _: f32, _: f64) { self.0 = id.unwrap_or("").into() }
     }
 }
 impl Juke { pub fn trouble(&self) -> Option<&str> { self.web.trouble() } }

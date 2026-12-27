@@ -561,6 +561,7 @@ impl App {
         let home = pos2(lim.right() - size.x, lim.bottom() - size.y - 78.0);
         let at0 = self.pip.unwrap_or(home);
         let pos = pos2(at0.x.clamp(lim.left(), (lim.right() - size.x).max(lim.left())), at0.y.clamp(lim.top(), (lim.bottom() - size.y).max(lim.top())));
+        let pos = self.beside_juke(Rect::from_min_size(pos, size), lim);
         let mut go = false;
         let mut leave = false;
         Area::new(Id::unique("pip")).order(Order::Middle).movable(false).current_pos(pos).show(ctx, |ui| {

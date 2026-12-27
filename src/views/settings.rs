@@ -50,7 +50,9 @@ pub fn settings_frame(ui: &mut Ui, title: &str, nav: &[(&str, &str)], cur: &mut 
     Panel::left(("set_nav", title.to_owned())).exact_size(250.0).frame(Frame::new().fill(p.side).inner_margin(Margin { left: 12, right: 12, top: 18, bottom: 8 })).show_separator_line(false).show(ui, |ui| {
         ui.horizontal(|ui| { if icon_btn(ui, i::ARROW_LEFT, "Back (Esc)").clicked() { close = true } let w = ui.available_width(); let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover()); text_l(ui.painter(), r.left_center(), title, font(18.0, W::D), p.text, w); });
         ui.add_space(8.0);
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // The jukebox's picture may stand below the list.
+        let room: f32 = ui.data(|d| d.get_temp(Id::unique("juke_room"))).unwrap_or(0.0);
+        ScrollArea::vertical().max_height((ui.available_height() - if room > 0.0 { room + 12.0 } else { 0.0 }).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (k, (icon, n)) in nav.iter().enumerate() {
                 if !ok(k) { continue }

@@ -116,6 +116,7 @@ impl App {
         let lim = scr.shrink(6.0);
         let at = self.float.at.unwrap_or(pos2(scr.right() - 86.0, scr.bottom() - 170.0));
         let at = pos2(at.x.clamp(lim.left(), lim.right() - size), at.y.clamp(lim.top(), lim.bottom() - size));
+        let at = self.beside_juke(Rect::from_min_size(at, Vec2::splat(size)), lim);
         Area::new(Id::unique("chat_bubble")).order(Order::Foreground).movable(false).current_pos(at).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
             let resp = named(resp, Role::Button, "Open messages").on_hover_and_drag_cursor(CursorIcon::Grab);

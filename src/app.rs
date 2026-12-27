@@ -161,7 +161,8 @@ pub struct App {
     pub console: Vec<(String, u8)>,
     pub playing: (bool, f64),
     /// Which server's boards and songs are loaded, and one to open once it has arrived.
-    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, pub update: crate::update::Update, /// A picture being put in its frame.
+    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, /// When the last picture was drawn, by the computer's clock and by the window's.
+    clock: Option<(std::time::Instant, f64)>, pub update: crate::update::Update, /// A picture being put in its frame.
     pub crop: Option<crate::views::crop::Crop>,
     
     pub shots: Option<crate::shots::Shots>,
@@ -250,6 +251,19 @@ pub struct Float { pub open: bool, pub bubble: bool, pub dm: Option<usize>, pub 
 
 pub const ME: usize = 0;
 
+/// The cards at the bottom left stand on one grid: this far apart, and in the first row a round thing and the text.
+const GAP: f32 = 8.0;
+const FACE: f32 = 17.0;
+const WORDS: f32 = 42.0;
+fn card() -> Frame { Frame::new().fill(pal().raised).corner_radius(14).inner_margin(Margin::same(GAP as i8)) }
+/// The first row, without the button at its end. That one goes into the second rect.
+fn card_top(ui: &mut Ui, name: &str) -> (Rect, Rect, Response) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let (a, b) = r.split_left_right_at_x(r.right() - 32.0);
+    let a = a.with_max_x(a.right() - 6.0);
+    (a, Rect::from_center_size(b.center(), Vec2::splat(32.0)), named(ui.interact(a, Id::unique(name), Sense::click()), Role::Button, name).on_hover_cursor(CursorIcon::PointingHand))
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut a = Self::bare(&cc.egui_ctx);
@@ -279,7 +293,7 @@ impl App {
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), crop: None, shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
+            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), clock: None, update: Default::default(), crop: None, shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
         };
         a.last_chan.insert(0, porch);
         a
@@ -531,9 +545,17 @@ impl App {
         }
     }
 
+    /// Everything but drawing, for a window that nobody can see. The clock and the focus are those of the last picture, so
+    /// they are put right first, or nothing would ever be due and every message would count as read.
+    pub fn unseen(&mut self, ctx: &Context) {
+        if let Some((t, at)) = self.clock { ctx.input_mut(|i| { i.time = at + t.elapsed().as_secs_f64(); i.focused = false }) }
+        self.live_frame(ctx);
+    }
+
     // ---------------------------------------------------------------- shell
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.clock = Some((std::time::Instant::now(), ctx.input(|i| i.time)));
         let p = self.palette();
         if !self.started || p != pal() { apply(&ctx, p); self.started = true }
         if (ctx.zoom_factor() - self.prefs.zoom).abs() > 0.001 { ctx.set_zoom_factor(self.prefs.zoom) }
@@ -588,13 +610,11 @@ impl App {
         self.leave_question(&ctx);
         self.take_input_files(&ctx);
         self.glide_mark(&ctx);
+        self.seat_juke(&ctx);
         // Closing keeps it running by the clock, so messages and calls still arrive.
         if crate::door::QUIT.load(std::sync::atomic::Ordering::Relaxed) { ctx.send_viewport_cmd(ViewportCommand::Close) }
         else if ctx.input(|i| i.viewport().close_requested()) && self.live.is_some() && self.prefs.tray && crate::door::hide() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            // Nobody is looking at the jukebox any more.
-            self.juke.seen = None;
-            self.mind_juke(&ctx, ctx.input(|i| i.time));
         }
         if self.page != Page::Welcome { self.side_buttons(&ctx) }
         if !std::mem::take(&mut self.clip_seen) && self.audio.current().is_some_and(|x| x >= crate::views::chat::CLIP) { self.audio.pause() }
@@ -899,11 +919,13 @@ impl App {
                         q.text(q0, Align2::CENTER_CENTER, i::SPEAKER_HIGH, ico_fill(9.0), ink_on(p.leaf));
                     }
                     let song = self.juke_plays(c).map(|x| (x.0.to_owned(), x.1));
+                    let tuned = self.tuned_in(c);
                     if song.is_some() {
                         let q0 = t.left_top() + vec2(4.0, 7.0);
                         q.circle_filled(q0, 9.0, p.rail);
-                        q.circle_filled(q0, 7.0, p.accent);
-                        q.text(q0, Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(9.5), p.accent_ink);
+                        // Lit where I listen myself. There is only one of those, however many others play.
+                        q.circle_filled(q0, 7.0, if tuned { p.accent } else { p.active });
+                        q.text(q0, Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(9.5), if tuned { p.accent_ink } else { p.sub });
                     }
                     let n: usize = talks.iter().map(|t| t.1.len()).sum();
                     caption(ui, t, &name, &if n > 0 { format!("{} here, {n} in voice", self.d.comms[c].online) } else { format!("{} here now", self.d.comms[c].online) }, on);
@@ -918,7 +940,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(icf(i::MUSIC_NOTE, 13.0, p.accent_text()));
                             label(ui, title.chars().take(40).collect::<String>(), 13.0, W::S, p.text);
-                            label(ui, format!("{n} listening"), 13.0, W::M, p.sub);
+                            label(ui, match *n { 1 if tuned => "you're listening".to_owned(), n if tuned => format!("you and {} more", n - 1), n => format!("{n} listening") }, 13.0, W::M, p.sub);
                         }); }
                         for (name, who) in &talks { ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -970,8 +992,13 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         let p = pal();
-        Panel::left("side").default_size(254.0).size_range(212.0..=360.0).resizable(true).frame(Frame::new().fill(p.side).corner_radius(CornerRadius { nw: 14, ..CornerRadius::ZERO })).show_separator_line(false).show(ui, |ui| {
-            Panel::bottom("me").frame(Frame::new().inner_margin(Margin::same(8))).show_separator_line(false).show(ui, |ui| self.me_card(ui));
+        // The jukebox's picture needs a certain width, and enough of the list has to be left above it.
+        let shows = self.juke_shows() && self.juke_away().is_some();
+        let side = self.juke_side();
+        Panel::left("side").default_size(254.0).size_range(if shows { (side + 4.0 * GAP).max(212.0) } else { 212.0 }..=360.0).resizable(true).frame(Frame::new().fill(p.side).corner_radius(CornerRadius { nw: 14, ..CornerRadius::ZERO })).show_separator_line(false).show(ui, |ui| {
+            self.juke.edge = ui.max_rect().right();
+            let dock = shows && ui.available_height() - side - 176.0 - if self.call.is_some() { 100.0 } else { 0.0 } >= 130.0;
+            Panel::bottom("me").frame(Frame::new().inner_margin(Margin::same(8))).show_separator_line(false).show(ui, |ui| self.me_card(ui, dock));
             match Self::comm_of(self.view()) {
                 Some(c) => self.channel_list(ui, c),
                 None => self.home_list(ui),
@@ -1046,14 +1073,15 @@ impl App {
 
     fn channel_list(&mut self, ui: &mut Ui, c: usize) {
         let p = pal();
-        // header with banner
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::click());
+        // header with banner. The banner goes first when there is little room.
+        let low = ui.available_height() < 260.0;
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if low { 46.0 } else { 96.0 }), Sense::click());
         let resp = named(resp, Role::Button, "Community menu").on_hover_cursor(CursorIcon::PointingHand);
         let cr = CornerRadius { nw: 14, ..CornerRadius::ZERO };
         comm_banner(ui.painter(), r, &self.d.comms[c], cr);
         let shade = Rect::from_min_max(pos2(r.left(), r.top() + 26.0), r.max);
-        ui.painter().add(Shape::gradient_rect(shade, Direction::TopDown, [alpha(p.side, 0.0), p.side]));
-        ui.painter().add(Shape::gradient_rect(Rect::from_min_max(pos2(r.left(), r.top() + 52.0), r.max), Direction::TopDown, [alpha(p.side, 0.0), alpha(p.side, 0.9)]));
+        if !low { ui.painter().add(Shape::gradient_rect(shade, Direction::TopDown, [alpha(p.side, 0.0), p.side]));
+        ui.painter().add(Shape::gradient_rect(Rect::from_min_max(pos2(r.left(), r.top() + 52.0), r.max), Direction::TopDown, [alpha(p.side, 0.0), alpha(p.side, 0.9)])); } else { ui.painter().rect_filled(r, cr, alpha(p.side, 0.8)); }
         let cm = &self.d.comms[c];
         let w = text_l(ui.painter(), pos2(r.left() + 14.0, r.bottom() - 28.0), &cm.name, font(18.5, W::D), p.text, r.width() - 60.0);
         ui.painter().text(pos2(r.left() + 24.0 + w, r.bottom() - 27.0), Align2::CENTER_CENTER, i::CARET_DOWN, ico(13.0), p.sub);
@@ -1101,7 +1129,7 @@ impl App {
                         let bg = if on { p.active } else if resp.hovered() { p.hover } else { p.side };
                         let live = ch.kind == ChanKind::App(AppKind::Jukebox) && self.juke_plays(c).is_some() || !ch.voice.is_empty() || self.call.as_ref().is_some_and(|k| k.at == View::Chan(c, id));
                         let col = if on || unread || resp.hovered() { p.text } else if ch.muted { p.faint } else { p.sub };
-                        ui.painter().text(pos2(r.left() + 19.0, r.center().y), Align2::CENTER_CENTER, ch.icon, if on || live { ico_fill(18.0) } else { ico(18.0) }, if on { p.accent_text() } else if live && ch.kind == ChanKind::Voice { p.leaf } else if live { p.accent_text() } else if unread { p.text } else { p.faint });
+                        ui.painter().text(pos2(r.left() + 19.0, r.center().y), Align2::CENTER_CENTER, ch.icon, if on || live { ico_fill(18.0) } else { ico(18.0) }, if on { p.accent_text() } else if live && ch.kind == ChanKind::Voice { p.leaf } else if live && ch.kind == ChanKind::App(AppKind::Jukebox) && !self.tuned_in(c) { p.sub } else if live { p.accent_text() } else if unread { p.text } else { p.faint });
                         let is_app = matches!(ch.kind, ChanKind::App(_));
                         text_l(ui.painter(), pos2(r.left() + 36.0, r.center().y), &ch.name, font(14.5, if on || unread { W::S } else { W::M }), col, r.width() - 36.0 - if is_app || ch.mentions > 0 { 44.0 } else { 14.0 });
                         if ch.mentions > 0 { count_badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), ch.mentions, bg) }
@@ -1187,23 +1215,39 @@ impl App {
         });
     }
 
+    /// What I listen to while I'm somewhere else: the picture, and below it where it is from, the way there and the way out.
+    pub fn juke_card(&mut self, ui: &mut Ui, picture: bool) {
+        let Some((to, song, place)) = self.juke_away() else { return };
+        let p = pal();
+        let mut leave = false;
+        card().show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+            if picture {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), self.juke_side()), Sense::hover());
+                ui.painter().rect_filled(r, 0.0, p.main);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(40.0), p.faint);
+                self.juke.spot = Some(r);
+            }
+            let (r, end, resp) = card_top(ui, "Open the jukebox");
+            let q = ui.painter();
+            q.text(pos2(r.left() + FACE, r.center().y), Align2::CENTER_CENTER, i::MUSIC_NOTE, ico_fill(20.0), p.accent_text());
+            let (x, w) = (r.left() + WORDS, r.width() - WORDS);
+            text_l(q, pos2(x, r.center().y - 9.0), &song, font(14.0, W::S), if resp.hovered() { p.accent_text() } else { p.text }, w);
+            text_l(q, pos2(x, r.center().y + 9.5), &place, font(12.5, W::R), p.sub, w);
+            if resp.on_hover_text("Open the jukebox").clicked() { self.go(to) }
+            at(ui, UiBuilder::new().max_rect(end), |ui| leave = icon_btn_ex(ui, i::SIGN_OUT, 32.0, "Leave the jukebox", false, Some(p.rose)).clicked());
+        });
+        if leave { let ctx = ui.ctx().clone(); self.tune(&ctx, None) }
+    }
+
     /// The call I am in, and below it who I am. Both cards stand on the same grid: a round thing at the left, two lines of
     /// text, a button at the right, and two buttons of the same width underneath.
-    fn me_card(&mut self, ui: &mut Ui) {
-        const GAP: f32 = 8.0;
+    fn me_card(&mut self, ui: &mut Ui, dock: bool) {
         let p = pal();
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        let card = || Frame::new().fill(p.raised).corner_radius(14).inner_margin(Margin::same(GAP as i8));
-        // The first row, without the button at its end. That one goes into the second rect.
-        let top = |ui: &mut Ui, name: &str| {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-            let (a, b) = r.split_left_right_at_x(r.right() - 32.0);
-            let a = a.with_max_x(a.right() - 6.0);
-            (a, Rect::from_center_size(b.center(), Vec2::splat(32.0)), named(ui.interact(a, Id::unique(name), Sense::click()), Role::Button, name).on_hover_cursor(CursorIcon::PointingHand))
-        };
         let half = |ui: &Ui| vec2((ui.available_width() - GAP) * 0.5, 32.0);
-        // Where the round thing and the text go in it.
-        let (face, words) = (17.0, 42.0);
+        // Not when it had to go somewhere else because there is too little room here.
+        if dock || !self.juke_shows() { self.juke_card(ui, dock) }
         if let Some(call) = &self.call {
             let (at_, cam, sharing) = (call.at, call.cam, call.sharing.is_some());
             let left = ui.input(|i| i.time) - call.since;
@@ -1213,10 +1257,10 @@ impl App {
             let (place, time) = match self.call_words() { Some(w) => (w.to_owned(), String::new()), None => (place, format!(" · {}", clock(left as f32))) };
             let (mut leave, mut film, mut share) = (false, false, false);
             card().show(ui, |ui| {
-                let (r, end, resp) = top(ui, "Return to call");
+                let (r, end, resp) = card_top(ui, "Return to call");
                 let q = ui.painter();
-                q.text(pos2(r.left() + face, r.center().y), Align2::CENTER_CENTER, i::WIFI_HIGH, ico_fill(20.0), p.leaf);
-                let (x, w) = (r.left() + words, r.width() - words);
+                q.text(pos2(r.left() + FACE, r.center().y), Align2::CENTER_CENTER, i::WIFI_HIGH, ico_fill(20.0), p.leaf);
+                let (x, w) = (r.left() + WORDS, r.width() - WORDS);
                 text_l(q, pos2(x, r.center().y - 9.0), &name, font(14.0, W::S), if resp.hovered() { p.accent_text() } else { p.text }, w);
                 let long = q.layout_no_wrap(time.clone(), font(12.5, W::R), p.sub).size().x;
                 let used = text_l(q, pos2(x, r.center().y + 9.5), &place, font(12.5, W::R), p.sub, w - long);
@@ -1234,10 +1278,10 @@ impl App {
             if leave { self.leave_call() }
         }
         card().show(ui, |ui| {
-            let (r, end, resp) = top(ui, "Your profile and status");
+            let (r, end, resp) = card_top(ui, "Your profile and status");
             let me = self.user(ME);
-            avatar(ui.painter(), pos2(r.left() + face, r.center().y), 16.0, me, Some(p.raised));
-            let (x, w) = (r.left() + words, r.width() - words);
+            avatar(ui.painter(), pos2(r.left() + FACE, r.center().y), 16.0, me, Some(p.raised));
+            let (x, w) = (r.left() + WORDS, r.width() - WORDS);
             let (name, all) = fitting(ui.painter(), &me.name, &name_font(14.0, &me.look), w);
             fancy(ui.painter(), pos2(x, r.center().y - 9.0), &name, 14.0, &me.look, p.text, w + 1.0);
             text_l(ui.painter(), pos2(x, r.center().y + 9.5), STATUSES.iter().find(|s| s.0 == me.status).unwrap().1, font(12.5, W::R), p.sub, w);
@@ -1322,6 +1366,8 @@ impl eframe::App for App {
         self.frame(ui);
         if *SLOW.get_or_init(|| std::env::var_os("PORCHLIGHT_SLOW").is_some()) && t.elapsed().as_millis() > 12 { eprintln!("slow {:?} {:?} {:?} {}", t.elapsed(), self.page, self.view(), self.shots.as_ref().map_or("", |s| s.name())) }
     }
+    /// All that runs while the window is minimized. Without it the queue would stop after the song that is on.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { if self.juke.on.is_some() && ctx.input(|i| i.viewport().minimized == Some(true)) { self.unseen(ctx) } }
     /// Turns a held middle button into scrolling, and notices pastes that carry files.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use egui::Event as E;
