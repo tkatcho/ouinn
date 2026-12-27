@@ -19,7 +19,7 @@ pub enum Side { None, Members, Pins, Thread(usize), Chat }
 
 #[derive(Clone, PartialEq)]
 pub enum Modal_ {
-    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), Invited([u8; 32]), ShareEvent(usize), Access(usize, usize), MyRoles(usize), HandOver(usize), Find,
+    None, Create, Invite(usize), Switcher, NewChannel(usize), Media(Att0), Install(usize), Confirm(String, String, Act), ShareScreen, NewPoll(View), NewEvent, EditEvent(usize), NewCard(usize), NewDm, Leave(usize), Invited([u8; 32]), ShareEvent(usize), Access(usize, usize), MyRoles(usize), HandOver(usize), Find, Crop,
 }
 #[derive(Clone, PartialEq)]
 pub struct Att0 { pub what: Med, pub caption: String }
@@ -159,7 +159,8 @@ pub struct App {
     pub console: Vec<(String, u8)>,
     pub playing: (bool, f64),
     /// Which server's boards and songs are loaded, and one to open once it has arrived.
-    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, pub update: crate::update::Update,
+    pub stuff_of: Option<usize>, pub going: Option<[u8; 32]>, pub juke: crate::juke::Juke, pub update: crate::update::Update, /// A picture being put in its frame.
+    pub crop: Option<crate::views::crop::Crop>,
     
     pub shots: Option<crate::shots::Shots>,
     pub started: bool,
@@ -276,7 +277,7 @@ impl App {
             toast: None, flash: None, installed: [(0, 0), (0, 2), (0, 5), (1, 1), (1, 3), (1, 5), (2, 4), (3, 5)].into(), saved_look: None, practice: None, lockdown: false,
             held: vec![("sunny_deals4u".into(), 0, "Account made today"), ("marlow.k".into(), 212, "Matches a removed member's avatar"), ("tessellate".into(), 1460, "Waiting on the welcome question")],
             console: vec![("Server started on port 24454".into(), 0), ("Teodor joined at the East Sluice".into(), 1), ("Ezra joined at the East Sluice".into(), 1), ("Autosave finished in 212 ms".into(), 0), ("Calla found an Oiled Lantern".into(), 1), ("Tick took 61 ms, running a little behind".into(), 2)],
-            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
+            playing: (true, 0.0), stuff_of: None, going: None, juke: Default::default(), update: Default::default(), crop: None, shots: crate::shots::Shots::from_env(), started: false, next_pop: 1, bottom: Some((View::Chan(0, porch), 3)), rail_w: 74.0, msg_w: 372.0, salt: 0, float: Float::default(), ev: None, poll: Poll { q: String::new(), opts: vec![], mine: None, until: String::new() }, pending: HashMap::new(), tx, rx, hist: Spot { page: Page::Welcome, view: View::Chan(0, porch), sub: 0 }, pop_hist: HashMap::new(), naving: false, entered: -9.0, side_btn: None, over_messages: None, quiet: HashSet::new(), silenced: HashSet::new(), fx: None, pip: None, open_pick: None, rec: None, rec_seen: false, audio: Default::default(), sel_from: None, picked: None, trash: None, sel_moved: false, quoted: HashMap::new(), fresh: HashMap::new(), jump_to: None, sug_open: false, as_role: None, new_access: vec![], hush: [8].into(), deafs: HashSet::new(), shut: HashSet::new(), before_test: None, test_seen: false, away: vec![], heard: None, next_act: (0.0, 0), clip_seen: false, no_sound: false, glide: None, pasted: false, paste_files: false, paste_to: None, d, ctx: ctx.clone(), live: None, #[cfg(windows)] tray: None,
         };
         a.last_chan.insert(0, porch);
         a
@@ -545,7 +546,7 @@ impl App {
         self.selecting(&ctx);
         self.rec_seen = false;
         while let Ok(b) = self.rx.try_recv() {
-            match b { Back::Files(key, list) if key.starts_with("look:") => self.new_look(&ctx, &key, list), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h), Back::Large(id, p) => if self.large.as_ref().is_some_and(|l| l.0 == id) { self.large = Some((id, Some(p))) }, Back::Room(u) => self.roomed(u), Back::Hits(run, list, done) => self.search.heard(run, list, done) }
+            match b { Back::Chosen(what, r) => self.chosen(&ctx, what, r), Back::Look(what, r) => self.new_look(&ctx, what, r), Back::Files(key, list) => self.attach(&ctx, key, list), Back::Note(s) => self.say(&ctx, s), Back::Opened(k, h, a) => self.opened(&ctx, k, h, a), Back::Face(h, p) => self.face_opened(h, p), Back::MyFace(r) => self.my_face(&ctx, r), Back::Song(r) => self.song_found(&ctx, r), Back::Update(h) => self.update.heard(h), Back::Offered(h) => self.offered(&ctx, *h), Back::Large(id, p) => if self.large.as_ref().is_some_and(|l| l.0 == id) { self.large = Some((id, Some(p))) }, Back::Room(u) => self.roomed(u), Back::Hits(run, list, done) => self.search.heard(run, list, done) }
         }
         match self.page {
             Page::Welcome => self.welcome(ui),

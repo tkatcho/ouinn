@@ -1,6 +1,8 @@
 //! Screenshot tour for checking the interface without clicking through it.
 //! Run with `PORCHLIGHT_SHOTS=some/folder cargo run` and it saves one PNG per screen.
 use crate::app::*;
+use crate::media::Raw;
+use crate::views::crop::{Crop, Cut, For};
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Popup, RawInput, Rect, ViewportCommand, pos2, vec2};
 use std::path::PathBuf;
 
@@ -78,11 +80,20 @@ const TOUR: &[(&str, Setup)] = &[
     ("me_card", |a, c| { let v = a.d.comms[0].groups[2].chans[0].id; a.join(c, View::Chan(0, v)); a.pip = None }),
     ("me_devices", |_, _| {}),
     ("me_muted", |a, _| a.toggle_deaf()),
+    ("crop_face", |a, _| { a.page = Page::Settings; *a.i("set") = 1; framed(a, For::Face, 5, Cut { zoom: 1.7, at: vec2(0.45, 0.55) }) }),
+    ("crop_icon", |a, _| { a.page = Page::Community(0); *a.i("cset") = 0; framed(a, For::Icon(0), 1, Cut::START) }),
+    ("crop_banner", |a, _| { a.page = Page::Community(0); framed(a, For::Banner(0), 5, Cut { zoom: 1.2, at: vec2(0.5, 0.6) }) }),
     ("small", |a, c| { if a.call.is_some() { a.toggle_deaf(); a.leave_call() } a.prefs.theme = 0; c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(920.0, 600.0))); let v = View::Chan(0, a.d.comms[0].groups[0].chans[1].id); a.go(v) }),
     // What somebody who just started sees. The made-up people don't come back after this.
     ("inbox_empty", |a, c| { c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1360.0, 860.0))); a.go(View::Friends); a.tabs = vec![View::Friends]; a.cur = 0; a.d.notices.clear(); a.d.dms.clear() }),
     ("messages_empty", |a, _| { a.float = Default::default(); a.float.open = true }),
 ];
+
+/// One of the app's own scenes, as if somebody had chosen it from their files.
+fn framed(a: &mut App, what: For, scene: u8, cut: Cut) {
+    let img = std::sync::Arc::new(crate::art::scene_image(scene));
+    if let Some(pic) = crate::media::pasted(&img) { a.crop = Some(Crop { what, raw: Raw { path: PathBuf::new(), size: [img.width() as u32, img.height() as u32], pic }, cut }); a.modal = Modal_::Crop }
+}
 
 impl Shots {
     pub fn from_env() -> Option<Self> {
@@ -106,7 +117,11 @@ impl Shots {
         ctx.request_repaint();
         let Some((name, setup)) = TOUR.get(self.k) else { ctx.send_viewport_cmd(ViewportCommand::Close); return };
         let skip = self.skips(name);
-        if self.wait == 0 { Popup::close_all(ctx); setup(app, ctx) }
+        if self.wait == 0 {
+            Popup::close_all(ctx);
+            if app.crop.take().is_some() { app.modal = Modal_::None; app.page = Page::App }
+            setup(app, ctx)
+        }
         // Notes come and go by themselves and would cover something. Menus need a moment to be all there.
         app.toast = None;
         let shot = if POINT.iter().any(|p| p.0 == *name) { 45 } else { 14 };

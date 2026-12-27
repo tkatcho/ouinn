@@ -238,8 +238,10 @@ impl App {
     pub fn modals(&mut self, ctx: &Context) {
         let p = pal();
         let m = self.modal.clone();
+        if m != Modal_::Crop { self.crop = None }
         let close = match &m {
             Modal_::None => return,
+            Modal_::Crop => self.crop_modal(ctx),
             Modal_::Switcher => self.switcher(ctx),
             Modal_::Find => self.find_modal(ctx),
             Modal_::Create => self.create(ctx),

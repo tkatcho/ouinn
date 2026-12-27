@@ -397,3 +397,30 @@ fn older_settings_still_open_and_muting_survives() {
     let r = Rig::open(d, key);
     assert_eq!(r.a.hushed(), (true, true, false));
 }
+
+/// A chosen picture waits in its frame. Escape forgets it, the arrow keys move it, and Enter cuts it out of the file.
+#[test]
+fn a_picture_can_be_moved_in_its_frame() {
+    use crate::views::crop::{Cut, For};
+    let mut r = Rig::new("crop", many(1));
+    let f = r.dir.join("wide.png");
+    image::RgbImage::from_fn(1200, 400, |x, _| image::Rgb(if x < 600 { [255, 0, 0] } else { [0, 0, 255] })).save(&f).unwrap();
+    let press = |key| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+    let open = |r: &mut Rig, key| { r.a.chosen(&r.ctx.clone(), For::Face, crate::media::look_over(f.clone(), true)); r.settle(); r.frame(press(key)); };
+    open(&mut r, egui::Key::Escape);
+    r.settle();
+    assert!(r.a.modal == Modal_::None && r.a.crop.is_none() && r.a.d.users[ME].pic.is_none());
+    open(&mut r, egui::Key::ArrowLeft);
+    assert!(r.a.crop.as_ref().unwrap().cut.at.x > Cut::START.at.x);
+    // The wheel zooms where the pointer is.
+    r.frame(vec![Event::PointerMoved(pos2(680.0, 400.0))]);
+    r.wheel(300.0);
+    assert!(r.a.crop.as_ref().unwrap().cut.zoom > 1.5);
+    r.a.crop.as_mut().unwrap().cut = Cut { zoom: 1.0, at: vec2(0.0, 0.5) };
+    r.frame(press(egui::Key::Enter));
+    assert!(r.a.modal == Modal_::None && r.a.crop.is_none());
+    r.wait("the picture", |a| a.d.users[ME].pic.is_some());
+    // Something that isn't a picture gets no frame.
+    r.a.chosen(&r.ctx.clone(), For::Face, crate::media::look_over(r.dir.join("porchlight.db"), true));
+    assert!(r.a.modal == Modal_::None && r.a.toast.as_ref().is_some_and(|t| t.0.contains("isn't a picture")));
+}

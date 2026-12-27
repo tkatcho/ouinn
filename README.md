@@ -143,6 +143,7 @@ about half the work.
 | `src/views/voice.rs` | Who is in voice, call sounds, and pretend activity in the made-up world |
 | `src/views/find.rs` | Search panel |
 | `src/media.rs`, `src/views/files.rs` | Loading, pasting, saving and copying files, plus polls |
+| `src/views/crop.rs` | Moving and zooming a picture for a profile, an icon or a banner |
 | `src/views/float.rs` | Docked messages panel and bubble |
 | `src/views/apps.rs` | Boards, sign-ups, pages, game server console, jukebox |
 | `src/views/home.rs` | Friends, app shelf, new tab |

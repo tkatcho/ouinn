@@ -113,15 +113,7 @@ impl App {
         if let Update::Found(n) = &s && !n.notes.trim().is_empty() { Frame::new().fill(p.raised).corner_radius(12).inner_margin(Margin::same(12)).show(ui, |ui| { ui.set_width(ui.available_width()); ui.add(Label::new(t(n.notes.trim(), 14.0, W::R, p.sub)).wrap()) }); }
     }
 
-    /// Choose a picture for my profile. It is made anew at a small size on a thread of its own.
-    fn choose_face(&mut self, ctx: &Context) {
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let Some(f) = std::env::var_os("PORCHLIGHT_TEST_FACE").map(Into::into).or_else(|| rfd::FileDialog::new().set_title("Your picture").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()) else { return };
-            let _ = tx.send(crate::media::Back::MyFace(crate::media::make_face(&f)));
-            ctx.request_repaint();
-        });
-    }
+    /// A picture for my profile, made anew at a small size.
     pub fn my_face(&mut self, ctx: &Context, r: Result<(Vec<u8>, std::sync::Arc<crate::media::Pic>), String>) {
         let (raw, p) = match r { Ok(x) => x, Err(e) => return self.say(ctx, e) };
         let hash = match &self.live { Some(l) => match l.core.store.keep_file(&raw) { Ok(h) => h, Err(e) => return self.say(ctx, e) }, None => *blake3::hash(&raw).as_bytes() };
@@ -516,6 +508,6 @@ impl App {
                 });
             });
         });
-        if pick { let ctx = ui.ctx().clone(); self.choose_face(&ctx) }
+        if pick { let ctx = ui.ctx().clone(); self.choose_pic(&ctx, super::crop::For::Face) }
     }
 }

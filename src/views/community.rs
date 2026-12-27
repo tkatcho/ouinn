@@ -7,6 +7,7 @@ use crate::icons as i;
 use crate::kit::*;
 use crate::theme::*;
 use crate::views::settings::{head, opt, settings_frame, sub_head};
+use crate::views::crop::For;
 use eframe::egui::*;
 
 pub const NAV: [(&str, &str); 8] = [(i::HOUSE, "Overview"), (i::CROWN, "Roles"), (i::HASH, "Channels"), (i::USERS, "Members"), (i::SMILEY, "Emoji"), (i::PUZZLE_PIECE, "Apps"), (i::SHIELD_CHECK, "Safety"), (i::SCROLL, "Activity log")];
@@ -81,7 +82,7 @@ impl App {
                         if named(resp, Role::RadioButton, "Icon").on_hover_cursor(CursorIcon::PointingHand).clicked() { cm.icon = g; cm.icon_pic = None }
                     }
                 });
-                if let Some(icon) = pick { self.pick_look(ui.ctx(), c, icon) }
+                if let Some(icon) = pick { self.choose_pic(ui.ctx(), if icon { For::Icon(c) } else { For::Banner(c) }) }
                 let cm = &mut self.d.comms[c];
                 sub_head(ui, "Doorway color");
                 ui.horizontal(|ui| for h in [0xD9576Au32, 0x2F7F86, 0x5F4BA3, 0x5C8A4A, 0xD97757, 0x34608A, 0xC98B1D, 0x8A4A6B] {

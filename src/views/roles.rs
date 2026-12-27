@@ -4,9 +4,11 @@ use crate::art;
 use crate::data::*;
 use crate::icons as i;
 use crate::kit::*;
-use crate::media::Loaded;
+use crate::media::Pic;
 use crate::theme::*;
+use crate::views::crop::For;
 use eframe::egui::*;
+use std::sync::Arc;
 
 impl App {
     /// Whether I may do something in a community, or whether the role being tried out may.
@@ -138,16 +140,12 @@ impl App {
         close
     }
 
-    pub fn pick_look(&mut self, ctx: &Context, c: usize, icon: bool) {
-        self.load_in_background(ctx, format!("look:{}:{c}", if icon { "icon" } else { "banner" }), || rfd::FileDialog::new().set_title("Choose a picture").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file().into_iter().collect());
-    }
     /// A picture chosen for a community's banner or icon.
-    pub fn new_look(&mut self, ctx: &Context, key: &str, list: Vec<Loaded>) {
-        let mut parts = key.split(':').skip(1);
-        let (what, c) = (parts.next().unwrap_or(""), parts.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(usize::MAX));
-        let Some(Loaded::Pic(x)) = list.into_iter().next() else { self.say(ctx, "That isn't a picture this app can open"); return };
+    pub fn new_look(&mut self, ctx: &Context, what: For, r: Result<Arc<Pic>, String>) {
+        let x = match r { Ok(x) => x, Err(e) => return self.say(ctx, e) };
+        let (For::Icon(c) | For::Banner(c)) = what else { return };
         let Some(cm) = self.d.comms.get_mut(c) else { return };
-        if what == "icon" { cm.icon_pic = Some(x) } else { cm.banner_pic = Some(x) }
+        let what = if let For::Icon(_) = what { cm.icon_pic = Some(x); "icon" } else { cm.banner_pic = Some(x); "banner" };
         cm.note(i::IMAGE, format!("changed the {what}"));
     }
 }
