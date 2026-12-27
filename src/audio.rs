@@ -160,9 +160,8 @@ impl Audio {
                         Ok(Cmd::Look) => {
                             let host = cpal::default_host();
                             let name = |d: cpal::Device| d.description().ok().map(|d| d.name().to_owned());
-                            let list = |v: Vec<Option<String>>| { let mut v: Vec<String> = v.into_iter().flatten().collect(); v.dedup(); v };
-                            let a = host.input_devices().map(|d| list(d.map(name).collect())).unwrap_or_default();
-                            let b = host.output_devices().map(|d| list(d.map(name).collect())).unwrap_or_default();
+                            let a = host.input_devices().map(|d| worth_showing(d.filter_map(name))).unwrap_or_default();
+                            let b = host.output_devices().map(|d| worth_showing(d.filter_map(name))).unwrap_or_default();
                             *hold(&sh.found) = (a, b);
                         }
                         Err(RecvTimeoutError::Timeout) => {
@@ -284,7 +283,16 @@ fn trouble(sh: Arc<Shared>, mic: bool) -> impl FnMut(cpal::Error) + Send + 'stat
 
 fn named(list: Option<impl Iterator<Item = cpal::Device>>, want: &str) -> Option<cpal::Device> {
     if want.is_empty() { return None }
-    list?.find(|d| d.description().is_ok_and(|d| d.name() == want))
+    list?.find(|d| d.description().is_ok_and(|d| tidy(d.name()) == tidy(want)))
+}
+/// Linux leaves the comma for a detail that isn't there.
+fn tidy(name: &str) -> &str { name.trim().trim_end_matches(',').trim_end() }
+/// Every device once. Linux lists the same one for each way to reach it, and some that are no devices at all: one that
+/// swallows everything, and another name for the system default.
+fn worth_showing(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<String> = vec![];
+    for n in names { let n = tidy(&n); if !n.is_empty() && !n.starts_with("Discard all samples") && !n.starts_with("Default ALSA Output") && !v.iter().any(|x| x == n) { v.push(n.to_owned()) } }
+    v
 }
 
 /// Steady steps from one sample rate to another.
@@ -480,6 +488,11 @@ fn speak<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: StreamConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_device_is_listed_once() {
+        let all = ["Discard all samples (playback) or generate zero samples (capture)", "PipeWire Sound Server", "Default ALSA Output (currently PipeWire Media Server)", "Laptop, ", "Laptop HPAI, mic", "Laptop, ", "Laptop HPAI, mic", " "];
+        assert_eq!(worth_showing(all.iter().map(|x| x.to_string())), ["PipeWire Sound Server", "Laptop", "Laptop HPAI, mic"]);
+    }
     #[test]
     fn a_take_becomes_a_message() {
         let quiet: Vec<f32> = (0..48000).map(|k| (k as f32 * 0.05).sin() * 0.2).collect();
