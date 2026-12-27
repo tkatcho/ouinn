@@ -337,19 +337,22 @@ pub fn hline(ui: &mut Ui, gap: f32) {
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, pal().line));
 }
 
-pub fn empty(ui: &mut Ui, icon: &str, title: &str, body: &str) {
+pub fn empty(ui: &mut Ui, icon: &str, title: &str, body: &str) { empty_ask(ui, 46.0, icon, title, body, None); }
+/// The same, this far down, and with a button for what would fill it. True when that was clicked.
+pub fn empty_ask(ui: &mut Ui, top: f32, icon: &str, title: &str, body: &str, ask: Option<(&str, &str)>) -> bool {
     let p = pal();
     ui.vertical_centered(|ui| {
-        ui.add_space(46.0);
+        ui.add_space(top);
         let (r, _) = ui.allocate_exact_size(vec2(64.0, 74.0), Sense::hover());
-        ui.painter().rect_filled(r, art::arch(64.0), p.raised);
+        ui.painter().rect_filled(r, art::arch(64.0), p.active);
         ui.painter().text(r.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, icon, ico_fill(28.0), p.accent_text());
         ui.add_space(8.0);
         label(ui, title, 17.0, W::B, p.text);
         ui.allocate_ui(vec2(300.0_f32.min(ui.available_width()), 0.0), |ui| {
             ui.vertical_centered(|ui| label(ui, body, 14.0, W::R, p.sub));
         });
-    });
+        ask.is_some_and(|(icon, text)| { ui.add_space(10.0); btn(ui, Kind::Soft, Some(icon), text).clicked() })
+    }).inner
 }
 
 pub fn status_color(s: Status) -> Color32 {

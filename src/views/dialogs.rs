@@ -182,6 +182,7 @@ impl App {
             ui.horizontal(|ui| { ui.add_space(8.0); label(ui, "Inbox", 19.0, W::D, p.text); ui.with_layout(Layout::right_to_left(Align::Center), |ui| if n > 0 && btn_s(ui, Kind::Ghost, None, "Mark all as read").clicked() { for n in &mut self.d.notices { n.read = true } }) });
             ui.add_space(4.0);
             let mut go = None;
+            if self.d.notices.is_empty() { empty_ask(ui, 12.0, i::BELL, "All caught up", "Nothing waits for you here. New messages show up on the left.", None); ui.add_space(26.0) }
             for k in 0..self.d.notices.len() {
                 let x = &self.d.notices[k];
                 let (r, resp) = row(ui, 60.0, false, &x.title);

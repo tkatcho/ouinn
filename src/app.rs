@@ -1025,6 +1025,7 @@ impl App {
                 if resp.clicked() { self.go(to) }
                 if resp.middle_clicked() { self.open_tab(to) }
             }
+                if self.d.dms.is_empty() { self.no_messages(ui, 28.0) }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 label(ui, "Messages", 13.0, W::S, p.sub);
